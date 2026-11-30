@@ -1305,6 +1305,14 @@ UP主：{video.get('up_name', '')}
         recent_taste = self._format_recent_taste_summary(watch_log)
         recent_preferences = self._format_recent_preference_summary(watch_log)
         today_mood, today_mood_reason = self._get_today_mood()
+        # 关闭随机心情时 _get_today_mood 会给一个默认值当占位；评价不该被这种
+        # 「不是视频引起的」基调影响，开关关着就整行不拼。
+        mood_line = (
+            f"你此刻的表达基调：{today_mood}（{today_mood_reason}）"
+            "——只影响措辞和语气，不参与打分，也不决定挑什么\n"
+            if self.config.get("ENABLE_MOOD", True) and str(today_mood or "").strip()
+            else ""
+        )
         owner_memory_context = await self._owner_recommendation_context(
             f"{video_info.get('title', '')} {video_info.get('desc', '')} {video_description[:500]}"
         )
@@ -1317,12 +1325,32 @@ UP主：{video.get('up_name', '')}
             f"简介：{video_info.get('desc', '')[:100]}\n视频内容：{video_description}",
             "video_material",
         )
+        rubric_block = str(self.config.get("CUSTOM_EVALUATION_RUBRIC", "") or "").strip() or (
+            "评分说明：\n"
+            "- 1-3：看不下去、内容很差或无聊到想退出\n"
+            "- 4-5：一般般，没什么感觉，打发时间\n"
+            "- 6-7：还行，有点意思，正常水平的视频\n"
+            "- 8-9：很好看，会想点赞收藏的程度\n"
+            "- 10：封神，看完想二刷或者到处安利\n"
+            "不要预设大部分视频应该落在哪个分数，也不要为了拉开差距硬造低分或高分。"
+            "可用一位小数，按本条证据独立评分：内容是否扎实/有趣、表达是否清楚/有创意、"
+            "观看体验和自己的真实投入。\n"
+            "评分理由至少指出一个具体亮点或问题，说明这次的实际体验与自己投入的程度，"
+            "控制在 120 字以内（约两句）；同类视频的制作与内容差异必须反映到评分。"
+            "人设用来表达感受，不能成为固定加减分表。\n"
+            "分析材料若只覆盖了采样片段，那是取材范围的限制，不是视频本身的缺点，不要因此扣分。"
+        )
+        review_requirement = str(
+            self.config.get("CUSTOM_EVALUATION_REVIEW", "") or ""
+        ).strip() or (
+            "review要提到一个本视频具体内容及自己的反应，不复读标题、"
+            "不只写“挺有意思”“一般般”，控制在 180 字以内。"
+        )
         prompt = f"""你刚看完一个B站视频：
 {video_material}
 {owner_context_block}
 
-你此刻的表达基调：{today_mood}（{today_mood_reason}）——只影响措辞和语气，不参与打分，也不决定挑什么
-你最近按真实评分形成的分区倾向：
+{mood_line}你最近按真实评分形成的分区倾向：
 {recent_taste}
 你最近的具体兴趣、好奇、厌恶或疲劳信号：
 {recent_preferences}
@@ -1331,15 +1359,8 @@ score、review 记录你自己的观后感和兴趣；是否分享取决于你�
 人设影响表达与感受，但不要只因“我不玩/不吃/不熟悉”就压低评分，也不要只因题材像角色背景就加分。
 即使题材陌生，也要评价其中具体的信息、创意、笑点或体验。反复观看同类题材不能自动变成高分依据。
 
-评分说明：
-- 1-3：看不下去、内容很差或无聊到想退出
-- 4-5：一般般，没什么感觉，打发时间
-- 6-7：还行，有点意思，正常水平的视频
-- 8-9：很好看，会想点赞收藏的程度
-- 10：封神，看完想二刷或者到处安利
-不要预设大部分视频应该落在哪个分数，也不要为了拉开差距硬造低分或高分。可用一位小数，按本条证据独立评分：内容是否扎实/有趣、表达是否清楚/有创意、观看体验和自己的真实投入。
-评分理由至少指出一个具体亮点或问题，并解释为什么不在相邻档位，控制在 120 字以内（约两句）；同类视频的制作与内容差异必须反映到评分。人设用来表达感受，不能成为固定加减分表。
-review要提到一个本视频具体内容及自己的反应，不复读标题、不只写“挺有意思”“一般般”，控制在 180 字以内。
+{rubric_block}
+{review_requirement}
 
         comment要求：像真人随手在评论区打的字，只回应一个具体细节，不超过 80 字（通常更短）；不要概括视频、客套、夸UP辛苦，也不要以“期待下一期”收尾。
 
@@ -1467,6 +1488,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         """把这次观看写进「她」的记忆；开关关或失败都不影响本轮。
 
         落点优先级：
+        0. LivingMemory 外部记忆 API（独立开关 BILI_LIVINGMEMORY_ENABLE，只用 HTTP，
+           不 import 对方模块）；
         1. memory_companion 的自我时间线（persona_life / visibility=bot_self）：
            不依赖 umo、任何会话都能召回，是本机唯一真正可用的落点；
         2. 陪伴插件的现实通道（需 7.0.0+ 且装了 reality_companion）：保留原路。
@@ -1476,6 +1499,16 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         与「把经历记下来」是两件事，捆在一起会让「只想记、不想强联动」的配置
         无法开启。
         """
+        # LivingMemory 有独立开关：它面向另一个记忆插件，不该被陪伴联动总闸挡住。
+        try:
+            from .lm_bridge import remember_watch_entry as remember_lm_watch
+
+            if await remember_lm_watch(self, entry):
+                logger.info(f"[BiliBot] 🧠 已写进 LivingMemory：{entry.get('bvid', '')}")
+                return True
+        except Exception as exc:
+            logger.debug(f"[BiliBot] LivingMemory 写入失败，继续下一落点：{exc}")
+
         if not self.config.get("LINK_COMPANION_INJECT_WATCH", False):
             return False
         try:

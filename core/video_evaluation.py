@@ -172,7 +172,7 @@ def parse_video_evaluation(raw: str) -> dict[str, Any]:
 
 
 VIDEO_EVALUATION_SCHEMA_PROMPT = """只输出一个完整JSON对象，不要Markdown、解释或额外字段：
-{"score":7.0,"score_reason":"评分理由","comment":"评论区短句或空字符串","mood":"开心|平静|无聊|感动|好笑|震撼|困惑","review":"个人感想","want_follow":false,"recommend_owner":false,"recommend_reason":"","partition":"实际分区","preference_signals":[{"type":"up|partition|work|character|food|theme|music|game|technology|activity|location|other","value":"具体对象","polarity":"like|dislike|fatigue|curious","strength":0.0,"evidence":"本视频中的具体依据"}],"search_keywords":["以后真能拿去B站搜索的具体词"]}
+{"score":<1-10 的一位小数>,"score_reason":"评分理由","comment":"评论区短句或空字符串","mood":"开心|平静|无聊|感动|好笑|震撼|困惑","review":"个人感想","want_follow":false,"recommend_owner":false,"recommend_reason":"","partition":"实际分区","preference_signals":[{"type":"up|partition|work|character|food|theme|music|game|technology|activity|location|other","value":"具体对象","polarity":"like|dislike|fatigue|curious","strength":0.0,"evidence":"本视频中的具体依据"}],"search_keywords":["以后真能拿去B站搜索的具体词"]}
 score是自己的观感；recommend_owner表示自己是否真想分享这次发现，不要求与主人的爱好相同。推荐理由写具体看点，不把自己的喜欢说成对方的喜欢。
 字数上限（超出会被截断）：score_reason 120、comment 80、review 180、recommend_reason 80、partition 30；
 每个 search_keywords 词 40、preference value 50、evidence 100。

@@ -601,6 +601,30 @@ select:focus {
   color: var(--accent);
 }
 
+.tag.retry {
+  cursor: pointer;
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.tag.retry[data-busy="1"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+.retry-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: var(--r-pill);
+  background: var(--panel, #1b1b1f);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  z-index: 50;
+}
+
 .tag.fail {
   border-color: color-mix(in srgb, var(--red) 34%, transparent);
   background: var(--red-soft);
@@ -975,6 +999,54 @@ export function mountHistory(host) {
     return unwrap(await bridge.apiGet(path, params));
   }
 
+  async function apiPost(path, body = {}) {
+    if (!bridge) throw new Error("这个页面需要在 AstrBot 里打开（缺少插件页面桥）");
+    return unwrap(await bridge.apiPost(path, body));
+  }
+
+  function notify(message) {
+    if (!message) return;
+    const box = node("div", "retry-toast", message);
+    shadow.appendChild(box);
+    setTimeout(() => box.remove(), 3600);
+  }
+
+  // 重试一条：启动后轮询状态，完成即刷新列表。重试是真的重新分析，可能几十秒。
+  async function retryOne(bvid, chip) {
+    if (!bvid || chip.dataset.busy === "1") return;
+    chip.dataset.busy = "1";
+    const original = chip.textContent;
+    chip.textContent = "启动中…";
+    try {
+      const res = await apiPost("history/retry", { bvid });
+      if (!res || !res.started) {
+        chip.textContent = original;
+        chip.dataset.busy = "";
+        notify((res && res.reason) || "这次没能启动重试");
+        return;
+      }
+      chip.textContent = "重试中…";
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const st = await apiGet("history/retry/status");
+        if ((st.running || []).includes(bvid)) continue;
+        const result = (st.results || {})[bvid];
+        chip.textContent = original;
+        chip.dataset.busy = "";
+        notify(result ? (result.ok ? "重试完成" : `重试失败：${result.message || "见日志"}`) : "重试已结束");
+        load();
+        return;
+      }
+      chip.textContent = original;
+      chip.dataset.busy = "";
+      notify("重试还在跑，稍后刷新看看");
+    } catch (error) {
+      chip.textContent = original;
+      chip.dataset.busy = "";
+      notify(error?.message || "重试失败");
+    }
+  }
+
   function buildQuery() {
     const q = { offset: state.offset, limit: PAGE_SIZE };
     const min = el.minScore.value.trim();
@@ -1070,7 +1142,25 @@ export function mountHistory(host) {
 
     const tags = node("div", "tags");
     if (item.recommended) tags.appendChild(node("span", "tag on", "推荐过"));
-    if (item.failed) tags.appendChild(node("span", "tag fail", "评价失败"));
+    if (item.failed) {
+      tags.appendChild(node("span", "tag fail", "评价失败"));
+      if (item.bvid) {
+        // 卡片本身是 <button>，里面不能再嵌 <button>，用 span 模拟并阻止冒泡。
+        const chip = node("span", "tag retry", "重试");
+        chip.setAttribute("role", "button");
+        chip.tabIndex = 0;
+        const fire = (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          retryOne(item.bvid, chip);
+        };
+        chip.addEventListener("click", fire);
+        chip.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") fire(event);
+        });
+        tags.appendChild(chip);
+      }
+    }
     if (item.mood) tags.appendChild(node("span", "tag", item.mood));
     if (tags.childElementCount) body.appendChild(tags);
 

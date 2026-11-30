@@ -259,6 +259,68 @@ def live_status(plugin) -> dict:
     }
 
 
+# ---------------------------------------------------------------- 失败重试
+
+_RETRY_ATTR = "_trial_retry_state"
+RETRY_MAX_PARALLEL = 3
+"""同时最多重试几条。重试是真的重新下载+多模态分析，不能无限并发。"""
+
+
+def _retry_state(plugin) -> dict:
+    state = getattr(plugin, _RETRY_ATTR, None)
+    if not isinstance(state, dict) or "running" not in state:
+        state = {"running": {}, "results": {}}
+        setattr(plugin, _RETRY_ATTR, state)
+    return state
+
+
+def start_retry(plugin, bvid: str) -> dict:
+    """重试一条评价失败的记录：按 bvid 重新分析并写回 watch_log。
+
+    与 ``start_live`` 同样的异步范式——重试一次要几十秒到几分钟，HTTP 请求不能挂着等。
+    """
+    raw = str(bvid or "").strip()
+    if not raw or not raw.upper().startswith("BV"):
+        return {"started": False, "reason": "bvid 无效"}
+
+    state = _retry_state(plugin)
+    running = state["running"]
+    if raw in running:
+        return {"started": False, "reason": "这条正在重试中"}
+    if len(running) >= RETRY_MAX_PARALLEL:
+        return {
+            "started": False,
+            "reason": f"同时最多重试 {RETRY_MAX_PARALLEL} 条，先等前面的跑完",
+        }
+
+    async def runner() -> None:
+        try:
+            result = await plugin._watch_video_and_save_memory(
+                raw, memory_source="retry", force_rewatch=True
+            )
+            state["results"][raw] = {
+                "ok": bool(result.get("ok")),
+                "message": str(result.get("message", ""))[:200],
+            }
+        except Exception as exc:
+            state["results"][raw] = {"ok": False, "message": str(exc)[:200]}
+        finally:
+            running.pop(raw, None)
+
+    running[raw] = time.time()
+    try:
+        asyncio.get_running_loop().create_task(runner())
+    except RuntimeError as exc:
+        running.pop(raw, None)
+        return {"started": False, "reason": f"没有事件循环：{exc}"}
+    return {"started": True}
+
+
+def retry_status(plugin) -> dict:
+    state = _retry_state(plugin)
+    return {"running": list(state["running"]), "results": dict(state["results"])}
+
+
 # ---------------------------------------------------------------- 单独测私信 / @
 
 _TEST_ATTR = "_trial_test_state"

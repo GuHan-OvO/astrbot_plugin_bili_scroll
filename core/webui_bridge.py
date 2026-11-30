@@ -170,6 +170,8 @@ def register_webui(plugin_instance: Any, context: Context):
         ("extensions/refresh", "POST", handle_extension_refresh, "Refresh extension discovery"),
         ("history", "GET", handle_get_history, "BiliBot watch history list"),
         ("history/detail", "GET", handle_get_history_detail, "BiliBot watch history detail"),
+        ("history/retry", "POST", handle_history_retry, "Retry one failed BiliBot evaluation"),
+        ("history/retry/status", "GET", handle_history_retry_status, "BiliBot retry status"),
         ("selftest", "GET", handle_selftest, "BiliBot self check"),
         ("trial", "POST", handle_run_trial, "BiliBot dry run (no writes)"),
         ("usage/stats", "GET", handle_usage_stats, "BiliBot token usage ledger"),
@@ -1379,6 +1381,32 @@ async def handle_run_trial(plugin: Any):
     except Exception as exc:
         logger.warning(f"[BiliBot WebUI] trial failed: {exc}")
         return _failure(f"试运行失败: {exc}", 500)
+
+
+# ── 失败重试 ──
+
+
+async def handle_history_retry(plugin: Any):
+    """重试一条评价失败的记录。body: {"bvid": "BV..."}。"""
+    try:
+        from .trial import start_retry
+
+        body = await request.json(default={})
+        bvid = str((body or {}).get("bvid") or "").strip()
+        return _response(start_retry(plugin, bvid))
+    except Exception as exc:
+        logger.warning(f"[BiliBot WebUI] history retry failed: {exc}")
+        return _failure("重试启动失败", 500)
+
+
+async def handle_history_retry_status(plugin: Any):
+    try:
+        from .trial import retry_status
+
+        return _response(retry_status(plugin))
+    except Exception as exc:
+        logger.warning(f"[BiliBot WebUI] history retry status failed: {exc}")
+        return _failure("读取重试状态失败", 500)
 
 
 # ── 用量台账 ──

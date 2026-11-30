@@ -566,6 +566,24 @@
       "ENABLE_PRIVATE_MESSAGES": true
     }
   },
+  "BILI_LIVINGMEMORY_ENABLE": {
+    "description": "【高级·LivingMemory】把看过的视频写进 LivingMemory",
+    "type": "bool",
+    "default": false,
+    "hint": "需要 LivingMemory 插件开启「外部记忆 API」（默认监听 127.0.0.1:7801），并用 /lmem apikey create <名字> write 生成令牌。开启后每次看完视频会写一条记录（按 BV 号幂等）；失败只写日志，不影响看片。"
+  },
+  "BILI_LIVINGMEMORY_API_BASE": {
+    "description": "【高级·LivingMemory】外部记忆 API 地址",
+    "type": "string",
+    "default": "http://127.0.0.1:7801/page/external",
+    "hint": "一般不用改；LivingMemory 换了监听端口或走反向代理时才需要调整。"
+  },
+  "BILI_LIVINGMEMORY_API_KEY": {
+    "description": "【高级·LivingMemory】API Key（lm_ 开头）",
+    "type": "string",
+    "default": "",
+    "hint": "在 LivingMemory 用 /lmem apikey create <名字> write 生成，令牌只显示一次，注意不要外泄。"
+  },
   "ENABLE_LIVE_DANMAKU_REPLY": {
     "description": "【直播·总开关】进入指定直播间参与弹幕互动",
     "type": "bool",
@@ -1578,6 +1596,18 @@
     "condition": {
       "ENABLE_DYNAMIC": true
     }
+  },
+  "CUSTOM_EVALUATION_RUBRIC": {
+    "description": "【视频分析·评分标准】替换内置的评分说明",
+    "type": "text",
+    "default": "",
+    "hint": "留空使用内置五档说明。填了会**替换**这一段（不是追加），所以不会和内置要求打架。字段协议（score 0-10、mood 七选一、字数上限）仍由代码校验。"
+  },
+  "CUSTOM_EVALUATION_REVIEW": {
+    "description": "【视频分析·观后感】替换内置的 review 要求",
+    "type": "text",
+    "default": "",
+    "hint": "留空使用内置要求（提到具体内容与自己的反应、180 字以内）。填了会替换。"
   },
   "BILI_WRITE_TOOL_PERMISSION": {
     "description": "【高级·写操作】模型执行发动态/评论/点赞/投币/收藏/拉黑时，谁可以使用",

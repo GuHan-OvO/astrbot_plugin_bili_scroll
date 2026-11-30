@@ -249,8 +249,12 @@ class PostingAndRatingTests(unittest.IsolatedAsyncioTestCase):
         await ProactiveMixin._evaluate_video(bot, {"title": "木工"}, "具体内容")
         prompt = bot._llm_call.call_args.args[0]
         self.assertNotIn("大部分视频应该落在5-7分", prompt)
-        self.assertIn("相邻档位", prompt)
         self.assertIn("具体亮点或问题", prompt)
+        # 2026-11-30（issue #5）：原断言要求提示词含「相邻档位」，但那条要求逼模型
+        # 每次为分数找扣分理由，反而把评分锁在 7 分附近。改为要求说明实际体验与投入，
+        # 并显式禁止旧的相邻档位说法。
+        self.assertNotIn("相邻档位", prompt)
+        self.assertIn("说明这次的实际体验与自己投入的程度", prompt)
 
 
 class ModelRoutingTests(unittest.IsolatedAsyncioTestCase):
