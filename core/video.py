@@ -14,7 +14,7 @@ from .config import VIDEO_MEMORY_FILE, TEMP_VIDEO_DIR, EXTERNAL_MEMORY_FILE
 from .analysis_depth import frame_scale as depth_frame_scale
 from .analysis_depth import frames_per_segment as depth_frames_per_segment
 from .video_prompt import build_segment_prompt, build_static_prefix, segment_span_text
-from .video_timeline import fit_segment_text, split_watch
+from .video_timeline import fit_segment_text, is_filler_timeline, split_watch
 from .analysis_depth import resolve as resolve_analysis_depth
 
 
@@ -637,7 +637,11 @@ class VideoMixin(VideoInspectionMixin):
                     video_info["analysis_basis"] = "seen_only"
                     return "曾经看过该视频，细节已经淡忘；本次仅读取观看痕迹，没有重新分析。"
             result = await self._analyze_video_with_vision_inner(video_info)
-            if result and bvid:
+            # 只有真的看过画面或字幕才写缓存：metadata / seen_only 这类「仅凭标题」
+            # 的产出如果进缓存，会随着分层压缩一路留下来，等于把编造的东西永久化
+            # （2026-12-08 复核，替代「措辞黑名单」那种猜法）。
+            basis = str(video_info.get("analysis_basis") or "")
+            if result and bvid and basis in {"video_media", "subtitles"}:
                 cache = self._load_json(VIDEO_MEMORY_FILE, {})
                 cache[bvid] = {
                     "bvid": bvid, "title": video_info.get("title", ""),
@@ -1566,12 +1570,15 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         text = str(raw or "").strip()
         if not text:
             return ""
-        # 只保留「mm:ss 内容」形状的行，防止模型又写回散文。
+        # 只保留「mm:ss 内容」形状的行，并丢掉「画面切换」「BGM 响起」这类空话。
+        # 提示词只是请求，这里才是保证（2026-12-08）。
         kept = []
         for line in text.splitlines():
             line = line.strip().lstrip("-*· ")
             head = line.split(" ", 1)[0]
             if ":" in head and head.replace(":", "").isdigit() and len(line) > len(head) + 1:
+                if is_filler_timeline(line):
+                    continue
                 kept.append(line)
         return "\n".join(kept[: int(limit)])
 
@@ -1604,6 +1611,35 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 moments.append(value)
         return moments[:int(count)]
 
+    @classmethod
+    def _frame_acceptable(cls, path, accepted, *, stddev_floor=7.0, mad_floor=5.5, size=32):
+        """黑帧 / 纯色帧 / 近重复帧剔除，返回 ``(是否可用, 原因, 指纹)``。
+
+        黑场、转场白闪、同一机位的静帧对理解毫无信息，却会占掉 4~6 帧的预算。
+        PIL 不可用时一律放行，绝不让去噪本身把抽帧搞挂。
+        """
+        try:
+            from PIL import Image, ImageStat
+        except Exception:
+            return True, "no_pil", None
+        # Pillow 9.0 用 Image.BILINEAR，10+ 用 Image.Resampling.BILINEAR。
+        resample = getattr(getattr(Image, "Resampling", Image), "BILINEAR", 1)
+        try:
+            gray = Image.open(path).convert("L").resize((size, size), resample)
+            stat = ImageStat.Stat(gray)
+            pixels = list(gray.getdata())
+        except Exception:
+            return True, "unreadable", None
+        stddev = stat.stddev[0] if stat.stddev else 0.0
+        if stddev < stddev_floor:
+            return False, "flat_frame", pixels
+        total = max(1, len(pixels))
+        for previous in accepted:
+            mad = sum(abs(a - b) for a, b in zip(pixels, previous)) / total
+            if mad <= mad_floor:
+                return False, "near_duplicate", pixels
+        return True, "ok", pixels
+
     async def _extract_video_frames(self, video_path, count=5, *, scale_px=360, time_offset=0.0, stamp=True, moments=None):
         """抽帧并（默认）把整片时间码烧在帧上。
 
@@ -1623,6 +1659,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         except ValueError:
             duration = 30.0
         # 有挑出来的时刻就按它取，否则回退均匀抽（P4）。
+        want = max(1, int(count))
         points = []
         for value in (moments or []):
             try:
@@ -1631,11 +1668,25 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 continue
             points.append(max(0.0, min(max(0.0, duration - 0.1), moment)))
         if not points:
-            points = [duration * (i + 1) / (count + 1) for i in range(max(1, int(count)))]
+            points = [duration * (i + 1) / (want + 1) for i in range(want)]
+        # 候补池：挑出来的点可能正好落在黑场或与已有帧几乎相同，被判掉后
+        # 用均匀点顶上，避免帧预算凭空少一半（P7）。
+        if self.config.get("FRAME_DENOISE", True) and len(points) < want * 2:
+            filler_slots = max(2, want * 2)
+            for i in range(filler_slots):
+                spot = duration * (i + 1) / (filler_slots + 1)
+                if all(abs(spot - existing) > 1.0 for existing in points):
+                    points.append(spot)
+        points = sorted(max(0.0, min(max(0.0, duration - 0.1), p)) for p in points)
+        denoise = bool(self.config.get("FRAME_DENOISE", True))
         frames = []
         abs_times = []
-        for i, ts in enumerate(points):
-            frame_path = os.path.join(frame_dir, f"frame_{i}.jpg")
+        accepted = []
+        dropped = []
+        for ts in points:
+            if len(frames) >= want:
+                break
+            frame_path = os.path.join(frame_dir, f"frame_{len(frames)}.jpg")
             code, _, _ = await self._run_process(
                 "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", video_path,
                 "-vframes", "1", "-vf", f"scale={max(144, int(scale_px))}:-2",
@@ -1644,13 +1695,33 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 "-q:v", "3",
                 frame_path, timeout=120,
             )
-            if code == 0 and os.path.exists(frame_path):
-                frames.append(frame_path)
-                abs_times.append(float(time_offset or 0.0) + ts)
+            if code != 0 or not os.path.exists(frame_path):
+                continue
+            if denoise:
+                usable, reason, fingerprint = self._frame_acceptable(frame_path, accepted)
+                if not usable:
+                    dropped.append(reason)
+                    try:
+                        os.remove(frame_path)
+                    except OSError:
+                        pass
+                    continue
+                if fingerprint is not None:
+                    accepted.append(fingerprint)
+            frames.append(frame_path)
+            abs_times.append(float(time_offset or 0.0) + ts)
         if stamp and frames and abs_times:
             self._stamp_frame_times(frames, abs_times)
         # 计划 vs 实际：缺帧的时段不许在时间线里被写出内容。
-        self._last_frame_sample = {"planned": len(points), "actual": len(frames)}
+        self._last_frame_sample = {
+            "planned": want,
+            "actual": len(frames),
+            "dropped": len(dropped),
+        }
+        if dropped:
+            logger.debug(
+                f"[BiliBot] 抽帧去噪丢弃 {len(dropped)} 帧（{'/'.join(sorted(set(dropped)))}）"
+            )
         return frames
 
     def _cleanup_video_artifacts(self, video_path, frames=None):

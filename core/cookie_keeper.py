@@ -222,4 +222,91 @@ class CookieKeeper:
         else:
             logger.warning(f"[BiliBot] 🔑 登录态需要处理：{msg}")
             await self._report_failure(msg)
+
         return ok, msg
+
+
+# 读接口按 endpoint 分组的冷却阶梯（秒）。只在出问题的那一组生效。
+READ_RISK_LADDER = (30, 60, 120, 300)
+
+
+def classify_endpoint_group(url):
+    """把接口 URL 归到一个风控组，返回组名。
+
+    分组的目的是让一次读接口风控**只停那一组**：字幕挂了不影响热门榜，
+    搜索挂了不影响看片详情。
+    """
+    path = str(url or "").lower()
+    if not path:
+        return "other"
+    if "search" in path:
+        return "search"
+    if "/x/space" in path or "space/wbi" in path:
+        return "space"
+    if "popular" in path or "ranking" in path:
+        return "popular"
+    if "subtitle" in path:
+        return "subtitle"
+    if "playurl" in path:
+        return "playurl"
+    if "danmaku" in path:
+        return "danmaku"
+    if "/x/web-interface/view" in path or "/x/player" in path:
+        return "view"
+    if "/x/v2/reply" in path or "/x/v2/feed" in path:
+        return "reply"
+    if "/im/" in path or "/x/dm" in path or "msg" in path:
+        return "dm"
+    if "/x/web-interface/nav" in path:
+        return "nav"
+    return "other"
+
+
+class EndpointRiskGate:
+    """读接口的分组递进熔断（纯状态机，可单测）。
+
+    与 ``WriteGuard`` 的分工：那个管**写**操作的每日条数与全局冷却，这个管
+    **读**接口的分组冷却。两者互不影响——读接口风控不该让评论停摆，反之亦然。
+
+    阶梯 30 → 60 → 120 → 300 秒；任何一次成功把该组身份清零，回到第一档。
+    加这一层的原因：原先读接口**完全没有熔断**，412 之后下一次立刻重试，
+    反复撞只会加重风控（2026-12-08 复核）。
+    """
+
+    def __init__(self, ladder=READ_RISK_LADDER):
+        self._ladder = tuple(int(x) for x in ladder) or READ_RISK_LADDER
+        self._strikes = {}
+        self._until = {}
+
+    def strikes(self, group):
+        return int(self._strikes.get(str(group or "other"), 0))
+
+    def blocked_for(self, group, now=None):
+        """该组还要冷却多少秒；0 表示放行。"""
+        import time
+
+        now = float(now if now is not None else time.time())
+        until = float(self._until.get(str(group or "other"), 0.0) or 0.0)
+        return max(0, int(until - now))
+
+    def trip(self, group, now=None):
+        """记一次风控，返回本次冷却秒数。"""
+        import time
+
+        now = float(now if now is not None else time.time())
+        key = str(group or "other")
+        strikes = int(self._strikes.get(key, 0)) + 1
+        self._strikes[key] = strikes
+        span = self._ladder[min(strikes - 1, len(self._ladder) - 1)]
+        self._until[key] = max(float(self._until.get(key, 0.0) or 0.0), now + span)
+        return span
+
+    def record_success(self, group):
+        """成功即清零该组身份，下一轮风控从第一档重新开始。"""
+        key = str(group or "other")
+        self._strikes.pop(key, None)
+        self._until.pop(key, None)
+
+    def reset(self):
+        self._strikes.clear()
+        self._until.clear()

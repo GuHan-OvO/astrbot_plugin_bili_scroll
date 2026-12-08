@@ -9,6 +9,7 @@ import threading
 import time
 import asyncio
 import aiohttp
+from .cookie_keeper import EndpointRiskGate, classify_endpoint_group
 from .network import plugin_http_session
 from .safe_logger import logger
 from .config import DATA_DIR, TEMP_IMAGE_DIR, TEMP_VIDEO_DIR, USER_AGENT
@@ -20,6 +21,15 @@ except ImportError:  # 兼容最小化测试配置与旧版配置模块
 
 _JSON_SAVE_LOCKS = {}
 _JSON_SAVE_LOCKS_GUARD = threading.Lock()
+
+
+class _BlockedResponse:
+    """熔断期间占位用的响应对象，只提供调用方会读到的 ``status``。"""
+
+    status = 412
+
+    def __repr__(self):
+        return "<blocked by EndpointRiskGate>"
 
 
 class UtilsMixin:
@@ -153,7 +163,38 @@ class UtilsMixin:
         return None
 
     # ── HTTP 请求 ──
+    def _read_risk_gate(self):
+        """读接口的分组熔断器（进程内，重启清零）。"""
+        gate = getattr(self, "_bili_read_risk_gate", None)
+        if gate is None:
+            gate = EndpointRiskGate()
+            self._bili_read_risk_gate = gate
+        return gate
+
+    @staticmethod
+    def _note_read_risk(gate, group, payload, status):
+        """按响应更新该组熔断状态：风控码升档，成功清零。"""
+        code = payload.get("code") if isinstance(payload, dict) else None
+        if status == 412 or code in (-412, -352, -403, -509):
+            span = gate.trip(group)
+            logger.warning(
+                f"[BiliBot] ⛔ {group} 组接口触发风控（code={code} status={status}），"
+                f"该组暂停 {span} 秒"
+            )
+            return
+        if code == 0:
+            gate.record_success(group)
+
     async def _http_get(self, url, headers=None, params=None, timeout=10, retries=2):
+        # 分组熔断：某一组被风控就只停那一组，避免反复撞同一面墙。
+        group = classify_endpoint_group(url)
+        gate = self._read_risk_gate()
+        remain = gate.blocked_for(group)
+        if remain > 0:
+            logger.debug(
+                f"[BiliBot] {group} 组接口冷却中（还要 {remain}s），跳过本次请求"
+            )
+            return {"code": -412, "message": f"{group} 接口冷却中"}, _BlockedResponse()
         last_err = None
         for i in range(retries + 1):
             try:
@@ -171,12 +212,14 @@ class UtilsMixin:
                             logger.warning(
                                 "[BiliBot] 请求被风控（HTTP 412），已清 WBI 缓存；这类错误要等一会儿再试"
                             )
+                            self._note_read_risk(gate, group, None, r.status)
                             return {"code": -412, "message": "HTTP 412 风控"}, r
                         d = await r.json(content_type=None)
                         if isinstance(d, dict) and d.get("code") == -352 and getattr(self, "_wbi_keys_cache", None):
                             # -352 通常意味着 wbi key 已轮换或签名失效，清缓存让下次请求重新拉取
                             self._wbi_keys_cache = None
                             logger.warning("[BiliBot] 收到 -352 风控码，已清除 WBI key 缓存待下次重签")
+                        self._note_read_risk(gate, group, d, r.status)
                         return d, r
             except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionResetError) as e:
                 last_err = e

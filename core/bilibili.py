@@ -9,6 +9,12 @@ from collections import Counter
 from urllib.parse import urlencode
 import aiohttp
 from .cookie_keeper import WriteGuard
+from .subtitle_guard import (
+    order_tracks,
+    parse_subtitle_url,
+    subtitle_url_belongs_to,
+    validate_segments,
+)
 from .network import plugin_http_session
 from .verify import schedule_verify
 from functools import reduce
@@ -623,7 +629,7 @@ class BilibiliAPIMixin:
             logger.error(f"[BiliBot] 获取视频信息失败：{e}")
         return None
 
-    async def _get_video_subtitles_timed(self, bvid, cid):
+    async def _get_video_subtitles_timed(self, bvid, cid, duration=0.0):
         """取字幕并保留时间轴，返回 [{"from": 秒, "to": 秒, "text": str}, ...]。
 
         旧实现把 body 的 content 拼成一整段就丢了 from/to，于是两件事做不了：
@@ -643,61 +649,79 @@ class BilibiliAPIMixin:
             subtitles = (d.get("data") or {}).get("subtitle", {}).get("subtitles", [])
             if not subtitles:
                 return []
-            # 优先中文字幕，并保留轨道信息供日志排查 B站自动字幕错配。
-            selected_subtitle = None
-            for s in subtitles:
-                lan = s.get("lan", "")
-                if "zh" in lan or "cn" in lan:
-                    selected_subtitle = s
-                    break
-            if selected_subtitle is None and subtitles:
-                selected_subtitle = subtitles[0]
-            sub_url = (selected_subtitle or {}).get("subtitle_url", "")
-            if not sub_url:
-                return []
-            if sub_url.startswith("//"):
-                sub_url = "https:" + sub_url
-            # 获取字幕JSON
-            sub_data, _ = await self._http_get(sub_url)
-            if not isinstance(sub_data, dict):
-                return []
-            body = sub_data.get("body", [])
-            if not body:
-                return []
-            segments = []
-            for item in body:
-                text = str(item.get("content") or "").strip()
-                if not text:
+            # 按优先级逐条尝试，而不是「取第一条命中」。原先单取第一条时，一条坏轨
+            # 就让整条视频哑掉，哪怕后面还有一条正常的中文轨（2026-12-08 复核）。
+            rejected = []
+            for candidate in order_tracks(subtitles):
+                lan = str(candidate.get("lan") or "?")
+                subtitle_id = candidate.get("id_str") or candidate.get("id", "?")
+                sub_url = candidate.get("subtitle_url", "")
+                if not sub_url:
+                    rejected.append(f"{lan}:no_url")
                     continue
-                try:
-                    begin = float(item.get("from") or 0)
-                except (TypeError, ValueError):
-                    begin = 0.0
-                try:
-                    end = float(item.get("to") or 0)
-                except (TypeError, ValueError):
-                    end = begin
-                segments.append({"from": begin, "to": end, "text": text})
-            if not segments:
-                return []
-            lan = (selected_subtitle or {}).get("lan", "?")
-            subtitle_id = (selected_subtitle or {}).get("id_str") or (selected_subtitle or {}).get("id", "?")
-            total_chars = sum(len(s["text"]) for s in segments)
-            logger.info(
-                f"[BiliBot] 📝 获取候选字幕: bvid={bvid} cid={cid} "
-                f"lan={lan} id={subtitle_id} {len(segments)}条 {total_chars}字"
-            )
-            return segments
+                # AI 字幕 URL 里带着 aid+cid：stem 里找不到当前 cid 基本就是别条视频的字幕。
+                belongs, why = subtitle_url_belongs_to(sub_url, cid)
+                if belongs is False:
+                    rejected.append(f"{lan}:{why}")
+                    continue
+                segments = await self._fetch_subtitle_segments(sub_url)
+                if not segments:
+                    rejected.append(f"{lan}:parse_empty")
+                    continue
+                ok, reason = validate_segments(segments, duration)
+                if not ok:
+                    rejected.append(f"{lan}:{reason}")
+                    continue
+                total_chars = sum(len(s["text"]) for s in segments)
+                logger.info(
+                    f"[BiliBot] 📝 获取候选字幕: bvid={bvid} cid={cid} "
+                    f"lan={lan} id={subtitle_id} {len(segments)}条 {total_chars}字"
+                )
+                if rejected:
+                    logger.info(f"[BiliBot] 已跳过不可用字幕轨: {', '.join(rejected)}")
+                return segments
+            if rejected:
+                logger.warning(
+                    f"[BiliBot] 字幕轨全部未通过校验 bvid={bvid} cid={cid}: {', '.join(rejected)}"
+                )
+            return []
         except Exception as e:
             logger.debug(f"[BiliBot] 字幕获取失败: {e}")
             return []
 
-    async def _get_video_subtitles(self, bvid, cid, limit=20000):
+    async def _fetch_subtitle_segments(self, sub_url):
+        """下载并解析字幕 JSON。URL 归一（补协议、剥查询串）交给 subtitle_guard。"""
+        url = parse_subtitle_url(sub_url)
+        if not url:
+            return []
+        sub_data, _ = await self._http_get(url)
+        if not isinstance(sub_data, dict):
+            return []
+        body = sub_data.get("body", [])
+        if not body:
+            return []
+        segments = []
+        for item in body:
+            text = str(item.get("content") or "").strip()
+            if not text:
+                continue
+            try:
+                begin = float(item.get("from") or 0)
+            except (TypeError, ValueError):
+                begin = 0.0
+            try:
+                end = float(item.get("to") or 0)
+            except (TypeError, ValueError):
+                end = begin
+            segments.append({"from": begin, "to": end, "text": text})
+        return segments
+
+    async def _get_video_subtitles(self, bvid, cid, limit=20000, duration=0.0):
         """取字幕纯文本（兼容旧调用方）。截断上限由调用方按档位决定。
 
         原先这里硬编码 2000 字，把 unlimited 档 20000 字的配置整个吃掉。
         """
-        segments = await self._get_video_subtitles_timed(bvid, cid)
+        segments = await self._get_video_subtitles_timed(bvid, cid, duration=duration)
         if not segments:
             return ""
         full_text = " ".join(s["text"] for s in segments)
@@ -855,30 +879,98 @@ class BilibiliAPIMixin:
             logger.debug(f"[BiliBot] 弹幕获取失败: {e}")
             return []
 
+    # 低信号弹幕：只在样本足够多时才启用过滤，避免把冷门片的有效信息滤没。
+    _DANMAKU_LOW_SIGNAL = (
+        "打卡", "考古", "空降", "前排", "第一", "666", "233", "哈哈哈", "泪目",
+        "签到", "路过", "来了", "好看", "好听", "喜欢", "沙发",
+    )
+    _DANMAKU_LOW_SIGNAL_MIN_TOTAL = 200
+
     @staticmethod
-    def _digest_danmaku(rows, bucket_sec=30, per_bucket=3, max_chars=1200):
+    def _danmaku_norm(text):
+        """笑声归一与去噪：把同一种反应的不同写法收敛成一条。"""
+        body = str(text or "").strip()
+        if not body:
+            return ""
+        # 连续「哈」压到 3 个、连续同一字符压到 3 个（「啊啊啊啊」→「啊啊啊」）
+        body = re.sub(r"[哈]{4,}", "哈哈哈", body)
+        body = re.sub(r"([啊呀哇嗯哦诶])\1{2,}", r"\1\1\1", body)
+        return body.strip()
+
+    @staticmethod
+    def _danmaku_similar(a, b):
+        """短句近似判重：字符集合 Jaccard。长句一律视为不同，避免误合并。"""
+        left, right = str(a or ""), str(b or "")
+        if not left or not right:
+            return False
+        if len(left) > 12 or len(right) > 12:
+            return left == right
+        la, lb = set(left), set(right)
+        if not la or not lb:
+            return False
+        return len(la & lb) / len(la | lb) >= 0.6
+
+    @classmethod
+    def _pick_danmaku_peaks(cls, buckets, bucket_sec, peak_windows):
+        """挑弹幕密度最高的若干**不相邻**时间窗。
+
+        原实现把所有桶按时间顺序铺开后 ``[:max_chars]`` 截断，长视频（200+ 桶）
+        等于只保留开头，后半段的高潮全被砍掉（2026-12-08 复核）。
+        """
+        ordered = sorted(buckets.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        picked = []
+        for key, _items in ordered:
+            if len(picked) >= max(1, int(peak_windows)):
+                break
+            if any(abs(key - other) < bucket_sec * 2 for other in picked):
+                continue
+            picked.append(key)
+        picked.sort()
+        return picked
+
+    @classmethod
+    def _digest_danmaku(cls, rows, bucket_sec=30, per_bucket=3, max_chars=1200, peak_windows=3):
         """把弹幕压成「时间段 → 高频反应」，绝不原文投喂。
 
-        弹幕的价值是「观众在哪一刻炸了」，不是逐条内容：1200 条原文约 1.8 万字，
-        分桶取高频后 1200 字以内就能表达整片的观众反应曲线。
+        弹幕的价值是「观众在哪一刻炸了」，不是逐条内容。这里只保留密度最高的几个
+        时间窗（而不是按时间平铺再截断），并在窗口内做归一与近重复合并。
         """
         if not rows:
             return ""
+        bucket_sec = max(1, int(bucket_sec))
         buckets = {}
         for item in rows:
             try:
                 at = int(item.get("t") or 0)
             except (TypeError, ValueError):
                 continue
-            key = (at // max(1, int(bucket_sec))) * max(1, int(bucket_sec))
-            body = str(item.get("text") or "").strip()
+            key = (at // bucket_sec) * bucket_sec
+            body = cls._danmaku_norm(item.get("text"))
             if body:
                 buckets.setdefault(key, []).append(body)
+        if not buckets:
+            return ""
+        total = sum(len(v) for v in buckets.values())
+        drop_low_signal = total > cls._DANMAKU_LOW_SIGNAL_MIN_TOTAL
         lines = []
-        for key in sorted(buckets):
-            top = [t for t, _ in Counter(buckets[key]).most_common(per_bucket)]
-            if top:
-                lines.append("%02d:%02d %s" % (key // 60, key % 60, " / ".join(top)))
+        for key in cls._pick_danmaku_peaks(buckets, bucket_sec, peak_windows):
+            pool = buckets[key]
+            if drop_low_signal:
+                filtered = [
+                    t for t in pool
+                    if not any(word in t for word in cls._DANMAKU_LOW_SIGNAL)
+                ]
+                # 全被滤掉就退回原池，避免该窗口彻底消失。
+                pool = filtered or pool
+            picked = []
+            for text, _count in Counter(pool).most_common(per_bucket * 4):
+                if any(cls._danmaku_similar(text, kept) for kept in picked):
+                    continue
+                picked.append(text)
+                if len(picked) >= max(1, int(per_bucket)):
+                    break
+            if picked:
+                lines.append("%02d:%02d %s" % (key // 60, key % 60, " / ".join(picked)))
         return "\n".join(lines)[:max(0, int(max_chars))]
 
     async def _get_video_tags(self, bvid):

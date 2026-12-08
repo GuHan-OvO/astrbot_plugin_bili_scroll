@@ -15,6 +15,8 @@ invalid_json 且不重试」= 全线空手。
 
 from __future__ import annotations
 
+import re
+
 TIMELINE_MARK = "【时间线】"
 
 SEGMENT_IMPRESSION_HINT = 300
@@ -28,6 +30,30 @@ TIMELINE_INSTRUCTION = f"""【输出格式（两段，不要用 markdown 标题�
 - 按时间从早到晚，最多 {SEGMENT_TIMELINE_LINES} 行；
 - 说不准秒数就写整分（例如「3:00 …」），拿不准就少写，不要凑行数；
 - 这一段里没有值得记的时刻就写「（本段无明确时间点）」。"""
+
+
+TIMELINE_FILLER_PATTERNS = (
+    "up主开始讲解", "视频开始", "画面切换", "镜头切换", "画面一转", "切换到",
+    "进入正题", "bgm响起", "音乐响起", "字幕出现", "本段结束", "继续讲解",
+    "开始介绍", "这里可以看到", "值得一提的是", "开始讲解", "正常播放",
+)
+"""时间线里只交代「视频在推进」而不交代内容的空话。
+
+提示词已经要求「只写字幕里真出现过的事」，但模型仍会写这类填充行；
+这里做出口闸门——提示词是请求，过滤才是保证（2026-12-08）。
+"""
+
+
+def is_filler_timeline(line):
+    """判断一行时间线是不是空话。
+
+    只按空话模式判，**不做「过短即空话」的推断**——「00:12 翻书」只有两个字，
+    但它是有效内容；早先那版把 len<=3 也判掉，实测误杀（2026-12-08）。
+    """
+    body = re.sub(r"^[\d:\s.\-]+", "", str(line or "")).strip().lower()
+    if not body:
+        return True
+    return any(pattern in body for pattern in TIMELINE_FILLER_PATTERNS)
 
 
 def split_watch(text):
