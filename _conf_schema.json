@@ -978,6 +978,20 @@
     "default": [],
     "hint": "留空 = 不限制所有人。非空后只有名单内的人能解析，不在名单里的静默不解析。"
   },
+  "BILI_SHARE_PARSE_MODE": {
+    "description": "【解析】解析视频之后怎么处理",
+    "type": "string",
+    "default": "reply",
+    "options": [
+      "reply",
+      "silent"
+    ],
+    "labels": [
+      "解析并发出",
+      "只当看片不发出"
+    ],
+    "hint": "reply = 发解析卡，按 BILI_SHARE_PARSE_SEND_VIDEO 再发原视频；silent = 一条消息都不发，当作她自己看了一次片，内容写进视频记忆与自我时间线，之后聊天能想起来（不评价、不打分）。"
+  },
   "ANALYSIS_DEPTH": {
     "description": "【视频】看视频的详细程度",
     "type": "string",

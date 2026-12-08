@@ -193,6 +193,16 @@ class ShareMixin:
             return True
         return hostname.endswith(".bilibili.com")
 
+    def _share_parse_mode(self):
+        """解析后的处理方式。
+
+        - ``reply``（默认）：发解析卡，按配置再发原视频；
+        - ``silent``：一条消息都不发，只当她自己看了一次片——
+          分析结果进统一视频记忆与自我时间线，之后聊天能想起来。
+        """
+        raw = str(self.config.get("BILI_SHARE_PARSE_MODE", "reply") or "reply").strip().lower()
+        return "silent" if raw == "silent" else "reply"
+
     def _parse_gate_allows(self, event):
         """解析门禁统一入口；名单语义详见 core/parse_gate.py。"""
         return parse_gate.allows_event(self, event)
@@ -679,6 +689,21 @@ class ShareMixin:
 
         intro = self._share_video_intro(info)
         self._remember_recent_group_share(event, info, intro)
+
+        # 静默看片模式：一条消息都不发，当作她自己刷到并看完了这条。
+        # 走 _watch_video_and_save_memory，它会把分析结果写进统一视频记忆，
+        # 并额外记一条 memory_type=video 的自我时间线，所以下次聊天能想起来。
+        # 这里不评价（不打分）：评价属于主动刷片链路，分享场景只做内容理解。
+        if self._share_parse_mode() == "silent":
+            result = await self._watch_video_and_save_memory(
+                bvid, memory_source="share_silent"
+            )
+            if not result.get("ok"):
+                logger.info(
+                    f"[BiliBot] 静默看片未完成 {bvid}: {result.get('message', '')}"
+                )
+            return
+
         yield event.plain_result(self._build_share_card_text(info, intro))
 
         share_source, share_scene = self._share_scene(event)

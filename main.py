@@ -525,6 +525,30 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
             yield result
 
     @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("bili解析模式")
+    async def cmd_share_parse_mode(self, event: AstrMessageEvent):
+        """切换解析后的处理方式。用法: /bili解析模式 [reply|silent]"""
+        parts = (event.message_str or "").strip().split(maxsplit=1)
+        current = str(self.config.get("BILI_SHARE_PARSE_MODE", "reply") or "reply")
+        if len(parts) < 2 or not parts[1].strip():
+            yield event.plain_result(
+                f"当前解析模式: {current}\n"
+                "用法: /bili解析模式 reply|silent\n"
+                "  reply  = 解析并发出来（卡片 + 按配置发原视频）\n"
+                "  silent = 不发任何消息，只当她自己看了一次片，"
+                "内容进视频记忆与自我时间线，之后聊天能想起来"
+            )
+            return
+        value = parts[1].strip().lower()
+        if value not in ("reply", "silent"):
+            yield event.plain_result("❌ 只支持 reply 或 silent")
+            return
+        self.config["BILI_SHARE_PARSE_MODE"] = value
+        self.config.save_config()
+        label = "解析并发出" if value == "reply" else "只当看片、不发出"
+        yield event.plain_result(f"✅ 解析模式已切换为 {value}（{label}）")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("bili登录")
     async def cmd_login(self, event: AstrMessageEvent):
         qr_url, qrcode_key = await self._qr_login_generate()
