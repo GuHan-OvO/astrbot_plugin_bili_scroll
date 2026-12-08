@@ -27,6 +27,7 @@ DEPTH_PRESETS: dict[str, dict] = {
         "segment_max_count": 0,
         "max_frames": 0,
         "frames_per_segment": 0,
+        "frame_scale": 0,
         "token_budget_daily": 20000,
         "subtitle_chars": 6000,
         "result_chars": 3000,
@@ -36,6 +37,7 @@ DEPTH_PRESETS: dict[str, dict] = {
         "segment_max_count": 3,
         "max_frames": 4,
         "frames_per_segment": 4,
+        "frame_scale": 360,
         "token_budget_daily": 20000,
         "subtitle_chars": 1500,
         "result_chars": 1200,
@@ -46,27 +48,33 @@ DEPTH_PRESETS: dict[str, dict] = {
         "segment_max_count": 10,
         "max_frames": 8,
         "frames_per_segment": 5,
+        "frame_scale": 360,
         "token_budget_daily": 50000,
         "subtitle_chars": 1500,
         "result_chars": 1600,
     },
+    # deep 起帧数减半、分辨率翻倍：同样是「看得更细」，但 4 帧 @640 的
+    # 每帧成本（≈310 token）与 8 帧 @360（≈106 token×8）接近，而前者能读出
+    # 画面上的字幕条与 UI 文字——360 宽时字高只剩 8 像素左右。
     "deep": {
         "visual_policy": "always",
         "segment_max_count": 20,
         "max_frames": 16,
-        "frames_per_segment": 8,
+        "frames_per_segment": 4,
+        "frame_scale": 640,
         "token_budget_daily": 150000,
         "subtitle_chars": 6000,
         "result_chars": 3000,
     },
     # 无限制：不看预算、不砍段数、字幕与结果都不截断。
-    # 段数 360 覆盖 30 小时（B站单视频远达不到），等价于"全片都分析"；
-    # 帧数受单次请求的图片数量限制，固定 12 帧/段（=每 25 秒一帧，300 秒一段时）。
+    # 帧数从 12 降到 6、分辨率从 360 提到 720：单段图 token 基本持平
+    # （6×392 ≈ 12×106），但每帧可读字，且帧间隔仍是 5 分钟段内的均匀分布。
     "unlimited": {
         "visual_policy": "always",
         "segment_max_count": 360,
         "max_frames": 64,
-        "frames_per_segment": 12,
+        "frames_per_segment": 6,
+        "frame_scale": 720,
         "token_budget_daily": 2000000,
         "subtitle_chars": 20000,
         "result_chars": 8000,
@@ -81,6 +89,7 @@ _CUSTOM_KEYS = {
     "token_budget_daily": ("MEDIA_TOKEN_BUDGET_DAILY", 50000, int),
     "subtitle_chars": ("ANALYSIS_SUBTITLE_CHARS", 1500, int),
     "result_chars": ("ANALYSIS_RESULT_CHARS", 1600, int),
+    "frame_scale": ("MEDIA_FRAME_SCALE", 360, int),
 }
 
 VALID_VISUAL_POLICIES = ("when_text_insufficient", "always", "never")
@@ -109,6 +118,8 @@ def _read_custom(config) -> dict:
             out[name] = _clamp_int(raw, low=1000, high=2_000_000, fallback=int(default))
         elif name == "subtitle_chars":
             out[name] = _clamp_int(raw, low=200, high=20000, fallback=int(default))
+        elif name == "frame_scale":
+            out[name] = _clamp_int(raw, low=144, high=1080, fallback=int(default))
         else:  # result_chars
             out[name] = _clamp_int(raw, low=200, high=8000, fallback=int(default))
     # 自定义档没有独立键：每段帧数沿用 MEDIA_MAX_FRAMES（0 = 不抽帧）
@@ -146,6 +157,11 @@ def frames_per_segment(config) -> int:
 
 def subtitle_chars(config) -> int:
     return resolve(config)["subtitle_chars"]
+
+
+def frame_scale(config) -> int:
+    """抽帧的宽度像素。360 读不出字幕条，720 才勉强能读。"""
+    return int(resolve(config)["frame_scale"])
 
 
 def result_chars(config) -> int:

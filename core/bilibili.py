@@ -5,8 +5,10 @@ import re
 import time
 import hashlib
 import uuid
+from collections import Counter
 from urllib.parse import urlencode
 import aiohttp
+from .cookie_keeper import WriteGuard
 from .network import plugin_http_session
 from .verify import schedule_verify
 from functools import reduce
@@ -61,6 +63,18 @@ def _record_write_error(sink, code, message=""):
         hint = f"B站返回 code={code_int} {detail}".strip() if code_int is not None else (detail or "未知原因")
     sink.clear()
     sink.update({"code": code_int, "message": detail, "hint": hint})
+
+
+def _screen_write_call(owner, kind, error_sink=None):
+    """写操作闸门。调用方可能没有闸门（测试桩、早期实现），一律放行。"""
+    gate = getattr(owner, "_screen_write", None)
+    return gate(kind, error_sink) if callable(gate) else True
+
+
+def _note_write_call(owner, kind, code, error_sink=None):
+    recorder = getattr(owner, "_note_write_result", None)
+    if callable(recorder):
+        recorder(kind, code, error_sink)
 
 
 class BilibiliAPIMixin:
@@ -160,6 +174,50 @@ class BilibiliAPIMixin:
         except Exception as e:
             logger.error(f"[BiliBot] poll_qr_status 失败: {e}")
             return {"status": "error", "message": str(e)}
+
+    # ── 写操作闸门 ──
+    def _write_guard(self):
+        """写操作限额与风控熔断（进程内状态，重启清零，避免把限额写进配置）。"""
+        guard = getattr(self, "_bili_write_guard", None)
+        if guard is None:
+            try:
+                cooldown = max(1, int(self.config.get("RISK_COOLDOWN_MINUTES", 60) or 60)) * 60
+            except (TypeError, ValueError):
+                cooldown = 3600
+            guard = WriteGuard(
+                limits={
+                    "comment": self.config.get("WRITE_LIMIT_COMMENT", 10),
+                    "reply": self.config.get("WRITE_LIMIT_REPLY", 30),
+                    "dynamic": self.config.get("WRITE_LIMIT_DYNAMIC", 3),
+                    "like": self.config.get("WRITE_LIMIT_LIKE", 50),
+                },
+                cooldown_seconds=cooldown,
+            )
+            self._bili_write_guard = guard
+        return guard
+
+    def _screen_write(self, kind, error_sink=None):
+        """写操作前过闸门；被拒时把面向用户的一句话写进 error_sink。"""
+        ok, reason = self._write_guard().allowed(kind)
+        if not ok:
+            logger.info(f"[BiliBot] 写操作被闸门拦下（{kind}）：{reason}")
+            _record_write_error(error_sink, None, reason)
+        return ok
+
+    _RISK_CODES = (-352, -412, -403, -509)
+
+    def _note_write_result(self, kind, code, error_sink=None):
+        """成功计一次；撞风控则进入冷却窗口并把原因写进 error_sink。"""
+        guard = self._write_guard()
+        if code == 0:
+            guard.record(kind)
+            return
+        if code in self._RISK_CODES:
+            span = guard.trip()
+            logger.warning(
+                f"[BiliBot] ⛔ 触发B站风控(code={code})，写操作暂停 {max(1, span // 60)} 分钟"
+            )
+            _record_write_error(error_sink, code, "被B站限流了，先停一会儿")
 
     async def refresh_cookie(self):
         rt = self.config.get("REFRESH_TOKEN", "")
@@ -348,6 +406,8 @@ class BilibiliAPIMixin:
         ``error_sink`` 传一个空字典时，失败原因（B站 code / 可读提示）会写进去，
         供工具层回给 LLM——返回值仍只表达成功与否，调用方无需改动。
         """
+        if not _screen_write_call(self, "comment", error_sink):
+            return False
         data = {
             "oid": oid,
             "type": oid_type,
@@ -373,6 +433,7 @@ class BilibiliAPIMixin:
                         self, oid, rpid, kind="comment",
                         has_at=bool(at_name_to_mid), type_id=oid_type,
                     )
+                _note_write_call(self, "comment", 0, error_sink)
                 # 返回 rpid（真值）或 True：调用方原本就只判真假，行为不变
                 return rpid or True
             if code == -101:
@@ -392,7 +453,9 @@ class BilibiliAPIMixin:
                 )
             else:
                 logger.warning(f"[BiliBot] 发评论失败({oid}): code={code} {d.get('message', '')}")
-            _record_write_error(error_sink, code, d.get("message", ""))
+            _note_write_call(self, "comment", code, error_sink)
+            if code not in self._RISK_CODES:
+                _record_write_error(error_sink, code, d.get("message", ""))
             return False
         except Exception as e:
             logger.error(f"[BiliBot] 发送评论异常: {e}")
@@ -560,20 +623,26 @@ class BilibiliAPIMixin:
             logger.error(f"[BiliBot] 获取视频信息失败：{e}")
         return None
 
-    async def _get_video_subtitles(self, bvid, cid):
-        """获取视频字幕文本"""
+    async def _get_video_subtitles_timed(self, bvid, cid):
+        """取字幕并保留时间轴，返回 [{"from": 秒, "to": 秒, "text": str}, ...]。
+
+        旧实现把 body 的 content 拼成一整段就丢了 from/to，于是两件事做不了：
+        ①长视频只能保留开头（只能按字数硬截，无法按段取）；
+        ②分段看画面时没法把「这一段的字幕」配给这一段。
+        这里只负责取全量，截断交给调用方按档位决定（subtitle_chars）。
+        """
         if not bvid or not cid:
-            return ""
+            return []
         try:
             d, _ = await self._http_get(
                 "https://api.bilibili.com/x/player/v2",
                 params={"bvid": bvid, "cid": cid},
             )
             if not isinstance(d, dict) or d.get("code") != 0:
-                return ""
+                return []
             subtitles = (d.get("data") or {}).get("subtitle", {}).get("subtitles", [])
             if not subtitles:
-                return ""
+                return []
             # 优先中文字幕，并保留轨道信息供日志排查 B站自动字幕错配。
             selected_subtitle = None
             for s in subtitles:
@@ -585,31 +654,232 @@ class BilibiliAPIMixin:
                 selected_subtitle = subtitles[0]
             sub_url = (selected_subtitle or {}).get("subtitle_url", "")
             if not sub_url:
-                return ""
+                return []
             if sub_url.startswith("//"):
                 sub_url = "https:" + sub_url
             # 获取字幕JSON
             sub_data, _ = await self._http_get(sub_url)
             if not isinstance(sub_data, dict):
-                return ""
+                return []
             body = sub_data.get("body", [])
             if not body:
-                return ""
-            # 拼接字幕文本，限制长度
-            lines = [item.get("content", "") for item in body if item.get("content")]
-            full_text = " ".join(lines)
-            if len(full_text) > 2000:
-                full_text = full_text[:2000] + "…（字幕过长已截断）"
+                return []
+            segments = []
+            for item in body:
+                text = str(item.get("content") or "").strip()
+                if not text:
+                    continue
+                try:
+                    begin = float(item.get("from") or 0)
+                except (TypeError, ValueError):
+                    begin = 0.0
+                try:
+                    end = float(item.get("to") or 0)
+                except (TypeError, ValueError):
+                    end = begin
+                segments.append({"from": begin, "to": end, "text": text})
+            if not segments:
+                return []
             lan = (selected_subtitle or {}).get("lan", "?")
             subtitle_id = (selected_subtitle or {}).get("id_str") or (selected_subtitle or {}).get("id", "?")
+            total_chars = sum(len(s["text"]) for s in segments)
             logger.info(
                 f"[BiliBot] 📝 获取候选字幕: bvid={bvid} cid={cid} "
-                f"lan={lan} id={subtitle_id} {len(lines)}条 {len(full_text)}字"
+                f"lan={lan} id={subtitle_id} {len(segments)}条 {total_chars}字"
             )
-            return full_text
+            return segments
         except Exception as e:
             logger.debug(f"[BiliBot] 字幕获取失败: {e}")
+            return []
+
+    async def _get_video_subtitles(self, bvid, cid, limit=20000):
+        """取字幕纯文本（兼容旧调用方）。截断上限由调用方按档位决定。
+
+        原先这里硬编码 2000 字，把 unlimited 档 20000 字的配置整个吃掉。
+        """
+        segments = await self._get_video_subtitles_timed(bvid, cid)
+        if not segments:
             return ""
+        full_text = " ".join(s["text"] for s in segments)
+        try:
+            limit = max(0, int(limit))
+        except (TypeError, ValueError):
+            limit = 20000
+        if limit and len(full_text) > limit:
+            return full_text[:limit] + "…（字幕过长已截断）"
+        return full_text
+
+    @staticmethod
+    def _subtitle_slice_timed(segments, start, end, limit=800):
+        """同 _subtitle_slice，但每句带 ``[mm:ss]``（原视频绝对时间）。
+
+        没有时间戳时，画面与对白是两份无法对齐的证据；模型只能写「这一段在说话」。
+        """
+        if not segments:
+            return ""
+        lines = []
+        total = 0
+        for item in segments:
+            try:
+                begin = float(item.get("from") or 0)
+                finish = float(item.get("to") or begin)
+            except (TypeError, ValueError):
+                continue
+            if begin >= end or finish < start:
+                continue
+            text = str(item.get("text") or "")
+            if not text:
+                continue
+            stamp = int(max(0, begin))
+            line = "[%02d:%02d] %s" % (stamp // 60, stamp % 60, text)
+            if total + len(line) > max(0, int(limit)):
+                break
+            lines.append(line)
+            total += len(line) + 1
+        return "\n".join(lines)
+
+    @staticmethod
+    def _subtitle_slice(segments, start, end, limit=600):
+        """取 [start, end) 区间内的字幕并限长。分段看画面时配给该段。"""
+        if not segments:
+            return ""
+        picked = []
+        for item in segments:
+            try:
+                begin = float(item.get("from") or 0)
+                finish = float(item.get("to") or begin)
+            except (TypeError, ValueError):
+                continue
+            if begin < end and finish >= start:
+                text = str(item.get("text") or "")
+                if text:
+                    picked.append(text)
+        return " ".join(picked)[:max(0, int(limit))]
+
+    async def _get_official_ai_summary(self, bvid, cid, up_mid=0):
+        """B站官方 AI 总结：0 token 拿到带时间戳的分段提纲。
+
+        匿名请求返回 -403（需要登录态），小 UP / 新稿也可能没生成；任何失败都返回 {}，
+        不影响主链路。返回 {"summary": str, "outline": [{"t": 秒, "title", "points"}]}。
+        """
+        if not bvid or not cid:
+            return {}
+        try:
+            d, _ = await self._wbi_get(
+                "https://api.bilibili.com/x/web-interface/view/conclusion/get",
+                {"bvid": bvid, "cid": cid, "up_mid": up_mid or 0},
+            )
+            data = (d or {}).get("data") or {}
+            if data.get("code") != 0:
+                return {}
+            model = data.get("model_result") or {}
+            summary = str(model.get("summary") or "").strip()
+            outline = []
+            for item in (model.get("outline") or []):
+                points = [
+                    str(p.get("content") or "").strip()
+                    for p in (item.get("part_outline") or [])
+                ]
+                try:
+                    at = int(item.get("timestamp") or 0)
+                except (TypeError, ValueError):
+                    at = 0
+                outline.append({
+                    "t": at,
+                    "title": str(item.get("title") or "").strip(),
+                    "points": [p for p in points if p],
+                })
+            if not summary and not outline:
+                return {}
+            logger.info(
+                f"[BiliBot] 🧠 官方AI总结: bvid={bvid} 摘要{len(summary)}字 {len(outline)}段提纲"
+            )
+            return {"summary": summary, "outline": outline}
+        except Exception as e:
+            logger.debug(f"[BiliBot] 官方AI总结获取失败: {e}")
+            return {}
+
+    async def _get_video_chapters(self, bvid, cid):
+        """取章节看点（view_points）。匿名可读；没有章节的视频返回 []。"""
+        if not bvid or not cid:
+            return []
+        try:
+            d, _ = await self._wbi_get(
+                "https://api.bilibili.com/x/player/wbi/v2",
+                {"bvid": bvid, "cid": cid},
+            )
+            if not isinstance(d, dict) or d.get("code") != 0:
+                return []
+            chapters = []
+            for item in ((d.get("data") or {}).get("view_points") or []):
+                content = str(item.get("content") or "").strip()
+                if not content:
+                    continue
+                try:
+                    begin = int(item.get("from") or 0)
+                except (TypeError, ValueError):
+                    begin = 0
+                chapters.append({"from": begin, "content": content})
+            if chapters:
+                logger.info(f"[BiliBot] 📑 章节: bvid={bvid} {len(chapters)}段")
+            return chapters
+        except Exception as e:
+            logger.debug(f"[BiliBot] 章节获取失败: {e}")
+            return []
+
+    async def _get_video_danmaku(self, cid):
+        """取视频弹幕（匿名可用，实测 1200 条 / 131KB）。返回 [{"t": 秒, "text": str}]。"""
+        if not cid:
+            return []
+        try:
+            text, _ = await self._http_get_text(
+                "https://api.bilibili.com/x/v1/dm/list.so",
+                params={"oid": int(cid)},
+            )
+            rows = []
+            for head, content in re.findall(
+                r'<d p="([^"]*)"[^>]*>([^<]*)</d>', str(text or "")
+            ):
+                body = content.strip()
+                if not body:
+                    continue
+                try:
+                    at = int(float(str(head).split(",")[0] or 0))
+                except (TypeError, ValueError):
+                    at = 0
+                rows.append({"t": at, "text": body})
+            if rows:
+                logger.info(f"[BiliBot] 💬 弹幕: cid={cid} {len(rows)}条")
+            return rows
+        except Exception as e:
+            logger.debug(f"[BiliBot] 弹幕获取失败: {e}")
+            return []
+
+    @staticmethod
+    def _digest_danmaku(rows, bucket_sec=30, per_bucket=3, max_chars=1200):
+        """把弹幕压成「时间段 → 高频反应」，绝不原文投喂。
+
+        弹幕的价值是「观众在哪一刻炸了」，不是逐条内容：1200 条原文约 1.8 万字，
+        分桶取高频后 1200 字以内就能表达整片的观众反应曲线。
+        """
+        if not rows:
+            return ""
+        buckets = {}
+        for item in rows:
+            try:
+                at = int(item.get("t") or 0)
+            except (TypeError, ValueError):
+                continue
+            key = (at // max(1, int(bucket_sec))) * max(1, int(bucket_sec))
+            body = str(item.get("text") or "").strip()
+            if body:
+                buckets.setdefault(key, []).append(body)
+        lines = []
+        for key in sorted(buckets):
+            top = [t for t, _ in Counter(buckets[key]).most_common(per_bucket)]
+            if top:
+                lines.append("%02d:%02d %s" % (key // 60, key % 60, " / ".join(top)))
+        return "\n".join(lines)[:max(0, int(max_chars))]
 
     async def _get_video_tags(self, bvid):
         try:
@@ -691,10 +961,13 @@ class BilibiliAPIMixin:
 
     # ── 互动 ──
     async def _like_video(self, aid, error_sink=None):
+        if not _screen_write_call(self, "like", error_sink):
+            return False
         try:
             d, _ = await self._http_post("https://api.bilibili.com/x/web-interface/archive/like", data={"aid": aid, "like": 1, "csrf": self.config.get("BILI_JCT", "")})
             code = d.get("code", -1)
             if code == 0:
+                _note_write_call(self, "like", 0, error_sink)
                 return True
             if code == -101:
                 logger.warning("[BiliBot] 点赞失败：Cookie 已失效")
@@ -702,7 +975,9 @@ class BilibiliAPIMixin:
                 logger.warning("[BiliBot] 点赞失败：访问被限制（可能触发风控）")
             else:
                 logger.warning(f"[BiliBot] 点赞失败({aid}): code={code} {d.get('message', '')}")
-            _record_write_error(error_sink, code, d.get("message", ""))
+            _note_write_call(self, "like", code, error_sink)
+            if code not in self._RISK_CODES:
+                _record_write_error(error_sink, code, d.get("message", ""))
             return False
         except Exception as e:
             logger.warning(f"[BiliBot] 点赞异常({aid}): {e}")

@@ -4,19 +4,64 @@ import base64
 import json
 import re
 import shutil
+import time
 from .video_diagnostics import media_failure, get_call_diagnostic, set_call_diagnostic, exception_detail, safe_detail
 from datetime import datetime
 from .safe_logger import logger
 from .network import download_proxy_args, redact_proxy_error
 from .video_inspection import VideoInspectionMixin
 from .config import VIDEO_MEMORY_FILE, TEMP_VIDEO_DIR, EXTERNAL_MEMORY_FILE
+from .analysis_depth import frame_scale as depth_frame_scale
 from .analysis_depth import frames_per_segment as depth_frames_per_segment
+from .video_prompt import build_segment_prompt, build_static_prefix, segment_span_text
+from .video_timeline import fit_segment_text, split_watch
 from .analysis_depth import resolve as resolve_analysis_depth
 
 
 # 视频直读的报文形状。auto 会按 _AUTO_PROBE_ORDER 逐个探测，首个成功即锁定。
 _VIDEO_DIRECT_FORMATS = ("openai", "file", "qwen", "gemini")
 _AUTO_PROBE_ORDER = ("openai", "file", "qwen", "gemini")
+
+
+VIDEO_VISION_DEAD_TTL = 600
+"""视觉模型被判定不可用后的冷却秒数。过了就重新尝试，避免一次失败耽误一整天。"""
+
+
+TIMELINE_PROMPT = """下面是一条B站视频的字幕，每行开头是时间点（mm:ss）。请把它整理成时间线。
+
+要求：
+- 每行格式「mm:ss 一句具体内容」，按时间从早到晚；
+- 只写字幕里真的出现过的事（发生了什么、说了什么关键句、出现了什么），不要写感想；
+- 同一种话题连着讲的，合并成一行，不要逐句复述；
+- 最多 {limit} 行；时间点用字幕里给出的那个，不要自己编；
+- 只输出时间线正文，不要小标题、不要解释。
+
+字幕：
+{lines}"""
+
+
+FRAME_PICK_PROMPT = """下面是一条视频某个片段的字幕，每行开头是时间点（mm:ss）。
+请挑出其中 {count} 个「光看文字判断不了、必须看画面才能确认」的时刻，例如：
+出现了具体物品或手部动作、演示步骤、画面切换、屏幕上的文字、人脸表情、结果对比。
+只输出 JSON：{{"moments": [秒数整数, ...]}}
+按时间从早到晚，最多 {count} 个，不要解释、不要重复。
+如果这段字幕里没有任何值得看画面的时刻，输出 {{"moments": []}}。
+
+字幕：
+{lines}"""
+
+
+def _loads_first_object(raw):
+    """从模型回答里捞出第一个 JSON 对象；拿不到返回 None。"""
+    text = str(raw or "")
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(text[start:end + 1])
+    except (TypeError, ValueError):
+        return None
 
 
 class VideoMixin(VideoInspectionMixin):
@@ -341,16 +386,25 @@ class VideoMixin(VideoInspectionMixin):
           joint_hint - 联合分析指令（指导 LLM 把内容与观众反响结合）
         """
         extra = await self._enrich_video_context(video_info)
-        subtitle_text = await self._get_video_subtitles(
+        # 取一次带时间轴的字幕：纯文本给联合分析和评分用，时间轴留给分段分析对齐。
+        subtitle_segments = await self._get_video_subtitles_timed(
             video_info.get("bvid", ""), video_info.get("cid", 0)
         )
+        subtitle_text = " ".join(s["text"] for s in subtitle_segments)
         subtitle_text = await self._validate_video_subtitle(
             video_info, subtitle_text, extra
         )
+        if subtitle_text and subtitle_segments:
+            video_info["_subtitle_segments"] = subtitle_segments
+        else:
+            # 归属校验不通过就不该留时间轴，否则会把错配字幕配给某一段。
+            video_info.pop("_subtitle_segments", None)
         subtitle_section = ""
         if subtitle_text:
             subtitle_limit = resolve_analysis_depth(self.config)["subtitle_chars"]
             subtitle_section = f"\n候选字幕内容：{subtitle_text[:subtitle_limit]}"
+        # 免费信号：官方分段提纲 / 章节 / 弹幕聚合，全部 0 token，失败即少一块。
+        free_signal = await self._build_free_signal(video_info)
         has_comments = "热门评论" in extra
         joint_hint = ""
         if subtitle_text or has_comments:
@@ -365,9 +419,63 @@ class VideoMixin(VideoInspectionMixin):
         return {
             "extra": extra,
             "subtitle": subtitle_section,
-            "has_signal": bool(subtitle_text or has_comments),
+            "free_signal": free_signal,
+            "has_signal": bool(subtitle_text or has_comments or free_signal),
             "joint_hint": joint_hint,
         }
+
+    async def _build_free_signal(self, video_info, limit=1500):
+        """官方 AI 总结 + 章节 + 弹幕聚合：都是 0 token 拿到的结构信息。
+
+        拼成一段最多 1500 字的附件；任何一项取不到就少写一块，不影响字幕/画面主路径。
+        """
+        bvid = video_info.get("bvid", "")
+        cid = video_info.get("cid", 0)
+        up_mid = video_info.get("owner_mid") or video_info.get("up_mid") or 0
+        parts = []
+        try:
+            official = await self._get_official_ai_summary(bvid, cid, up_mid)
+        except Exception:
+            official = {}
+        if official:
+            lines = ["【官方分段提纲】（B站官方 AI 总结，仅作骨架，画面与字幕为准）"]
+            summary = str(official.get("summary") or "").strip()
+            if summary:
+                lines.append("概括：" + summary[:400])
+            for item in (official.get("outline") or [])[:8]:
+                try:
+                    at = int(item.get("t") or 0)
+                except (TypeError, ValueError):
+                    at = 0
+                title = str(item.get("title") or "")[:60]
+                points = "；".join(item.get("points") or [])[:120]
+                lines.append(
+                    "[%d分%02d秒] %s%s" % (at // 60, at % 60, title, ("：" + points) if points else "")
+                )
+            parts.append("\n".join(lines))
+        try:
+            chapters = await self._get_video_chapters(bvid, cid)
+        except Exception:
+            chapters = []
+        if chapters:
+            lines = ["【章节】"]
+            for item in chapters[:20]:
+                try:
+                    at = int(item.get("from") or 0)
+                except (TypeError, ValueError):
+                    at = 0
+                lines.append("[%d分%02d秒] %s" % (at // 60, at % 60, str(item.get("content") or "")[:60]))
+            parts.append("\n".join(lines))
+        try:
+            danmaku = self._digest_danmaku(await self._get_video_danmaku(cid))
+        except Exception:
+            danmaku = ""
+        if danmaku:
+            parts.append("【观众反应】弹幕按 30 秒聚合，格式为「时间 高频弹幕」\n" + danmaku)
+        if not parts:
+            return ""
+        return "\n\n".join(parts)[:max(0, int(limit))]
+
 
     async def _merge_visual_and_joint(self, video_info, visual_summary, joint):
         """视觉分析结果与字幕/热评做最终联合整合。"""
@@ -380,6 +488,7 @@ class VideoMixin(VideoInspectionMixin):
 {visual_summary}
 {subtitle}
 【补充信息】{extra or '无'}
+{joint.get('free_signal', '')}
 {joint.get('joint_hint', '')}
 整合要点：按内容顺序保留2～4个具体观点、事件或操作，再保留一个最值得记住的细节；不要用“生动有趣”“适合某类人”代替内容。有片段缺失或只采样了画面时，必须保留这个限制。画面分析与可靠字幕互相印证；信息冲突时优先相信实际画面、标题、简介和标签，忽略明显错配的候选字幕。不要在结果中说明字幕抓取、数据冲突或内部判断过程。直接输出概括内容，不要加前缀。"""
         result = await getattr(self, "_summary_llm_call", self._llm_call)(prompt, max_tokens=900)
@@ -536,6 +645,11 @@ class VideoMixin(VideoInspectionMixin):
                     "owner_mid": str(video_info.get("owner_mid") or video_info.get("up_mid", "")),
                     "tname": video_info.get("tname", ""), "desc": video_info.get("desc", "")[:200],
                     "analysis": result, "summary": self._clip_media_text(result, 360),
+                    # 2026-12-08 修：这条路径原先不写 timeline，主动刷片的缓存里
+                    # 时间线字段永远是空的（另一条 cache_entry 在 T172 已补，漏了这条）。
+                    "timeline": str(video_info.get("_timeline") or ""),
+                    "timeline_source": str(video_info.get("_timeline_source") or ""),
+                    "subtitle_chars": int(video_info.get("_subtitle_chars") or 0),
                     "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "analysis_basis": video_info.get("analysis_basis", "legacy"),
                     "content_analyzed": video_info.get("analysis_basis") != "metadata",
@@ -552,6 +666,24 @@ class VideoMixin(VideoInspectionMixin):
         media_result = await self._analyze_video_media(video_info) if self._should_use_visual_video_analysis(joint) else None
         if media_result:
             video_info["analysis_basis"] = "video_media"
+            # 时间线单独问一次：段分析里的两段式要求实测两次都没产出（T177）。
+            if not video_info.get("_timeline"):
+                segment_count = len(video_info.get("_subtitle_segments") or [])
+                video_info["_subtitle_chars"] = segment_count
+                if segment_count:
+                    try:
+                        timeline = await self._build_video_timeline(video_info)
+                    except Exception as exc:
+                        logger.debug(f"[BiliBot] 整片时间线失败（不影响分析）: {exc}")
+                        timeline = ""
+                    if timeline:
+                        video_info["_timeline"] = timeline
+                        video_info["_timeline_source"] = "subtitles_call"
+                    else:
+                        video_info["_timeline_source"] = "call_returned_empty"
+                else:
+                    # 没有带时间轴的字幕就没有时间线的原料；这一档不该算失败。
+                    video_info["_timeline_source"] = "no_subtitle"
             merged = await self._merge_visual_and_joint(video_info, media_result, joint)
             content = self._clip_media_text(
                 merged or media_result,
@@ -570,7 +702,7 @@ class VideoMixin(VideoInspectionMixin):
 视频标题：{video_info.get('title', '未知')}
 UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
 分区：{video_info.get('tname', '未知')}
-简介：{video_info.get('desc', '无')[:500]}{joint['extra']}{joint['subtitle']}
+简介：{video_info.get('desc', '无')[:500]}{joint['extra']}{joint['subtitle']}{joint.get('free_signal', '')}
 {joint['joint_hint']}
 直接输出概括内容，不要加前缀。"""
         result = await getattr(self, "_summary_llm_call", self._llm_call)(prompt, max_tokens=900)
@@ -578,6 +710,19 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         if not result:
             media_failure(video_info, "summary", get_call_diagnostic().get("reason") or "总结模型返回空内容，使用标题兜底", self.config)
         return self._clip_media_text(result or fallback, 1600)
+
+    async def _caption_persona_hint(self) -> str:
+        """画面转述时用的语气参考：当前人设，截断到 800 字。
+
+        转述不要求扮演角色，但称呼、用词和关注点跟她一致，后面的评价
+        才不会和「她」的说话方式打架。截断是为了控制每段的 token 开销。
+        """
+        try:
+            prompt = await self._get_system_prompt()
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 读取人设失败，转述不带人设：{exc}")
+            return ""
+        return str(prompt or "").strip()[:800]
 
     async def _analyze_video_media(self, video_info):
         set_call_diagnostic()
@@ -592,6 +737,12 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             media_failure(video_info, "video_id", "视频 BV 号为空", self.config)
             return None
         fmt = self._detect_video_format(model)
+        # 测试桩/精简实例可能没有这个方法，缺了就不带人设
+        persona_hint = (
+            await self._caption_persona_hint()
+            if hasattr(self, "_caption_persona_hint")
+            else ""
+        )
         vision_key = self._video_direct_key(provider_id, model, fmt)
         dead_reason = self._video_vision_dead_reason(vision_key)
         if dead_reason:
@@ -612,25 +763,68 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 return None
 
             segment_analyses = []
+            timelines = []
+            frame_stats = {"planned": 0, "actual": 0}
             for idx, seg_path in enumerate(segments):
                 if self._video_vision_dead_reason(vision_key):
                     logger.warning(f"[BiliBot] 📹 视觉模型不可用，跳过剩余 {len(segments) - idx} 段")
                     break
                 label = f"第{idx+1}/{len(segments)}段" if len(segments) > 1 else ""
+                # 把这一段的字幕配给它：画面给「看到什么」，字幕给「在说什么」，
+                # 两条证据对齐之后描述才不用靠猜（原先把整份字幕截成开头一段全局给）。
+                seg_start = idx * segment_sec if len(segments) > 1 else 0
+                try:
+                    total_duration = float(video_info.get("duration", 0) or 0)
+                except (TypeError, ValueError):
+                    total_duration = 0.0
+                seg_end = seg_start + segment_sec
+                if total_duration > 0:
+                    seg_end = min(seg_end, total_duration)
+                seg_seconds = max(1.0, float(seg_end - seg_start))
+                subtitle_slice = self._subtitle_slice_timed(
+                    video_info.get("_subtitle_segments"), seg_start, seg_start + seg_seconds
+                )
                 result = await self._analyze_single_segment(
                     seg_path, video_info, fmt, provider_id, client, model, label,
+                    persona_hint=persona_hint,
+                    subtitle_slice=subtitle_slice,
+                    span=segment_span_text(seg_start, seg_end),
+                    segment_seconds=seg_seconds,
                 )
                 if result:
-                    segment_analyses.append(result)
+                    impression, timeline = split_watch(result)
+                    segment_analyses.append(impression or result)
+                    if timeline and timeline != "（本段无明确时间点）":
+                        timelines.append(f"{label or '整段'}：" + timeline.replace("\n", " / "))
+                    # 每段抽帧的实际/计划数累加：缺帧的时段不该在评价里被当成看过（P5）。
+                    sample = getattr(self, "_last_frame_sample", None) or {}
+                    frame_stats["planned"] += int(sample.get("planned") or 0)
+                    frame_stats["actual"] += int(sample.get("actual") or 0)
 
             if not segment_analyses:
                 media_failure(video_info, "vision", "全部片段分析失败，未取得画面内容", self.config)
                 return None
 
+            # 时间线单独留在 video_info 上，不参与后续摘要压缩（印象才走合并）。
+            if timelines:
+                video_info["_timeline"] = "\n".join(timelines)[:4000]
+                video_info["_timeline_source"] = "segments"
+            # 计划 vs 实际采样：评价与日记要能看出「这条片只取到几帧」（P5）。
+            if frame_stats["planned"]:
+                video_info["_frame_stats"] = frame_stats
             # 单段直接返回
             if len(segment_analyses) == 1:
                 partial = len(segment_analyses) < len(segments) or float(video_info.get("duration", 0) or 0) > segment_sec * max_segments
                 return ("【仅分析部分视频片段，不能确认全部内容】" if partial else "") + segment_analyses[0]
+
+            # 段数少时直接拼接：每多一次 LLM 抽象重写就多丢一层细节，
+            # 2~3 段没必要让模型再概括一遍（还省一次调用）。段多到拼接会超长才合并。
+            if not self._should_consolidate(len(segment_analyses)):
+                joined = "\n".join(
+                    f"【第{i+1}段】{text}" for i, text in enumerate(segment_analyses)
+                )
+                partial = len(segment_analyses) < len(segments) or float(video_info.get("duration", 0) or 0) > segment_sec * max_segments
+                return ("【仅分析部分视频片段，不能确认全部内容】" if partial else "") + self._clip_media_text(joined, 6000)
 
             # 多段：LLM 整合
             consolidated = await self._consolidate_segment_analyses(video_info, segment_analyses)
@@ -646,7 +840,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             for seg in segments:
                 self._cleanup_video_artifacts(seg)
 
-    async def _try_video_direct(self, seg_path, text_prompt, fmt, provider_id, client, model, video_info, label=""):
+    async def _try_video_direct(self, seg_path, text_prompt, fmt, provider_id, client, model, video_info, label="", *, persona_hint="", static_prefix=""):
         """尝试视频直读，返回文本；不可用时返回 None 交由调用方回退截帧。
 
         auto 模式按 openai → file → qwen → gemini 逐个探测，首个成功即锁定，后续片段直接复用，
@@ -675,14 +869,20 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         last_reason = ""
         for candidate in candidates:
             content = self._build_video_content(video_b64, text_prompt, candidate)
-            result = await self._astrbot_multimodal_generate(provider_id, content, max_tokens=450)
+            result = await self._astrbot_multimodal_generate(
+                provider_id, content, max_tokens=2500,
+                system_prompt=static_prefix or persona_hint,
+            )
             if not result and client and model:
-                result = await self._vision_call(client, model, content, max_tokens=450)
+                result = await self._vision_call(
+                    client, model, content, max_tokens=2500,
+                    system_prompt=static_prefix or persona_hint,
+                )
             if result:
                 if cache.get(key) != candidate:
                     cache[key] = candidate
                     logger.info(f"[BiliBot] 📹 视频直读报文锁定为 {candidate}")
-                return self._clip_media_text(result, 600)
+                return fit_segment_text(result)
             detail = get_call_diagnostic()
             rejection = detail.get("rejection") or "other"
             last_reason = detail.get("reason") or "视频直读返回空内容"
@@ -713,26 +913,26 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         media_failure(video_info, "video_model", last_reason or "视频直读返回空内容", self.config)
         return None
 
-    async def _analyze_single_segment(self, seg_path, video_info, fmt, provider_id, client, model, label=""):
+    async def _analyze_single_segment(self, seg_path, video_info, fmt, provider_id, client, model, label="", *, persona_hint="", subtitle_slice="", span="", segment_seconds=None):
         """分析单个视频片段，返回文本结果。"""
         frames = []
         try:
-            segment_note = (
-                f"这是按 {self.config.get('VIDEO_SEGMENT_MINUTES', 5)} 分钟左右切片后的{label}。"
-                if label else "这是完整短视频。"
-            )
-            text_prompt = (
-                f"这是B站视频「{video_info.get('title', '未知')}」{('的' + label) if label else ''}。{segment_note}\n"
-                f"简介：「{video_info.get('desc', '无')[:300]}」。\n"
-                f"请具体描述{'这一段' if label else '这个视频'}：①讲了什么/发生了什么 ②画面与风格 "
-                f"③最有记忆点的细节（名场面、梗、金句、字幕关键信息）。"
-                f"按实际内容顺序保留2～4个具体事实或观点与一个关键细节；不描述未观察到的声音、对白或结局。"
-                f"这一段只写本段内容，不要替整条视频下结论；200～300字以内。"
+            # 静态规程走 system 位并逐字固定，图片与变量留在 user 位：
+            # 这样每段重复的那 1000 多个 token 才可能命中提示词缓存（原先它们落在图片之后）。
+            static_prefix = build_static_prefix(persona_hint)
+            text_prompt = build_segment_prompt(
+                video_info,
+                label=label,
+                subtitle_slice=subtitle_slice,
+                segment_minutes=self.config.get("VIDEO_SEGMENT_MINUTES", 5),
+                span=span,
             )
             # 尝试视频直读；不支持或报文报错会在这里被判掉，直接落到截帧
             if fmt != "none":
                 direct = await self._try_video_direct(
                     seg_path, text_prompt, fmt, provider_id, client, model, video_info, label,
+                    persona_hint=persona_hint,
+                    static_prefix=static_prefix,
                 )
                 if direct:
                     return direct
@@ -746,19 +946,61 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 media_failure(video_info, "frames", "当前档位每段帧数为 0，跳过截帧", self.config)
                 logger.info(f"[BiliBot] 当前档位帧数为 0，跳过截帧{label}")
                 return None
-            frames = await self._extract_video_frames(seg_path, count=frames_per_seg)
+            # 有字幕先让模型挑「必须看画面」的时刻，挑不出来再均匀抽（P4）。
+            moments = []
+            if self.config.get("FRAME_PICK_BY_SUBTITLE", True):
+                moments = await self._pick_frame_moments(subtitle_slice, frames_per_seg)
+            frames = await self._extract_video_frames(
+                seg_path, count=frames_per_seg, scale_px=depth_frame_scale(self.config),
+                time_offset=self._segment_start_seconds(span), moments=moments,
+            )
             if not frames:
                 media_failure(video_info, "frames", "没有提取到视频画面", self.config)
                 return None
+            # 每帧落在整片的哪个秒数：抽帧本身就是按 duration*(i+1)/(count+1) 取点，
+            # 把同一套算法算出的时间点写进提示词，模型才能说「第 3 分 40 秒出现了…」。
+            frame_times = []
+            if segment_seconds:
+                try:
+                    total_seconds = float(segment_seconds)
+                except (TypeError, ValueError):
+                    total_seconds = 0.0
+                if total_seconds > 0:
+                    frame_times = [
+                        int(total_seconds * (i + 1) / (len(frames) + 1))
+                        for i in range(len(frames))
+                    ]
+            sample = getattr(self, "_last_frame_sample", None) or {}
+            frame_note = ""
+            if sample.get("actual"):
+                frame_note = (
+                    f"本段计划取 {sample.get('planned')} 帧、实际取得 {sample.get('actual')} 帧；"
+                    "每帧左上角烧着它在整片中的时间码，直接读那个数字，不要自己推算。"
+                    "没有给到画面的时段不要臆测内容。"
+                )
+            if frame_times:
+                text_prompt = build_segment_prompt(
+                    video_info,
+                    label=label,
+                    subtitle_slice=subtitle_slice,
+                    segment_minutes=self.config.get("VIDEO_SEGMENT_MINUTES", 5),
+                    span=span,
+                    frame_note=frame_note,
+                    frame_times=frame_times,
+                )
             frame_content = []
             for frame_path in frames:
                 with open(frame_path, "rb") as f:
                     img_b64 = base64.b64encode(f.read()).decode()
                 frame_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}})
             frame_content.append({"type": "text", "text": text_prompt})
-            result = await self._astrbot_multimodal_generate(provider_id, frame_content, max_tokens=450)
+            result = await self._astrbot_multimodal_generate(
+                provider_id, frame_content, max_tokens=2500, system_prompt=static_prefix
+            )
             if not result and client and model:
-                result = await self._vision_call(client, model, frame_content, max_tokens=450)
+                result = await self._vision_call(
+                    client, model, frame_content, max_tokens=2500, system_prompt=static_prefix
+                )
             if not result:
                 detail = get_call_diagnostic()
                 if (detail.get("rejection") or "") == "unavailable":
@@ -768,7 +1010,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                         detail.get("reason") or "视觉模型不可用",
                     )
                 media_failure(video_info, "frame_model", detail.get("reason") or "截帧模型返回空内容", self.config)
-            return self._clip_media_text(result, 600) if result else None
+            return fit_segment_text(result) if result else None
         except Exception as e:
             media_failure(video_info, "segment", exception_detail(e, self.config), self.config)
             logger.warning(f"[BiliBot] 片段分析失败{label}: {exception_detail(e, self.config)}")
@@ -776,10 +1018,18 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         finally:
             self._cleanup_video_artifacts(None, frames)
 
+    def _should_consolidate(self, count):
+        """段数达到阈值才做 LLM 整合（默认 4 段）。"""
+        try:
+            threshold = int(self.config.get("VIDEO_SEGMENT_MERGE_MIN", 4) or 4)
+        except (TypeError, ValueError):
+            threshold = 4
+        return int(count) >= max(2, threshold)
+
     async def _consolidate_segment_analyses(self, video_info, segment_analyses):
         """多段分析结果整合为一段完整概括。"""
         parts = "\n".join(
-            f"【第{i+1}段】{self._clip_media_text(text, 600)}"
+            f"【第{i+1}段】{self._clip_media_text(text, 900)}"
             for i, text in enumerate(segment_analyses)
         )
         prompt = f"""以下是B站视频《{video_info.get('title', '未知')}》（UP主：{video_info.get('owner_name', '未知')}）分段分析的结果，请整合为一段完整的内容概括（300字以内）。
@@ -865,13 +1115,29 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         return dead
 
     def _video_vision_dead_reason(self, key):
-        return self._video_vision_dead_map().get(key)
+        """返回不可用原因；超过冷却期就自动失效。
+
+        原先一旦标记就整段进程都不再尝试——模型额度恢复后照样跳过，白白丢掉画面。
+        """
+        item = self._video_vision_dead_map().get(key)
+        if not item:
+            return None
+        if isinstance(item, tuple):
+            reason, marked_at = item
+        else:  # 兼容旧格式（只有原因字符串）
+            reason, marked_at = str(item), 0.0
+        if marked_at and (time.time() - marked_at) >= VIDEO_VISION_DEAD_TTL:
+            self._video_vision_dead_map().pop(key, None)
+            logger.info("[BiliBot] 📹 视觉模型冷却到期，恢复尝试")
+            return None
+        return reason
 
     def _mark_video_vision_dead(self, key, reason):
         dead = self._video_vision_dead_map()
-        if key not in dead:
-            dead[key] = reason
-            logger.warning(f"[BiliBot] 📹 视觉模型判定不可用，本次不再尝试：{reason}")
+        dead[key] = (reason, time.time())
+        logger.warning(
+            f"[BiliBot] 📹 视觉模型判定不可用，{VIDEO_VISION_DEAD_TTL} 秒内不再尝试：{reason}"
+        )
 
     # ── 视频下载 / 压缩 / 截帧 ──
 
@@ -959,6 +1225,22 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 return rank, hint
         return 1, ""
 
+    # SSL/连接层硬失败：B 站 DASH 的音视频来自同一组 CDN 节点，换清晰度换的是同一条
+    # 流，重试必然复现。实测一条片子 8 种格式全断在音频流，白等 7 分半。
+    _FATAL_NETWORK_HINTS = (
+        "unexpected_eof",
+        "ssl",
+        "connection reset",
+        "connection aborted",
+        "remote end closed connection",
+        "eof occurred in violation of protocol",
+    )
+
+    def _is_fatal_network_error(self, err):
+        """连接层/证书层中断 → 换格式无用，直接判死。"""
+        text = str(err or "").lower()
+        return any(hint in text for hint in self._FATAL_NETWORK_HINTS)
+
     def _pick_downloaded_video_file(self, bvid, output_dir=None):
         output_dir = output_dir or TEMP_VIDEO_DIR
         if not os.path.isdir(output_dir):
@@ -1014,6 +1296,9 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
 
         last_err = ""
         best_rank, best_err, best_hint = -1, "", ""
+        # 8 档格式串行跑完只留一条「最佳原因」，看不出真正的分布：实测失败耗 7 分半，
+        # 日志却只写「等了 120 秒」。按病因分类计数，最后一次性写清。
+        error_counts = {}
         try:
             formats = self._format_fallbacks(max_height)
             total_formats = len(formats)
@@ -1027,6 +1312,9 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 code, _, stderr = await self._run_process(
                     "yt-dlp", "-o", output_template,
                     "--format", fmt,
+                    # yt-dlp 默认对 SSL/EOF 类错误自己重试 10 次（实测单次 56 秒才放弃），
+                    # 叠加本插件的 8 档格式回退，一次失败能拖到 7 分半。压到 2 次。
+                    "--retries", "2", "--fragment-retries", "2",
                     "--no-playlist", "--merge-output-format", "mp4",
                     "--recode-video", "mp4",
                     "--cookies", cookie_file,
@@ -1042,6 +1330,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                         logger.info(f"[BiliBot] 视频下载成功({bvid})，格式: {fmt}，文件: {os.path.basename(fp)}")
                         return fp
                     last_err = "yt-dlp 成功退出，但没有产出可发送的视频文件（可能只下载到音频）"
+                    error_counts["只拿到音频"] = error_counts.get("只拿到音频", 0) + 1
                     if 10 > best_rank:
                         best_rank, best_err, best_hint = 10, last_err, "只拿到音频、没有可发送的视频流"
                     next_step = "尝试下一个格式" if format_index < total_formats else "已无后续格式"
@@ -1049,6 +1338,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                     continue
                 if code == 124:
                     last_err = f"下载超时（等了 {timeout} 秒）"
+                    error_counts["下载超时"] = error_counts.get("下载超时", 0) + 1
                     if 5 > best_rank:
                         best_rank, best_err, best_hint = 5, last_err, "下载超时"
                     if timeout > self._VIDEO_DOWNLOAD_FORMAT_TIMEOUT:
@@ -1058,6 +1348,9 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                     continue
                 last_err = redact_proxy_error(stderr, self.config)[:200] if stderr else "unknown error"
                 rank, hint = self._download_error_rank(last_err)
+                fatal_network = self._is_fatal_network_error(last_err)
+                reason_key = hint or ("网络中断" if fatal_network else "其他错误")
+                error_counts[reason_key] = error_counts.get(reason_key, 0) + 1
                 if rank > best_rank:
                     best_rank, best_err, best_hint = rank, last_err, hint
                 next_step = "尝试下一个格式" if format_index < total_formats else "已无后续格式"
@@ -1065,6 +1358,10 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                     f"[BiliBot] 格式 {format_index}/{total_formats} 下载失败({bvid})，"
                     f"{next_step}: {last_err[:80]}"
                 )
+                if fatal_network:
+                    # 换清晰度换的是同一条 CDN 流，SSL 中断必然复现，继续试只是白等
+                    logger.info(f"[BiliBot] 遇到网络层硬失败({bvid})，不再尝试其他格式")
+                    break
         finally:
             try:
                 os.remove(cookie_file)
@@ -1074,6 +1371,15 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         if not best_err:
             best_err = last_err or "未知原因"
         detail = safe_detail(best_err, self.config)
+        if error_counts:
+            spread = "、".join(
+                f"{name}×{count}"
+                for name, count in sorted(
+                    error_counts.items(), key=lambda kv: (-kv[1], kv[0])
+                )
+            )
+            logger.warning(f"[BiliBot] 视频下载失败分布({bvid})：{spread}")
+            detail = f"{detail}（{spread}）"
         if best_hint == "ffmpeg 无法写入下载目录":
             detail = (
                 f"{detail}；下载目录 {download_dir}。"
@@ -1169,7 +1475,141 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             logger.warning("[BiliBot] 所有切片均失败")
         return segments
 
-    async def _extract_video_frames(self, video_path, count=5):
+    @staticmethod
+    def _segment_start_seconds(span):
+        """从「m:ss-m:ss」里取段起点秒数；解析不出来就当 0。"""
+        head = str(span or "").split("-")[0].strip()
+        if ":" not in head:
+            return 0.0
+        try:
+            minutes, seconds = head.split(":")[:2]
+            return float(int(minutes) * 60 + int(seconds))
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _stamp_frame_times(frames, seconds):
+        """把绝对时间码烧在每帧左上角：秒数让模型「读」，不是让它「写」。
+
+        依据 cateye 的做法（`sampling.py` 里 draw.text 时间码）。这比在提示词里
+        声明时间点更硬——模型即使不写时间线，画面上的数字也骗不了它自己。
+        PIL 不可用时静默跳过，不影响抽帧主流程。
+        """
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+        except Exception:
+            return 0
+        font = None
+        for candidate in ("consola.ttf", "arial.ttf", "msyh.ttc"):
+            try:
+                font = ImageFont.truetype(candidate, 16)
+                break
+            except Exception:
+                continue
+        if font is None:
+            try:
+                font = ImageFont.load_default()
+            except Exception:
+                return 0
+        stamped = 0
+        for path, sec in zip(frames, seconds):
+            try:
+                img = Image.open(path).convert("RGB")
+                draw = ImageDraw.Draw(img)
+                total = max(0.0, float(sec))
+                label = "%02d:%02d.%02d" % (
+                    int(total // 60), int(total % 60), int(round((total % 1) * 100)) % 100,
+                )
+                pad = 3
+                box = draw.textbbox((0, 0), label, font=font)
+                width, height = box[2] - box[0], box[3] - box[1]
+                draw.rectangle([0, 0, width + pad * 2, height + pad * 2], fill=(0, 0, 0))
+                draw.text((pad, pad), label, fill=(255, 255, 255), font=font)
+                img.save(path, quality=92)
+                stamped += 1
+            except Exception:
+                continue
+        return stamped
+
+
+    async def _build_video_timeline(self, video_info, limit=18):
+        """用整片字幕单独要一次时间线（T177）。
+
+        段分析里带格式要求两次都没产出（system 位一次、user 末尾一次），说明模型在
+        一次长输出里只顾着写散文。改成分开问：只给字幕，只要时间线。
+        """
+        rows = video_info.get("_subtitle_segments") or []
+        if not rows:
+            return ""
+        lines = []
+        try:
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                text = str(row.get("text") or "").strip()
+                if not text:
+                    continue
+                start = float(row.get("from") or 0)
+                lines.append(f"{int(start // 60):02d}:{int(start % 60):02d} {text[:60]}")
+        except (TypeError, ValueError):
+            return ""
+        body = "\n".join(lines).strip()
+        if not body:
+            return ""
+        try:
+            raw = await getattr(self, "_generation_llm_call", self._llm_call)(
+                TIMELINE_PROMPT.format(limit=int(limit), lines=body[:6000]), max_tokens=600
+            )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 整片时间线生成失败: {exc}")
+            return ""
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        # 只保留「mm:ss 内容」形状的行，防止模型又写回散文。
+        kept = []
+        for line in text.splitlines():
+            line = line.strip().lstrip("-*· ")
+            head = line.split(" ", 1)[0]
+            if ":" in head and head.replace(":", "").isdigit() and len(line) > len(head) + 1:
+                kept.append(line)
+        return "\n".join(kept[: int(limit)])
+
+    async def _pick_frame_moments(self, subtitle_slice, count):
+        """让模型读字幕挑「必须看画面」的时刻（P4）。
+
+        均匀抽帧在截帧路径下是纯浪费：一段 5 分钟里真正需要看的可能是「他拿起那个
+        东西的瞬间」和「最后成品的对比」，其余都是过场。失败就返回空，调用方回退均匀抽。
+        """
+        text = str(subtitle_slice or "").strip()
+        if not text or int(count) <= 0:
+            return []
+        try:
+            raw = await getattr(self, "_generation_llm_call", self._llm_call)(
+                FRAME_PICK_PROMPT.format(count=int(count), lines=text[:3000]), max_tokens=200
+            )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 按字幕挑帧失败，回退均匀抽: {exc}")
+            return []
+        data = _loads_first_object(raw)
+        if not isinstance(data, dict):
+            return []
+        moments = []
+        for item in data.get("moments") or []:
+            try:
+                value = float(item)
+            except (TypeError, ValueError):
+                continue
+            if value >= 0:
+                moments.append(value)
+        return moments[:int(count)]
+
+    async def _extract_video_frames(self, video_path, count=5, *, scale_px=360, time_offset=0.0, stamp=True, moments=None):
+        """抽帧并（默认）把整片时间码烧在帧上。
+
+        ``time_offset`` 是本段在整片里的起始秒数：帧上写的是**绝对时间**，
+        与提示词里的「第 N 秒」对齐，避免模型把段内时间当成整片时间。
+        """
         frame_dir = video_path.rsplit(".", 1)[0] + "_frames"
         os.makedirs(frame_dir, exist_ok=True)
         code, stdout, _ = await self._run_process(
@@ -1182,17 +1622,35 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             duration = float(stdout.strip()) if code == 0 and stdout.strip() else 30.0
         except ValueError:
             duration = 30.0
+        # 有挑出来的时刻就按它取，否则回退均匀抽（P4）。
+        points = []
+        for value in (moments or []):
+            try:
+                moment = float(value)
+            except (TypeError, ValueError):
+                continue
+            points.append(max(0.0, min(max(0.0, duration - 0.1), moment)))
+        if not points:
+            points = [duration * (i + 1) / (count + 1) for i in range(max(1, int(count)))]
         frames = []
-        for i in range(count):
-            ts = duration * (i + 1) / (count + 1)
+        abs_times = []
+        for i, ts in enumerate(points):
             frame_path = os.path.join(frame_dir, f"frame_{i}.jpg")
             code, _, _ = await self._run_process(
                 "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", video_path,
-                "-vframes", "1", "-vf", "scale=360:-2", "-q:v", "8",
+                "-vframes", "1", "-vf", f"scale={max(144, int(scale_px))}:-2",
+                # q:v 3（旧 8）是为了读清画面上的字：分辨率提上去了，压缩率还停在
+                # 8 等于白提。代价是单帧 base64 变大，但帧数已同步减半。
+                "-q:v", "3",
                 frame_path, timeout=120,
             )
             if code == 0 and os.path.exists(frame_path):
                 frames.append(frame_path)
+                abs_times.append(float(time_offset or 0.0) + ts)
+        if stamp and frames and abs_times:
+            self._stamp_frame_times(frames, abs_times)
+        # 计划 vs 实际：缺帧的时段不许在时间线里被写出内容。
+        self._last_frame_sample = {"planned": len(points), "actual": len(frames)}
         return frames
 
     def _cleanup_video_artifacts(self, video_path, frames=None):
@@ -1278,7 +1736,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         analysis = self._clip_media_text(await self._analyze_video_with_vision(vi), 1600)
         logger.info(f"[BiliBot] 📹 分析结果：{analysis[:60]}...")
         analyzed_at = datetime.now().strftime("%Y-%m-%d %H:%M")
-        cache_entry = {"bvid": bvid, "title": vi["title"], "desc": vi.get("desc", "")[:200], "owner_name": vi["owner_name"], "owner_mid": str(vi["owner_mid"]), "tname": vi["tname"], "analysis": analysis, "summary": self._clip_media_text(analysis, 360), "time": analyzed_at, "analysis_basis": vi.get("analysis_basis", "legacy"), "content_analyzed": vi.get("analysis_basis") != "metadata"}
+        cache_entry = {"bvid": bvid, "title": vi["title"], "desc": vi.get("desc", "")[:200], "owner_name": vi["owner_name"], "owner_mid": str(vi["owner_mid"]), "tname": vi["tname"], "analysis": analysis, "summary": self._clip_media_text(analysis, 360), "timeline": str(vi.get("_timeline") or ""), "time": analyzed_at, "analysis_basis": vi.get("analysis_basis", "legacy"), "content_analyzed": vi.get("analysis_basis") != "metadata"}
         vc = self._load_json(VIDEO_MEMORY_FILE, {})
         previous = vc.get(bvid, {})
         if vi.get("_analysis_from_cache") and isinstance(previous, dict):

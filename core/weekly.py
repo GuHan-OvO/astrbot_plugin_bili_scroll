@@ -1010,6 +1010,75 @@ class WeeklySummaryMixin:
 
         return results
 
+    def _recent_daily_diary_context(self, limit=3):
+        """取最近几篇日记的余味，让今天的记录承接昨天，而不是每天从零开始。
+
+        只取摘要、截 160 字；旧日记只能用来接续心情和线索，**不能当成今天发生的事**
+        （提示词里有对应硬约束）。
+        """
+        records = self._load_json(DAILY_SUMMARY_FILE, [])
+        if not isinstance(records, list):
+            return ""
+        today = datetime.now().strftime("%Y-%m-%d")
+        recent = [
+            item for item in records
+            if isinstance(item, dict)
+            and str(item.get("date") or "") != today
+            and str(item.get("summary") or "").strip()
+        ][-max(1, int(limit)):]
+        if not recent:
+            return ""
+        lines = []
+        for item in recent:
+            body = " ".join(str(item.get("summary") or "").split())
+            lines.append(f"[{item.get('date')}] {body[:160]}")
+        return "\n".join(lines)
+
+    async def _daily_companion_context(self, limit=400):
+        """她此刻的状态与最近对话（可选素材）。取不到就返回空，不影响日记生成。"""
+        umo = (
+            str(self.config.get("DAILY_SUMMARY_QQ_UMO", "") or "")
+            or str(self.config.get("WEEKLY_SUMMARY_QQ_UMO", "") or "")
+            or str(self.config.get("OWNER_QQ_UMO", "") or "")
+        ).strip()
+        if not umo:
+            return ""
+        try:
+            from .pc_bridge import read_companion_context
+
+            return (await read_companion_context(self.context, umo, limit=limit)).strip()
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 日总结读取陪伴语境失败（不影响）: {exc}")
+            return ""
+
+    async def _daily_material_block(self):
+        """今天发生过的事，摊成素材再选一遍（P6）。
+
+        素材不足就返回空串，日记退化回原来的结构化摘要——宁可少写，不拿半份素材
+        凑一篇看着热闹的小结。
+        """
+        try:
+            from .diary_materials import (
+                MIN_MATERIALS,
+                collect_diary_materials,
+                format_materials,
+                select_diary_materials,
+            )
+
+            materials = collect_diary_materials(self, days=1)
+            if len(materials) < MIN_MATERIALS:
+                logger.info(f"[BiliBot] 今日日记素材只有 {len(materials)} 条，跳过选材轮")
+                return ""
+            picked = await select_diary_materials(self, materials)
+            if not picked:
+                logger.info("[BiliBot] 日记选材没返回有效编号，退化用最近 4 条")
+                picked = materials[-4:]
+            logger.info(f"[BiliBot] 今日日记素材 {len(materials)} 条，选中 {len(picked)} 条")
+            return format_materials(picked)
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 日记素材准备失败，退化: {exc}")
+            return ""
+
     async def _generate_daily_summary(self):
         """Generate a compact daily Bilibili-life recap from today's real records."""
         data = self._collect_weekly_data(days=1)
@@ -1027,15 +1096,36 @@ class WeeklySummaryMixin:
             logger.info("[BiliBot] 今日没有活动记录，跳过日总结正文生成")
             return None
         data_text = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
+        # 额外素材：前几天写了什么（承接余味）+ 她此刻的状态（只影响语气）。
+        # 两样都取不到就退化成原来的「只看今天的记录」，不阻塞生成。
+        recent_diaries = self._recent_daily_diary_context()
+        companion_context = await self._daily_companion_context()
+        extra_blocks = []
+        if recent_diaries:
+            extra_blocks.append(
+                "最近几天的日记（只承接心情与线索，**旧事不能当成今天发生的**）：\n"
+                + recent_diaries
+            )
+        if companion_context:
+            extra_blocks.append(
+                "她此刻的状态与最近对话（只借语气和心情，不要复述内容、不要当成B站上发生的事）：\n"
+                + companion_context
+            )
+        extra_block = ("\n\n" + "\n\n".join(extra_blocks)) if extra_blocks else ""
+        # P6：先把今天的事摊成素材目录、单独选材一次，再交给写作端。
+        material_block = await self._daily_material_block()
         prompt = f"""请依据下面的真实记录，写一段自然、克制的今日B站生活小结。
 日期：{datetime.now().strftime('%Y-%m-%d')}
 今日结构化摘要：
-{data_text}
+{data_text}{material_block}{extra_block}
 
 要求：
 - 只写真实发生的事情，资料不足就少写，禁止编造。
 - 可以提到看过的视频、动态、评论区或直播里的有趣片段，但不要泄露UID、私信原文、账号凭据或其他隐私。
 - 像角色睡前随手记，80-180字，不要写成运营报表。
+- 如果有「今天发生过的具体事情」，就从里面挑一两件写，别把它们全列一遍。
+- 如果有「最近几天的日记」，可以顺着那个心情或线索往下写，但不要重复昨天已经写过的事。
+- 「她此刻的状态」只用来定语气，不要把里面的对话内容写进今天的小结。
 - 直接输出正文。"""
         custom = str(self.config.get("CUSTOM_DAILY_INSTRUCTION", "") or "").strip()
         if custom:
@@ -1118,13 +1208,19 @@ class WeeklySummaryMixin:
         self._save_json(DAILY_SUMMARY_FILE, records[-45:])
 
     async def _maybe_daily_summary(self):
+        """到点且今天还没写就生成。
+
+        判断用「已过目标点」而不是「正好等于」：原先只在睡眠时段被调用、又要求小时
+        精确相等，两个条件无交集时永远不触发且不报错。改成「到了就写」后，错过
+        整点也会在下一个 tick 补上（当天只写一次，失败会落占位记录不再重试）。
+        """
         if not self.config.get("ENABLE_DAILY_SUMMARY", False) or self._daily_summary_done_today():
             return
         try:
             target_hour = int(self.config.get("DAILY_SUMMARY_HOUR", 3)) % 24
         except (ValueError, TypeError):
             target_hour = 3
-        if datetime.now().hour != target_hour:
+        if datetime.now().hour < target_hour:
             return
         await self.run_daily_summary()
 

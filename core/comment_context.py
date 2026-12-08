@@ -1,12 +1,13 @@
 """A bounded tool loop driven by the same model that writes public replies."""
 import asyncio
+import collections
 import json
 import re
 import time
 from datetime import datetime
 
 from .safe_logger import logger
-from .config import COMMENT_CONTEXT_LOG_FILE
+from .config import COMMENT_CONTEXT_LOG_FILE, COMMENT_INSPECTION_FILE
 from .output_protocol import ReplyProtocolError, parse_reply_envelope, reply_schema_instruction
 from .security.redact import wrap_untrusted
 from .video_diagnostics import exception_detail
@@ -25,6 +26,10 @@ class CommentContextMixin:
     _COMMENT_CONTEXT_TOOL_TIMEOUT = 25
     _COMMENT_CONTEXT_VIDEO_TIMEOUT = 240
     _COMMENT_REPLY_MODEL_TIMEOUT = 90
+    # 长视频检查先原地等一小会儿，没查完就转后台继续，主循环不再被它卡住（上游 #59）。
+    _COMMENT_INSPECT_INLINE_WAIT = 30
+    _COMMENT_INSPECT_QUEUE_LIMIT = 5
+    _COMMENT_INSPECT_EXTRA_SECONDS = 300
 
     def _comment_context_tools(self, oid, comment_type):
         if not self.config.get("COMMENT_CONTEXT_ENABLED", True):
@@ -67,7 +72,158 @@ class CommentContextMixin:
             info, request["query"], request.get("start_seconds"), request.get("end_seconds")
         )
 
-    async def _run_comment_reply_flow(self, prompt, system_prompt, oid, comment_type, thread_id, *, suspicious=False, test_mode=False):
+    def _persist_inspection_jobs(self):
+        """把「正在等视频检查的评论」落盘（P3）。
+
+        这队列原先只在内存里，重启即丢——而丢了意味着那条评论**再也不会回复**，
+        且没有任何痕迹。落盘只为留痕，不为自动补发（补发缺 thread_id 与原始会话）。
+        """
+        jobs = list(getattr(self, "_comment_inspection_jobs", None) or [])
+        rows = []
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            rows.append({
+                "request": job.get("request"),
+                "oid": job.get("oid"),
+                "comment_type": job.get("comment_type"),
+                "started": job.get("started"),
+                "created": datetime.now().isoformat(timespec="seconds"),
+            })
+        try:
+            self._save_json(COMMENT_INSPECTION_FILE, rows)
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 评论检查台账落盘失败: {exc}")
+
+    def _recover_comment_inspections(self):
+        """启动时处理上次没跑完的检查：每条留一条 interrupted_by_restart，然后清空。
+
+        语义对齐上游（重启后这条评论不再回复），区别是**不再静默**：台账里查得到。
+        """
+        rows = self._load_json(COMMENT_INSPECTION_FILE, [])
+        if not isinstance(rows, list) or not rows:
+            return 0
+        kept = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                self._append_json_list(COMMENT_CONTEXT_LOG_FILE, {
+                    "time": datetime.now().isoformat(timespec="seconds"),
+                    "oid": str(row.get("oid") or ""),
+                    "thread_id": "",
+                    "decision": "deferred",
+                    "calls": [],
+                    "error": "interrupted_by_restart",
+                    "mode": "recovered",
+                }, cap=200)
+                kept += 1
+            except Exception as exc:
+                logger.debug(f"[BiliBot] 评论检查恢复台账写入失败: {exc}")
+        try:
+            self._save_json(COMMENT_INSPECTION_FILE, [])
+        except Exception:
+            pass
+        if kept:
+            logger.info(
+                f"[BiliBot] 上次有 {kept} 条评论在等视频检查，重启后未补发（已记入台账）"
+            )
+        return kept
+
+    def _comment_inspection_timeout(self, duration):
+        """后台视频检查的总时限：下载等待加上切片与模型调用的余量。"""
+        return max(
+            self._COMMENT_CONTEXT_VIDEO_TIMEOUT,
+            self._video_download_timeout(duration) + self._COMMENT_INSPECT_EXTRA_SECONDS,
+        )
+
+    def _enqueue_comment_inspection(self, request, oid, comment_type, state, started):
+        """把视频检查交给后台；同时只跑一个，排队满了返回 None。"""
+        jobs = getattr(self, "_comment_inspection_jobs", None)
+        if jobs is None:
+            jobs = self._comment_inspection_jobs = collections.deque()
+        if len(jobs) > self._COMMENT_INSPECT_QUEUE_LIMIT:
+            return None
+        job = {
+            "request": request, "oid": oid, "comment_type": comment_type,
+            "state": state, "started": started,
+            "future": asyncio.get_running_loop().create_future(),
+            "defer": None, "resume": None,
+        }
+        jobs.append(job)
+        self._persist_inspection_jobs()
+        worker = getattr(self, "_comment_inspection_worker", None)
+        if worker is None or worker.done():
+            self._comment_inspection_worker = asyncio.create_task(self._run_comment_inspection_jobs())
+        return job
+
+    async def _await_comment_inspection(self, job):
+        """正在跑的检查先等一小会儿；返回 None 表示转后台，主循环不再等它。"""
+        if self._comment_inspection_jobs[0] is not job:
+            return None
+        await asyncio.wait({job["future"]}, timeout=self._COMMENT_INSPECT_INLINE_WAIT)
+        return job["future"].result() if job["future"].done() else None
+
+    async def _run_comment_inspection(self, job):
+        try:
+            state = job["state"]
+            if "video_info" not in state:
+                state["video_info"] = await self._get_video_info(job["oid"])
+            info = state["video_info"] if isinstance(state["video_info"], dict) else {}
+            return await asyncio.wait_for(
+                self._execute_comment_context_tool(job["request"], job["oid"], job["comment_type"], state),
+                timeout=self._comment_inspection_timeout(info.get("duration")),
+            )
+        except asyncio.TimeoutError:
+            return {"status": "unavailable", "reason": "timeout", "detail": "查询超时，未取得可靠结果"}
+        except Exception as exc:
+            logger.warning(f"[BiliBot] 评论资料获取失败: {exception_detail(exc, self.config)}")
+            return {"status": "unavailable", "reason": "tool_failed", "detail": "查询失败，未取得可靠结果"}
+
+    async def _run_comment_inspection_jobs(self):
+        jobs = self._comment_inspection_jobs
+        while jobs:
+            job = jobs[0]
+            outcome = await self._run_comment_inspection(job)
+            if not job["future"].done():
+                job["future"].set_result(outcome)
+            jobs.popleft()
+            self._persist_inspection_jobs()
+            if not job["defer"]:
+                continue
+            resume = job["resume"]
+            self._record_comment_context_call(resume["trace"], resume["evidence"], job["request"], outcome, job["started"])
+            try:
+                await job["defer"](resume)
+            except Exception as exc:
+                logger.warning(f"[BiliBot] 评论视频检查后续回复失败: {exception_detail(exc, self.config)}")
+
+    def _cancel_comment_inspections(self):
+        """停止时丢弃后台检查与排队的评论；它们已标记处理过，重启后不再回复。"""
+        worker = getattr(self, "_comment_inspection_worker", None)
+        if worker and not worker.done():
+            worker.cancel()
+        self._comment_inspection_worker = None
+        jobs = getattr(self, "_comment_inspection_jobs", None)
+        while jobs:
+            future = jobs.popleft()["future"]
+            if not future.done():
+                future.cancel()
+        try:
+            self._save_json(COMMENT_INSPECTION_FILE, [])
+        except Exception:
+            pass
+
+    @staticmethod
+    def _record_comment_context_call(trace, evidence, request, outcome, started):
+        trace.append({"tool": request["name"], "status": outcome.get("status", "unavailable"),
+                      "cached": bool(outcome.get("from_cache")), "seconds": round(time.monotonic() - started, 2),
+                      "reason": outcome.get("reason", "" if outcome.get("status") == "ok" else "no_material")})
+        # Each bounded block carries its question as well as its answer.
+        evidence.append(wrap_untrusted(json.dumps({"request": request, "result": outcome}, ensure_ascii=False), "queried_material"))
+        logger.info(f"[BiliBot] 评论资料请求 {request['name']}: {trace[-1]['status']}")
+
+    async def _run_comment_reply_flow(self, prompt, system_prompt, oid, comment_type, thread_id, *, suspicious=False, test_mode=False, defer=None, resume=None):
         try:
             budget = max(0, min(6, int(self.config.get("COMMENT_CONTEXT_MAX_CALLS", 4))))
         except (TypeError, ValueError):
@@ -75,8 +231,18 @@ class CommentContextMixin:
         tools = [] if suspicious else self._comment_context_tools(oid, comment_type)
         state, requested, evidence, trace = {}, set(), [], []
         inspection_count = 0
+        first_round = 0
+        if resume:
+            # 分析完再回到这里：材料接上，但不再发起第二次视频检查。
+            state = resume["state"]
+            requested = resume["requested"]
+            evidence = resume["evidence"]
+            trace = resume["trace"]
+            inspection_count = 2
+            first_round = resume["next_round"]
+            prompt += "\n\n【说明】这条评论是一段时间前收到的，你刚刚看完视频才来回复。"
         result = {"decision": "error", "error": "context_budget_exhausted"}
-        for round_index in range(budget + 1):
+        for round_index in range(first_round, budget + 1):
             allowed = tools if round_index < budget else []
             descriptions = "\n".join(f"- {name}: {TOOL_HELP[name]}" for name in allowed)
             control = (
@@ -121,6 +287,20 @@ class CommentContextMixin:
                 if request["name"] == "video_inspect":
                     inspection_count += 1
                 try:
+                    if request["name"] == "video_inspect" and defer is not None:
+                        job = self._enqueue_comment_inspection(request, oid, comment_type, state, started)
+                        if job is None:
+                            raise asyncio.TimeoutError
+                        outcome = await self._await_comment_inspection(job)
+                        if outcome is None:
+                            job["defer"] = defer
+                            job["resume"] = {
+                                "state": state, "requested": requested, "evidence": evidence,
+                                "trace": trace, "next_round": round_index + 1,
+                            }
+                            return {"decision": "deferred"}
+                        self._record_comment_context_call(trace, evidence, request, outcome, started)
+                        continue
                     timeout = self._COMMENT_CONTEXT_VIDEO_TIMEOUT if request["name"] == "video_inspect" else self._COMMENT_CONTEXT_TOOL_TIMEOUT
                     outcome = await asyncio.wait_for(
                         self._execute_comment_context_tool(request, oid, comment_type, state), timeout=timeout
@@ -130,12 +310,7 @@ class CommentContextMixin:
                 except Exception as exc:
                     logger.warning(f"[BiliBot] 评论资料获取失败: {exception_detail(exc, self.config)}")
                     outcome = {"status": "unavailable", "reason": "tool_failed", "detail": "查询失败，未取得可靠结果"}
-            trace.append({"tool": request["name"], "status": outcome.get("status", "unavailable"),
-                          "cached": bool(outcome.get("from_cache")), "seconds": round(time.monotonic() - started, 2),
-                          "reason": outcome.get("reason", "" if outcome.get("status") == "ok" else "no_material")})
-            # Each bounded block carries its question as well as its answer.
-            evidence.append(wrap_untrusted(json.dumps({"request": request, "result": outcome}, ensure_ascii=False), "queried_material"))
-            logger.info(f"[BiliBot] 评论资料请求 {request['name']}: {trace[-1]['status']}")
+            self._record_comment_context_call(trace, evidence, request, outcome, started)
         if suspicious and result.get("decision") == "reply":
             result["score_delta"] = min(result.get("score_delta", 0), -3)
         result["_context_trace"] = trace

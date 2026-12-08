@@ -601,6 +601,24 @@ select:focus {
   color: var(--accent);
 }
 
+.detail-failures {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted, #8a8a93);
+}
+
+.detail-failures li {
+  margin: 3px 0;
+  word-break: break-word;
+}
+
+.tag.mute {
+  color: var(--muted, #8a8a93);
+  border-color: var(--line);
+  background: transparent;
+}
+
 .tag.retry {
   cursor: pointer;
   border-color: var(--accent-ring);
@@ -608,7 +626,8 @@ select:focus {
   color: var(--accent);
   font-weight: 600;
 }
-.tag.retry[data-busy="1"] {
+.tag.retry[data-busy="1"],
+.tag.retry.is-busy {
   cursor: progress;
   opacity: 0.7;
 }
@@ -1015,34 +1034,54 @@ export function mountHistory(host) {
   async function retryOne(bvid, chip) {
     if (!bvid || chip.dataset.busy === "1") return;
     chip.dataset.busy = "1";
+    chip.classList.add("is-busy");
     const original = chip.textContent;
+    const startedAt = Date.now();
+    let timer = null;
+    const reset = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      chip.textContent = original;
+      chip.dataset.busy = "";
+      chip.classList.remove("is-busy");
+    };
     chip.textContent = "启动中…";
     try {
       const res = await apiPost("history/retry", { bvid });
       if (!res || !res.started) {
-        chip.textContent = original;
-        chip.dataset.busy = "";
+        reset();
         notify((res && res.reason) || "这次没能启动重试");
         return;
       }
-      chip.textContent = "重试中…";
-      for (let i = 0; i < 60; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+      // 按钮上滚动已用秒数：重试是重新下载+分析，几十秒到几分钟
+      timer = setInterval(() => {
+        const sec = Math.round((Date.now() - startedAt) / 1000);
+        chip.textContent = `重试中 ${sec}s`;
+      }, 1000);
+      for (let i = 0; i < 90; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
         const st = await apiGet("history/retry/status");
         if ((st.running || []).includes(bvid)) continue;
         const result = (st.results || {})[bvid];
-        chip.textContent = original;
-        chip.dataset.busy = "";
-        notify(result ? (result.ok ? "重试完成" : `重试失败：${result.message || "见日志"}`) : "重试已结束");
-        load();
+        reset();
+        if (result && result.ok) {
+          const sec = Math.round((result.elapsed_ms || 0) / 1000);
+          const score = Number(result.score);
+          notify(
+            `重试完成${sec ? `（${sec}s）` : ""}` +
+              (result.folded ? "，历史已更新" : "") +
+              (Number.isFinite(score) && score > 0 ? `，新分数 ${score.toFixed(1)}` : "")
+          );
+          load();
+        } else {
+          notify(`重试失败：${(result && result.message) || "详见日志"}`);
+        }
         return;
       }
-      chip.textContent = original;
-      chip.dataset.busy = "";
-      notify("重试还在跑，稍后刷新看看");
+      reset();
+      notify("还在跑，稍后刷新看看");
     } catch (error) {
-      chip.textContent = original;
-      chip.dataset.busy = "";
+      reset();
       notify(error?.message || "重试失败");
     }
   }
@@ -1137,14 +1176,17 @@ export function mountHistory(host) {
     body.appendChild(
       node("div", "meta", [item.up_name, item.time, item.tname].filter(Boolean).join(" · "))
     );
-    const why = item.score_reason || item.review || item.content_summary || "";
+    // 失败时优先说清「为什么失败」，否则用户不知道点重试有没有用
+    const why = item.failed
+      ? (item.failure_hint || item.score_reason || item.review || item.content_summary || "")
+      : (item.score_reason || item.review || item.content_summary || "");
     if (why) body.appendChild(node("div", "why", why));
 
     const tags = node("div", "tags");
     if (item.recommended) tags.appendChild(node("span", "tag on", "推荐过"));
     if (item.failed) {
       tags.appendChild(node("span", "tag fail", "评价失败"));
-      if (item.bvid) {
+      if (item.bvid && item.retryable !== false) {
         // 卡片本身是 <button>，里面不能再嵌 <button>，用 span 模拟并阻止冒泡。
         const chip = node("span", "tag retry", "重试");
         chip.setAttribute("role", "button");
@@ -1158,7 +1200,13 @@ export function mountHistory(host) {
         chip.addEventListener("keydown", (event) => {
           if (event.key === "Enter" || event.key === " ") fire(event);
         });
+        chip.title = item.failure_hint || "重新分析这条视频";
         tags.appendChild(chip);
+      } else if (item.bvid) {
+        // 内容本身就取不到，重试只会白跑——给说明而不是按钮
+        const mute = node("span", "tag mute", "不可重试");
+        mute.title = item.failure_hint || "这条没有可分析的字幕或画面";
+        tags.appendChild(mute);
       }
     }
     if (item.mood) tags.appendChild(node("span", "tag", item.mood));
@@ -1344,6 +1392,38 @@ export function mountHistory(host) {
       if (!value) continue;
       const section = node("section", "detail-section");
       section.append(node("h3", null, title), node("div", "quote", value));
+      frag.appendChild(section);
+    }
+
+    if (item.failed) {
+      const section = node("section", "detail-section");
+      section.append(node("h3", null, "失败详情"));
+      section.append(node("div", "quote", item.failure_hint || "评价未完成"));
+      const errors = ((item.diagnostic || {}).media_errors) || [];
+      if (errors.length) {
+        const list = node("ul", "detail-failures");
+        for (const err of errors.slice(0, 6)) {
+          const stage = String((err && err.stage) || "未知环节");
+          const reason = String((err && err.reason) || "").slice(0, 90);
+          list.append(node("li", null, `${stage}：${reason}`));
+        }
+        section.append(list);
+      }
+      const diag = item.diagnostic || {};
+      const meta = [];
+      if (diag.response_chars) meta.push(`响应 ${diag.response_chars} 字`);
+      if (diag.json_error_position !== undefined && diag.json_error_position !== null) {
+        meta.push(`JSON 错误位置 ${diag.json_error_position}`);
+      }
+      const call = diag.model_call || {};
+      if (call.reason) meta.push(`模型：${String(call.reason).slice(0, 60)}`);
+      if (meta.length) section.append(node("p", "meta", meta.join(" · ")));
+      if (item.retryable) {
+        const btn = node("button", "btn soft", "重试这条");
+        btn.type = "button";
+        btn.addEventListener("click", () => retryOne(item.bvid, btn));
+        section.append(btn);
+      }
       frag.appendChild(section);
     }
 

@@ -314,6 +314,25 @@ class PrivateMessageReliabilityTests(unittest.TestCase):
         self.assertGreaterEqual(active_delay, 59)
         self.assertLessEqual(active_delay, 61)
 
+    def test_poll_interval_defaults_to_180(self):
+        """4.3：不配置时活跃期检查间隔应是 180 秒，不再是 60 秒（-509 频控）。"""
+        bot = self.Bot()
+        bot.config.update({"ENABLE_PRIVATE_MESSAGES": True})
+        bot._private_message_next_poll_at = 0
+        bot._private_message_backoff_seconds = 0
+        bot._private_message_last_activity_at = time.monotonic()
+
+        async def empty_inbox():
+            return []
+
+        bot._poll_private_inbox = empty_inbox
+        with mock.patch.object(self.module.random, "uniform", return_value=0):
+            before = time.monotonic()
+            asyncio.run(bot._poll_private_messages())
+        delay = bot._private_message_next_poll_at - before
+        self.assertGreaterEqual(delay, 179, "默认活跃期间隔应为 180 秒")
+        self.assertLessEqual(delay, 181)
+
     def test_poll_loop_prioritizes_owner_before_older_normal_message(self):
         bot = self.Bot()
         bot.config.update({

@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from .config import PLUGIN_NAME
+from .memory_outbox import OUTBOX
 from .safe_logger import logger
 
 MC_PLUGIN_NAME = "astrbot_plugin_memory_companion"
@@ -188,7 +189,10 @@ def build_watch_memory_text(entry: dict) -> str:
 
 
 def _watch_tags(entry: dict) -> list[str]:
-    tags = ["bilibili", "watch", "persona_life"]
+    # tags 是记忆插件里唯一参与词面打分的字段（metadata.query_anchors 不进 _haystack），
+    # 所以把主人可能用到的口语实词原样放进来。「最近/什么/之前/上次」会被当成
+    # 查询脚手架剔掉，锚要落在「看了」「视频」「刷视频」这类实词上。
+    tags = ["bilibili", "watch", "persona_life", "B站", "刷视频", "看了", "视频", "看了什么"]
     tname = _clip(entry.get("tname"), 20)
     if tname:
         tags.append(tname)
@@ -216,6 +220,174 @@ def _watch_metadata(entry: dict) -> dict:
     return {key: value for key, value in metadata.items() if value not in (None, "")}
 
 
+
+def build_comment_memory_text(username, content, ai_reply) -> str:
+    """她在评论区跟人说的一句话，写成人能读懂的一句自述。"""
+    who = _clip(username, 30) or "一个网友"
+    said = _clip(content, 60)
+    replied = _clip(ai_reply, 80)
+    if not replied:
+        return ""
+    text = f"我今天在B站评论区回了{who}"
+    if said:
+        text += f"，对方说的是「{said}」"
+    return text + f"，我回的是「{replied}」。"
+
+
+def build_private_memory_text(username, content, ai_reply, *, is_owner=False) -> str:
+    """私信对话。主人和其他人分开表述，避免把陌生人当成主人。"""
+    said = _clip(content, 60)
+    replied = _clip(ai_reply, 80)
+    if not replied:
+        return ""
+    who = "主人" if is_owner else (_clip(username, 30) or "一个网友")
+    text = f"我在B站私信里跟{who}聊了两句"
+    if said:
+        text += f"，对方说「{said}」"
+    return text + f"，我回的是「{replied}」。"
+
+
+async def remember_comment_reply(context: Any, *, rpid="", oid="", bvid="", username="", content="", ai_reply="") -> bool:
+    """把一次评论回复写进她的自我时间线（与观看同一落点）。
+
+    ``persona_life`` 的语义是「她自己做过的事」，给陌生 B站 用户开 private_pair
+    没有意义（那人不会出现在记忆插件的身份表里）。
+    """
+    text = build_comment_memory_text(username, content, ai_reply)
+    if not text:
+        return False
+    payload = {
+        "content": text,
+        "scope": "unknown",
+        "session_id": "bilibot:comment",
+        "source_plugin": PLUGIN_NAME,
+        "confidence": 0.85,
+        "importance": 0.55,
+        # tags 是唯一参与词面打分的字段（query_anchors 不进 _haystack），
+        # 所以把主人可能用到的口语实词原样放这里。
+        "tags": ["bilibili", "reply", "persona_life", "B站评论", "评论区", "回复了", "跟人说话"],
+        "metadata": {
+            "rpid": _clip(rpid, 30),
+            "oid": _clip(oid, 30),
+            "bvid": _clip(bvid, 20),
+            "username": _clip(username, 60),
+        },
+    }
+    if str(rpid or "").strip():
+        payload["memory_id"] = f"bili_reply_{_clip(rpid, 30)}"
+    key = str(payload.get("memory_id") or "")
+
+    # payload 先构造再找桥：桥不在时这条也要进外发件箱，不能就地丢掉。
+    bridge = await find_mc_bridge(context)
+    recorder = getattr(bridge, "record_persona_life", None) if bridge is not None else None
+    if not callable(recorder):
+        OUTBOX.enqueue("persona_life", payload, key=key, error="mc_unavailable")
+        return False
+    try:
+        memory_id = await recorder(**payload)
+    except Exception as exc:
+        logger.debug(f"[BiliBot] 评论回复写入记忆插件失败（不影响本轮）：{exc}")
+        OUTBOX.enqueue("persona_life", payload, key=key, error=str(exc))
+        return False
+    if isinstance(memory_id, str) and not memory_id.strip():
+        OUTBOX.enqueue("persona_life", payload, key=key, error="empty_memory_id")
+        return False
+    return True
+
+
+async def remember_private_message(
+    context: Any,
+    *,
+    msg_key="",
+    mid="",
+    username="",
+    content="",
+    ai_reply="",
+    is_owner=False,
+    owner_user_id="",
+) -> bool:
+    """私信对话：主人且能拿到主人身份时写进她的私聊域，否则记在自己的时间线。
+
+    ``record_external_memory`` 的 ``user_id`` 必须是记忆插件认识的身份（QQ 号）；
+    填 B站 mid 会永远落在 other_private_pair，等于死信。
+    """
+    text = build_private_memory_text(username, content, ai_reply, is_owner=is_owner)
+    if not text:
+        return False
+    dm_key = f"bili_dm_{_clip(msg_key, 40)}" if msg_key else ""
+    bridge = await find_mc_bridge(context)
+    if is_owner and str(owner_user_id or "").strip():
+        external_payload = {
+            "user_id": str(owner_user_id).strip(),
+            "content": text,
+            "memory_type": "bilibili_dm",
+            "source_plugin": PLUGIN_NAME,
+            "idempotency_key": dm_key,
+            "tags": ["bilibili", "dm", "私信", "跟人说话", "聊过"],
+            "metadata": {"mid": _clip(mid, 30), "msg_key": _clip(msg_key, 60), "username": _clip(username, 60)},
+        }
+        writer = getattr(bridge, "record_external_memory", None) if bridge is not None else None
+        if callable(writer):
+            try:
+                result = await writer(**external_payload)
+            except Exception as exc:
+                logger.debug(f"[BiliBot] 私信写入记忆插件失败（不影响本轮）：{exc}")
+                OUTBOX.enqueue("external_memory", external_payload, key=dm_key, error=str(exc))
+            else:
+                if isinstance(result, dict) and result.get("ok"):
+                    return True
+                OUTBOX.enqueue("external_memory", external_payload, key=dm_key, error="mc_rejected")
+    recorder = getattr(bridge, "record_persona_life", None) if bridge is not None else None
+    if not callable(recorder):
+        return False
+    payload = {
+        "content": text,
+        "scope": "unknown",
+        "session_id": "bilibot:dm",
+        "source_plugin": PLUGIN_NAME,
+        "confidence": 0.85,
+        "importance": 0.6 if is_owner else 0.5,
+        "tags": ["bilibili", "dm", "persona_life", "私信", "跟人说话", "聊过"],
+        "metadata": {"mid": _clip(mid, 30), "msg_key": _clip(msg_key, 60), "username": _clip(username, 60)},
+    }
+    if str(msg_key or "").strip():
+        payload["memory_id"] = dm_key
+    try:
+        memory_id = await recorder(**payload)
+    except Exception as exc:
+        logger.debug(f"[BiliBot] 私信写入记忆插件失败（不影响本轮）：{exc}")
+        OUTBOX.enqueue("persona_life", payload, key=str(payload.get("memory_id") or dm_key), error=str(exc))
+        return False
+    if isinstance(memory_id, str) and not memory_id.strip():
+        OUTBOX.enqueue("persona_life", payload, key=str(payload.get("memory_id") or dm_key), error="empty_memory_id")
+        return False
+    return True
+
+async def flush_memory_outbox(context: Any, *, limit: int = 20) -> dict:
+    """把外发件箱里的记忆补投一次（P1）。由主循环定期调用。
+
+    记忆插件仍是权威：这里只补「本来该送到但没送到」的条目，成功一次就置 sent，
+    连续失败到上限置 dead_letter 并留原文。绝不在补投里改内容。
+    """
+    bridge = await find_mc_bridge(context)
+    if bridge is None:
+        return {"tried": 0, "sent": 0, "failed": 0, "dead": 0}
+
+    async def _sender(kind, payload):
+        if kind == "external_memory":
+            writer = getattr(bridge, "record_external_memory", None)
+            if not callable(writer):
+                return False
+            result = await writer(**payload)
+            return bool(isinstance(result, dict) and result.get("ok"))
+        recorder = getattr(bridge, "record_persona_life", None)
+        if not callable(recorder):
+            return False
+        memory_id = await recorder(**payload)
+        return not (isinstance(memory_id, str) and not memory_id.strip())
+
+    return await OUTBOX.flush(_sender, limit=limit)
+
 async def remember_watch_entry(context: Any, entry: dict, *, generated_text: str = "") -> bool:
     """把一次观看写进她的自我时间线。
 
@@ -224,13 +396,6 @@ async def remember_watch_entry(context: Any, entry: dict, *, generated_text: str
     同一 bvid 用固定 memory_id，MC 侧是 upsert + 内容指纹去重，重复注入不会
     堆出多条。
     """
-    bridge = await find_mc_bridge(context)
-    if bridge is None:
-        return False
-    recorder = getattr(bridge, "record_persona_life", None)
-    if not callable(recorder):
-        return False
-
     entry = entry if isinstance(entry, dict) else {}
     content = _clip(generated_text, 400) or build_watch_memory_text(entry)
     if not content:
@@ -250,10 +415,20 @@ async def remember_watch_entry(context: Any, entry: dict, *, generated_text: str
     }
     if bvid:
         payload["memory_id"] = f"bilibot_watch_{bvid}"
+    key = str(payload.get("memory_id") or bvid or "")
+
+    # 先构造 payload 再找桥：桥不在时这条观看要进外发件箱，否则记忆插件那边
+    # 永久缺一条，而看片记录里只剩一个没有记忆的空壳（P1）。
+    bridge = await find_mc_bridge(context)
+    recorder = getattr(bridge, "record_persona_life", None) if bridge is not None else None
+    if not callable(recorder):
+        OUTBOX.enqueue("persona_life", payload, key=key, error="mc_unavailable")
+        return False
     try:
         memory_id = await recorder(**payload)
     except Exception as exc:
         logger.debug(f"[BiliBot] 写入记忆插件失败（不影响本轮）：{exc}")
+        OUTBOX.enqueue("persona_life", payload, key=key, error=str(exc))
         return False
     # record_persona_life 返回 str memory_id；空串说明 MC 内部没落库。
     if isinstance(memory_id, str) and not memory_id.strip():

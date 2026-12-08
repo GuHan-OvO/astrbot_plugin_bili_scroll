@@ -34,11 +34,20 @@ class UtilsMixin:
 
     @staticmethod
     def _normalize_openai_base_url(value):
-        """Accept a host/root URL and normalize it to an OpenAI-compatible /v1 base."""
+        """Accept a host/root URL and normalize it to an OpenAI-compatible /v1 base.
+
+        只有「只填了根地址」才补 /v1：已经带路径的（例如 https://x/api/v3）原样用，
+        否则会拼成 /api/v3/v1（上游 #56，本机有 7 处调用点受影响）。
+        """
+        from urllib.parse import urlsplit
+
         url = str(value or "").strip().rstrip("/")
         if not url:
             return ""
-        return url if url.lower().endswith("/v1") else f"{url}/v1"
+        parsed = urlsplit(url)
+        if parsed.path.strip("/"):
+            return url
+        return f"{url}/v1"
 
     # ── Cookie / Header ──
     def _has_cookie(self):

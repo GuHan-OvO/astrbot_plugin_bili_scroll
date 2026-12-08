@@ -1087,6 +1087,24 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
             ai_reply,
             source="bilibili_private",
         )
+        try:
+            from .mc_bridge import remember_private_message
+
+            owner_mid = str(self.config.get("OWNER_MID", "") or "").strip()
+            owner_umo = str(self.config.get("OWNER_QQ_UMO", "") or "").strip()
+            owner_user_id = owner_umo.split(":", 2)[2].strip() if owner_umo.count(":") >= 2 else ""
+            await remember_private_message(
+                self.context,
+                msg_key=str(message.get("msg_key") or ""),
+                mid=mid,
+                username=username,
+                content=content,
+                ai_reply=ai_reply,
+                is_owner=bool(owner_mid) and str(mid) == owner_mid,
+                owner_user_id=owner_user_id,
+            )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 私信写记忆插件失败（不影响本轮）：{exc}")
         await self._compress_thread_memory(thread_id)
         await self._compress_user_memory(mid, username, "bili_dm")
         logger.info(
@@ -1103,11 +1121,11 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                 60,
                 min(
                     1800,
-                    int(self.config.get("PRIVATE_MESSAGE_POLL_INTERVAL", 60) or 60),
+                    int(self.config.get("PRIVATE_MESSAGE_POLL_INTERVAL", 180) or 180),
                 ),
             )
         except (TypeError, ValueError):
-            active_interval = 60
+            active_interval = 180
         try:
             idle_interval = max(
                 active_interval,
@@ -1199,7 +1217,9 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                 getattr(self, "_private_message_success_streak", 0) or 0
             ) + 1
             self._private_message_success_streak = success_streak
-            if success_streak >= 2:
+            # 连续 3 轮成功才降一档：600 秒的退避两轮就砍半，实测恢复得太急，
+            # 很快又撞回 -509。多观察一轮，代价只是晚几轮降速。
+            if success_streak >= 3:
                 reduced_backoff = max(idle_interval, backoff // 2)
                 self._private_message_success_streak = 0
                 self._private_message_last_warned_backoff = 0
@@ -1207,7 +1227,7 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                     self._private_message_backoff_seconds = reduced_backoff
                     next_delay = reduced_backoff
                     logger.info(
-                        f"[BiliBot] 私信接口连续成功 2 轮，恢复间隔由 "
+                        f"[BiliBot] 私信接口连续成功 3 轮，恢复间隔由 "
                         f"{backoff} 秒降至 {reduced_backoff} 秒"
                     )
                 else:
@@ -1220,7 +1240,7 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
             else:
                 next_delay = backoff
                 logger.info(
-                    f"[BiliBot] 私信接口恢复观察中：连续成功 {success_streak}/2，"
+                    f"[BiliBot] 私信接口恢复观察中：连续成功 {success_streak}/3，"
                     f"下一轮仍等待约 {backoff} 秒"
                 )
         else:

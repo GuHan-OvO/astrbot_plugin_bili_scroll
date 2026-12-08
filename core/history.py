@@ -47,9 +47,110 @@ def is_recommended(entry: dict) -> bool:
     return any("推荐给主人" in str(action or "") for action in actions)
 
 
+# 「拿不到内容」这一类：视频本身没字幕也没画面，重试注定一样。
+# 它们不该占用 PROACTIVE_FAILED_WATCH_MAX 的额度，也不该给重试按钮。
+_UNUSABLE_STAGES = {"content", "video_id", "frames"}
+
+
+def failure_stage(entry: dict) -> str:
+    """失败发生在哪一环（content / evaluation_schema / model_request …）。"""
+    diagnostic = entry.get("diagnostic") or {}
+    return str(diagnostic.get("stage") or "") if isinstance(diagnostic, dict) else ""
+
+
 def is_failed(entry: dict) -> bool:
     """这一条是不是「评价失败」——失败条目没有可信分数，列表里要能区分出来。"""
     return str(entry.get("evaluation_status") or "") == "failed"
+
+
+_ENV_FAILURE_STAGES = {"vision_config", "frame_model", "vision", "download", "frames", "summary"}
+"""这些是「环境/配置」造成的断点：配好视觉模型、等额度恢复、网络好了就能重试。"""
+
+
+def _has_env_failure(entry: dict) -> bool:
+    errors = (entry.get("diagnostic") or {}).get("media_errors") or []
+    return any(
+        isinstance(err, dict) and str(err.get("stage") or "") in _ENV_FAILURE_STAGES
+        for err in errors
+    )
+
+
+def is_unusable(entry: dict) -> bool:
+    """失败原因是「这条视频没有可分析的内容」，且不是环境问题造成的。
+
+    配了视觉模型时，无字幕也能靠画面——只要画面侧是环境类失败（没配、
+    模型报错、下载失败），就仍有救，不能标成「不可重试」。
+    """
+    if not is_failed(entry) or failure_stage(entry) not in _UNUSABLE_STAGES:
+        return False
+    return not _has_env_failure(entry)
+
+
+def is_retryable(entry: dict) -> bool:
+    """值不值得给一个重试按钮。"""
+    if not is_failed(entry):
+        return False
+    stage = failure_stage(entry)
+    if stage in ("content", "frames"):
+        return _has_env_failure(entry)
+    if stage == "video_id":
+        return False
+    return True
+
+
+_MEDIA_STAGE_LABELS = {
+    "subtitles": "未取得可用字幕",
+    "download": "视频下载失败",
+    "frames": "未截取到画面",
+    "vision_config": "视觉模型不可用",
+    "frame_model": "视觉模型调用失败",
+    "vision": "画面分析失败",
+    "summary": "内容概括失败",
+    "video_id": "缺少视频编号",
+}
+
+
+def _media_failure_summary(entry: dict, limit: int = 3) -> str:
+    """从 media_errors 里提炼断点，例如「未取得可用字幕、视频下载失败」。"""
+    errors = (entry.get("diagnostic") or {}).get("media_errors") or []
+    labels: list[str] = []
+    for err in errors:
+        if not isinstance(err, dict):
+            continue
+        label = _MEDIA_STAGE_LABELS.get(str(err.get("stage") or ""))
+        if label and label not in labels:
+            labels.append(label)
+        if len(labels) >= limit:
+            break
+    return "、".join(labels)
+
+
+def failure_hint(entry: dict) -> str:
+    """把 diagnostic 翻成一句可读的失败说明，直接显示在卡片上。
+
+    只陈述实际断点，不预设「没有画面」——配了视觉模型却调用失败时，
+    要能看出是模型的问题还是素材的问题。
+    """
+    if not is_failed(entry):
+        return ""
+    stage = failure_stage(entry)
+    reason = str((entry.get("diagnostic") or {}).get("reason") or "")
+    if stage in ("content", "frames"):
+        detail = _media_failure_summary(entry)
+        suffix = f"（{detail}）" if detail else ""
+        tail = "可重试" if _has_env_failure(entry) else "重试结果预计相同"
+        return f"未取得可用内容{suffix}，{tail}"
+    if stage == "video_id":
+        return "缺少视频编号，无法重新分析"
+    if stage == "evaluation_schema":
+        if reason == "invalid_json":
+            return "模型输出无法解析为 JSON，可重试"
+        return "评价字段不符合协议，可重试"
+    if stage == "model_request":
+        return "模型调用失败（额度或冷却），可稍后重试"
+    if stage == "summary":
+        return "内容概括未返回，可重试"
+    return "可重试" if is_retryable(entry) else "不建议重试"
 
 
 def _to_float(value) -> float | None:
@@ -103,6 +204,10 @@ def _public_entry(entry: dict) -> dict:
     item = {key: entry.get(key) for key in _LIST_FIELDS}
     item["recommended"] = is_recommended(entry)
     item["failed"] = is_failed(entry)
+    # 前端靠这三项决定：显示什么原因、给不给重试按钮
+    item["failure_stage"] = failure_stage(entry)
+    item["failure_hint"] = failure_hint(entry)
+    item["retryable"] = is_retryable(entry)
     # 分数统一成数字，前端不必再判空
     item["score"] = _to_float(entry.get("score")) or 0.0
     return item

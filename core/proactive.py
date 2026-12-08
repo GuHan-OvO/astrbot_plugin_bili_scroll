@@ -7,7 +7,7 @@ import inspect
 import traceback
 import time
 from .video_diagnostics import evaluation_failure, get_call_diagnostic, set_call_diagnostic, exception_detail
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from .safe_logger import logger
 from .config import (
     OWNER_RECOMMEND_LOG_FILE,
@@ -32,6 +32,19 @@ from .content_protocol import (
     ContentProtocolError, PROACTIVE_COMMENT_SCHEMA_PROMPT,
     RECOMMENDATION_SCHEMA_PROMPT, parse_proactive_comment, parse_recommendation,
 )
+
+
+def _extract_pace_json(raw):
+    """从模型回答里捞出 JSON 对象；拿不到就返回 None（放行由调用方决定）。"""
+    text = str(raw or "")
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(text[start:end + 1])
+    except (TypeError, ValueError):
+        return None
 
 
 class ProactiveMixin:
@@ -1292,6 +1305,44 @@ UP主：{video.get('up_name', '')}
             logger.warning(f"[BiliBot] 评价准备失败: {reason}")
             return None
 
+    async def _retry_evaluation_format(self, prompt, bad_text, system_prompt, *, bvid=""):
+        """模型没按 JSON 输出时，带着它自己的回答再要一次，只要 JSON。
+
+        实测 ``invalid_json`` 的解析错误位置全是 0：响应开头就不是 ``{``，
+        连「从废话里抠出完整对象」都失败。这种是格式遗忘而非能力不足，
+        一次明确纠正的成功率很高。
+        """
+        # 重试只给「格式 + 分析摘要」：原 prompt 里的人设话术会把模型带回散文模式。
+        material = str(prompt)
+        if VIDEO_EVALUATION_SCHEMA_PROMPT in material:
+            material = material.replace(VIDEO_EVALUATION_SCHEMA_PROMPT, "", 1).strip()
+        correction = (
+            f"{VIDEO_EVALUATION_SCHEMA_PROMPT}\n\n"
+            f"【视频分析摘要】\n{material[-1500:]}\n\n"
+            f"你上一次的回答是：\n{str(bad_text)[:800]}\n\n"
+            "你上一次没有按要求的 JSON 格式输出。现在只输出那一个 JSON 对象："
+            "第一个字符必须是 {，最后一个必须是 }。"
+            "不要任何解释、不要 markdown 代码块、不要 JSON 前后的任何文字。"
+        )
+        try:
+            fixed = await getattr(self, "_generation_llm_call", self._llm_call)(
+                correction, system_prompt=system_prompt, max_tokens=1200
+            )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 评价格式纠正调用失败 bvid={bvid}: {exc}")
+            return None
+        if not fixed:
+            return None
+        try:
+            evaluation = parse_video_evaluation(fixed)
+        except VideoEvaluationError as exc:
+            logger.info(f"[BiliBot] 格式纠正后仍不合规 bvid={bvid}: {exc}")
+            return None
+        logger.info(
+            f"[BiliBot] ✅ 评价格式纠正成功 bvid={bvid}（首次 {len(str(bad_text))} 字未按格式）"
+        )
+        return evaluation
+
     async def _evaluate_video_inner(self, video_info, video_description):
         video_info.pop("_evaluation_diagnostic", None)
         if video_info.get("analysis_basis") in {"metadata", "seen_only"}:
@@ -1339,6 +1390,8 @@ UP主：{video.get('up_name', '')}
             "控制在 120 字以内（约两句）；同类视频的制作与内容差异必须反映到评分。"
             "人设用来表达感受，不能成为固定加减分表。\n"
             "分析材料若只覆盖了采样片段，那是取材范围的限制，不是视频本身的缺点，不要因此扣分。"
+            "画面里的水印、台标、平台标识、片头片尾、进度条、字幕条样式属于载体，"
+            "不是视频内容，不要拿来当评分理由或感想素材。"
         )
         review_requirement = str(
             self.config.get("CUSTOM_EVALUATION_REVIEW", "") or ""
@@ -1346,8 +1399,21 @@ UP主：{video.get('up_name', '')}
             "review要提到一个本视频具体内容及自己的反应，不复读标题、"
             "不只写“挺有意思”“一般般”，控制在 180 字以内。"
         )
+        # 计划 vs 实际采样：缺帧的时段不许在评价里被写成「看过」（P5）。
+        stats = video_info.get("_frame_stats") or {}
+        sampling_note = ""
+        if isinstance(stats, dict) and int(stats.get("planned") or 0) > 0:
+            planned = int(stats.get("planned") or 0)
+            actual = int(stats.get("actual") or 0)
+            if actual < planned:
+                sampling_note = (
+                    f"\n采样说明：本次计划取 {planned} 帧画面，实际只取到 {actual} 帧——"
+                    "没取到画面的那部分你并没有真正看到，不要据此描述细节。"
+                )
+            else:
+                sampling_note = f"\n采样说明：本次按计划取到 {actual} 帧画面。"
         prompt = f"""你刚看完一个B站视频：
-{video_material}
+{video_material}{sampling_note}
 {owner_context_block}
 
 {mood_line}你最近按真实评分形成的分区倾向：
@@ -1372,7 +1438,9 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         custom_proactive_inst = self.config.get("CUSTOM_PROACTIVE_INSTRUCTION", "")
         if custom_proactive_inst:
             prompt += f"\n\n【补充提示词】{custom_proactive_inst}"
-        prompt += "\n\n" + VIDEO_EVALUATION_SCHEMA_PROMPT
+        # 格式要求放最前面：2026-12-08 实机 3 条里 2 条 evaluation_schema/invalid_json
+        # （错误位置全是 0，说明开头就不是 `{`）。放末尾时模型会先写一段观感再「忘了」JSON。
+        prompt = VIDEO_EVALUATION_SCHEMA_PROMPT + "\n\n" + prompt
         text = None
         started = time.monotonic()
         set_call_diagnostic()
@@ -1383,15 +1451,25 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 evaluation_failure(video_info, "model_request", reason, self.config, elapsed=time.monotonic() - started)
                 return None
             try:
+                evaluation = None
                 evaluation = parse_video_evaluation(text)
-                if not evaluation.get("partition"):
-                    evaluation["partition"] = str(video_info.get("tname") or "")[:30]
-                return evaluation
             except VideoEvaluationError as exc:
-                evaluation_failure(video_info, "evaluation_schema", str(exc), self.config,
-                                   elapsed=time.monotonic() - started, raw=text)
-                logger.warning(f"[BiliBot] 视频评价结构校验失败 bvid={video_info.get('bvid', '')}: {exc}")
-                return None
+                # invalid_json = 模型压根没吐 JSON（实测错误位置都是 0），
+                # 不是能力问题而是没按格式来，追加一次明确的纠正通常能救回来。
+                if str(exc) == "invalid_json":
+                    evaluation = await self._retry_evaluation_format(
+                        prompt, text, sp, bvid=str(video_info.get("bvid") or "")
+                    )
+                if evaluation is None:
+                    evaluation_failure(video_info, "evaluation_schema", str(exc), self.config,
+                                       elapsed=time.monotonic() - started, raw=text)
+                    logger.warning(
+                        f"[BiliBot] 视频评价结构校验失败 bvid={video_info.get('bvid', '')}: {exc}"
+                    )
+                    return None
+            if not evaluation.get("partition"):
+                evaluation["partition"] = str(video_info.get("tname") or "")[:30]
+            return evaluation
         except Exception as e:
             reason = exception_detail(e, self.config)
             evaluation_failure(video_info, "evaluation_exception", reason, self.config, elapsed=time.monotonic() - started)
@@ -1697,26 +1775,78 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             if str(l.get("evaluation_status") or "") != "failed"
             and str(l.get("comment") or "") != "评价失败"
         ]
-        today_failed = len(today_entries) - len(today_watched)
+        # 「拿不到内容」不算失败：视频本来没字幕也没画面，重试也没用。
+        # 计进 PROACTIVE_FAILED_WATCH_MAX 的话，连着几条无声视频就会把自动看片停掉。
+        def _unusable(entry):
+            diagnostic = entry.get("diagnostic") or {}
+            stage = str(diagnostic.get("stage") or "") if isinstance(diagnostic, dict) else ""
+            return stage in ("content", "video_id", "frames")
+
+        today_unusable = [
+            item for item in today_entries
+            if item not in today_watched and _unusable(item)
+        ]
+        today_failed = len([
+            item for item in today_entries
+            if item not in today_watched and not _unusable(item)
+        ])
         try:
             failed_limit = int(self.config.get("PROACTIVE_FAILED_WATCH_MAX", 6) or 0)
         except (TypeError, ValueError):
             failed_limit = 6
+        # 每天看几个视频只认 PROACTIVE_DAILY_LIMIT，0 就是「不限制」。
+        # AUTONOMOUS_PROACTIVE_DAILY_MAX 是自主日程「每天几轮」的轮次维度上限，已在
+        # schedule_mixin 的 round_cap / proactive_max 独立生效；此处再取 min 会把 0
+        # （不限制）顶成轮次值，等于这个配置项彻底失效。额度总量仍受
+        # 「轮次 × 每轮视频数」约束，不需要在这里重复设限。
         daily_limit = max(0, int(self.config.get("PROACTIVE_DAILY_LIMIT", 0) or 0))
-        autonomous_limit = (
-            self._autonomous_limit_max("proactive")
-            if hasattr(self, "_autonomous_limit_max")
-            else max(0, int(self.config.get("AUTONOMOUS_PROACTIVE_DAILY_LIMIT", daily_limit) or 0))
-        )
-        if autonomous_limit:
-            daily_limit = min(daily_limit, autonomous_limit) if daily_limit else autonomous_limit
         return {
             "watch_log": watch_log,
             "today_watched": today_watched,
             "today_failed": today_failed,
+            "today_unusable": len(today_unusable),
             "failed_limit": failed_limit,
             "daily_limit": daily_limit,
         }
+
+    async def _decide_watch_pace(self, state):
+        """在额度之内再让模型判断一次「这轮刷不刷」（B1）。
+
+        额度是硬上限，模型只能往下收（少刷、晚点刷），不能突破；开关默认关，
+        关掉时直接放行，行为和以前一样。
+        """
+        if not self.config.get("PROACTIVE_LLM_PACE", False):
+            return True, ""
+        try:
+            watched = len(state.get("today_watched") or [])
+            failed = int(state.get("today_failed") or 0)
+            prompt = (
+                "你要决定现在要不要去B站刷一会儿视频。\n"
+                f"今天的记录：已经看了 {watched} 个，失败 {failed} 次。\n"
+                "只输出一个 JSON 对象："
+                '{"should": true 或 false, "next_check_minutes": 数字, "reason": "一句像人话的理由"}'
+                "\n如果想晚点再看，should 给 false 并写上 minutes（30 到 240 之间）；"
+                "理由要具体、像人说话（困了、刚看过、没兴趣、想干别的），不要写系统或额度。"
+            )
+            raw = await getattr(self, "_generation_llm_call", self._llm_call)(prompt, max_tokens=120)
+            data = _extract_pace_json(raw)
+            if not isinstance(data, dict):
+                return True, ""
+            should = data.get("should")
+            if should is True or should == "true":
+                return True, ""
+            try:
+                minutes = int(data.get("next_check_minutes") or 0)
+            except (TypeError, ValueError):
+                minutes = 0
+            minutes = max(30, min(240, minutes or 60))
+            self._proactive_pace_hold_until = time.time() + minutes * 60
+            reason = str(data.get("reason") or "").strip()[:60]
+            logger.info(f"[BiliBot] 模型决定这轮先不刷（{minutes} 分钟）：{reason or '无理由'}")
+            return False, f"这轮先不刷，{minutes} 分钟后再看{('（' + reason + '）') if reason else ''}"
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 节奏判断失败，按放行处理：{exc}")
+            return True, ""
 
     def _proactive_gate_reason(self, *, check_task=True):
         """受理前的门禁，返回 ``(ok, 面向用户的原因)``。
@@ -1765,6 +1895,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 self._clear_cross_platform_activity("proactive")
 
     async def _run_proactive_inner(self, max_watch=None, max_comment=None):
+        # 顺手看一眼登录态（节流 6 小时）：SESSDATA 静默过期后的表现是「什么视频都
+        # 拿不到」，会被记成内容断点，排查方向全错。失败不影响本次刷片。
+        try:
+            from .cookie_keeper import CookieKeeper
+
+            await CookieKeeper(self).maybe_refresh()
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 登录态检查跳过：{exc}")
         env = self._get_environment_status()
         if not env["features"]["proactive_video_media"]:
             logger.warning("[BiliBot] 当前环境不满足视频媒体分析条件，将回退为纯文本视频分析。")
@@ -1775,6 +1913,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         daily_comment_limit = max(0, int(daily_comment_limit or 0))
         # 计数与额度走共享计算：受理门禁用的是同一份，两处不能各算一套。
         state = self._proactive_quota_state()
+        # 模型上一轮说「晚点再刷」时，这段时间内直接跳过（额度之外的第二道软闸）。
+        hold_until = float(getattr(self, "_proactive_pace_hold_until", 0.0) or 0.0)
+        if hold_until and time.time() < hold_until:
+            minutes = max(1, int((hold_until - time.time()) // 60))
+            return f"模型说先歇一会儿，约 {minutes} 分钟后再说"
+        ok_pace, pace_reason = await self._decide_watch_pace(state)
+        if not ok_pace:
+            return pace_reason
         watch_log = state["watch_log"]
         today_watched = state["today_watched"]
         failed_limit = state["failed_limit"]
@@ -1799,7 +1945,11 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         external_memory = self._load_json(EXTERNAL_MEMORY_FILE, {})
         commented_videos = set(self._load_json(COMMENTED_FILE, []))
         watched_bvids = await self._seen_video_bvids()
-        min_pubdate_hot = int(datetime(datetime.now().year, 1, 1).timestamp())
+        # 年份与下界都按 UTC 算：原先用 naive datetime，跨时区跑出来是不同的一年起点，
+        # 拉到的时间窗随之漂移（上游 #55）。
+        min_pubdate_hot = int(
+            datetime(datetime.now(timezone.utc).year, 1, 1, tzinfo=timezone.utc).timestamp()
+        )
         prefilter_extra = (
             max(0, int(self.config.get("PROACTIVE_LLM_PREFILTER_MAX_REJECTS", 3)))
             if self.config.get("ENABLE_PROACTIVE_LLM_PREFILTER", False)
@@ -2338,7 +2488,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     channels.append("视频评论区@对方")
                 memory_text += f" | 觉得不错，已通过{'、'.join(channels)}分享给{on}"
             if self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True):
-                await self._save_self_memory_record("proactive_watch", self._clip_media_text(memory_text, 520), memory_type="video", extra={"bvid": bvid, "owner_mid": str(video.get("up_mid", "")), "owner_name": video.get("up_name", ""), "video_title": video.get("title", ""), "tname": evaluation.get("partition") or analysis_info.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords})
+                await self._save_self_memory_record("proactive_watch", self._clip_media_text(memory_text, 520), memory_type="video", extra={"bvid": bvid, "owner_mid": str(video.get("up_mid", "")), "owner_name": video.get("up_name", ""), "video_title": video.get("title", ""), "tname": evaluation.get("partition") or analysis_info.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords, "frame_stats": analysis_info.get("_frame_stats") or {}, "timeline_source": analysis_info.get("_timeline_source") or "", "subtitle_chars": int(analysis_info.get("_subtitle_chars") or 0), "timeline_chars": len(str(analysis_info.get("_timeline") or ""))})
             if bvid not in external_memory:
                 external_memory[bvid] = {"title": video.get("title", ""), "up_name": video.get("up_name", ""), "up_mid": str(video.get("up_mid", "")), "description": self._clip_media_text(video_description, 220), "score": score, "score_reason": score_reason, "mood": mood, "review": self._clip_media_text(review, 120), "preference_signals": preference_signals, "search_keywords": search_keywords, "watched_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "comments": []}
                 self._save_json(EXTERNAL_MEMORY_FILE, external_memory)

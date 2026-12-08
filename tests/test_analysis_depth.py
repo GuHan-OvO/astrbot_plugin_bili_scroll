@@ -43,7 +43,7 @@ class PresetTests(unittest.TestCase):
     def test_各档齐全且字段一致(self):
         expected = {
             "visual_policy", "segment_max_count", "max_frames", "frames_per_segment",
-            "token_budget_daily", "subtitle_chars", "result_chars",
+            "frame_scale", "token_budget_daily", "subtitle_chars", "result_chars",
         }
         for name in ("subtitle_only", "lean", "standard", "deep", "unlimited"):
             self.assertIn(name, DEPTH_PRESETS)
@@ -158,9 +158,20 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(result_chars(cfg), DEPTH_PRESETS["subtitle_only"]["result_chars"])
 
     def test_每段帧数便捷函数(self):
-        self.assertEqual(frames_per_segment({"ANALYSIS_DEPTH": "unlimited"}), 12)
+        self.assertEqual(frames_per_segment({"ANALYSIS_DEPTH": "unlimited"}), 6)
         self.assertEqual(frames_per_segment({"ANALYSIS_DEPTH": "standard"}), 5)
         self.assertEqual(frames_per_segment({"ANALYSIS_DEPTH": "subtitle_only"}), 0)
+
+    def test_档位越高帧越少但越清晰(self):
+        """deep/unlimited 用「少帧高分辨率」换可读性：360 宽下字幕字高约 8 像素。"""
+        from core.analysis_depth import frame_scale
+
+        self.assertEqual(frame_scale({"ANALYSIS_DEPTH": "standard"}), 360)
+        self.assertGreater(frame_scale({"ANALYSIS_DEPTH": "deep"}), 360)
+        self.assertGreater(frame_scale({"ANALYSIS_DEPTH": "unlimited"}), 360)
+        top = DEPTH_PRESETS["unlimited"]
+        self.assertLessEqual(top["frames_per_segment"], 6, "帧数已减半")
+        self.assertGreaterEqual(top["frame_scale"], 640, "分辨率已翻倍")
 
 
 if __name__ == "__main__":

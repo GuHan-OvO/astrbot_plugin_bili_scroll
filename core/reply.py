@@ -1,4 +1,5 @@
 """回复生成、应用回复结果、统一轮询。"""
+import asyncio
 import os
 import re
 import json
@@ -19,6 +20,39 @@ from .comment_context import CommentContextMixin
 from .output_protocol import (
     ReplyProtocolError, parse_reply_envelope, reply_schema_instruction,
 )
+
+
+_QUOTE_PATTERN = re.compile(r"[「“\"]([^「」“”\"]{2,40})[」”\"]")
+
+
+def _strip_unbacked_quotes(text, material):
+    """把引号里「在材料中找不到出处」的片段改写掉（B2）。
+
+    只处理 2~40 字的引号内容；材料为空时一律不动（没材料就没法判，宁可放过）。
+    依据：评论里引用的台词必须能在字幕/画面转述/热评里找到，否则就是编的。
+    """
+    body = str(text or "")
+    source = str(material or "")
+    if not body or not source:
+        return body, 0
+    source_l = source.lower()
+    source_plain = re.sub(r"[\s，。！？、,.!?：:；;]+", "", source_l)
+    removed = 0
+
+    def _replace(match):
+        nonlocal removed
+        inner = match.group(1).strip()
+        if not inner:
+            return match.group(0)
+        if inner.lower() in source_l:
+            return match.group(0)
+        plain = re.sub(r"[\s，。！？、,.!?：:；;]+", "", inner.lower())
+        if plain and plain in source_plain:
+            return match.group(0)
+        removed += 1
+        return "某句话"
+
+    return _QUOTE_PATTERN.sub(_replace, body), removed
 
 
 class ReplyMixin(CommentContextMixin):
@@ -258,6 +292,8 @@ class ReplyMixin(CommentContextMixin):
         channel="comment",
         reference_context="",
         allow_tool_request=False,
+        comment_defer=None,
+        comment_resume=None,
     ):
         try:
             sp = await self._get_system_prompt()
@@ -439,34 +475,96 @@ class ReplyMixin(CommentContextMixin):
             if custom_reply_inst:
                 prompt += f"\n\n【补充提示词】{custom_reply_inst}"
             if channel == "comment":
-                return await self._run_comment_reply_flow(
-                    prompt, sp, oid, comment_type, thread_id, suspicious=is_suspicious
+                result = await self._run_comment_reply_flow(
+                    prompt, sp, oid, comment_type, thread_id, suspicious=is_suspicious,
+                    defer=comment_defer, resume=comment_resume,
                 )
+                return self._verify_quoted_lines(result)
             prompt += "\n\n" + reply_schema_instruction(tools=schema_tool_names)
             rt = await self._llm_call(prompt, system_prompt=sp)
             if not rt:
                 return {"decision": "error", "error": "model_unavailable"}
+            parse_kwargs = dict(
+                channel=channel,
+                allowed_tools=set(schema_tool_names),
+                allow_tool_request=bool(
+                    is_private and allow_tool_request and not is_suspicious
+                ),
+            )
+            result = None
             try:
-                result = parse_reply_envelope(
-                    rt,
-                    channel=channel,
-                    allowed_tools=set(schema_tool_names),
-                    allow_tool_request=bool(
-                        is_private and allow_tool_request and not is_suspicious
-                    ),
-                )
+                result = parse_reply_envelope(rt, **parse_kwargs)
             except ReplyProtocolError as exc:
-                logger.warning(
-                    f"[BiliBot] 回复结构校验失败，放弃发送: {exc}; "
-                    f"output={str(rt)[:80]}"
-                )
-                return {"decision": "error", "error": "invalid_model_output"}
+                # invalid_json = 响应开头就不是 {，属于格式遗忘；带原回答再要一次。
+                # 其它错误（schema 不符、决策非法）纠正也没用，不浪费一次调用。
+                if str(exc) == "invalid_json":
+                    result = await self._retry_reply_format(
+                        prompt, rt, sp, parse_kwargs=parse_kwargs
+                    )
+                if result is None:
+                    logger.warning(
+                        f"[BiliBot] 回复结构校验失败，放弃发送: {exc}; "
+                        f"output={str(rt)[:80]}"
+                    )
+                    return {"decision": "error", "error": "invalid_model_output"}
             if is_suspicious and result.get("decision") == "reply":
                 result["score_delta"] = min(result.get("score_delta", 0), -3)
             return result
         except Exception as e:
             logger.error(f"[BiliBot] 回复生成失败: {e}\n{traceback.format_exc()}")
             return None
+
+    def _verify_quoted_lines(self, result):
+        """发送前校验引号里的话有没有出处（B2）。
+
+        材料来自本次评论流程真的取过的东西（``_context_trace``）；没取过材料就不动，
+        避免把正常转述误判成编造。
+        """
+        if not isinstance(result, dict) or result.get("decision") != "reply":
+            return result
+        trace = result.get("_context_trace") or []
+        material = " ".join(
+            str(item.get("detail") or "")
+            for item in trace
+            if isinstance(item, dict)
+        )
+        text, removed = _strip_unbacked_quotes(result.get("reply", ""), material)
+        if not removed:
+            return result
+        logger.info(f"[BiliBot] 评论里有 {removed} 处引用在材料中找不到出处，已改写")
+        result["reply"] = text
+        return result
+
+    async def _retry_reply_format(self, prompt, bad_text, system_prompt, *, parse_kwargs):
+        """没按 JSON 输出时，带着它自己的回答再要一次，只要那一个 JSON 对象。
+
+        与评价链路的 ``_retry_evaluation_format`` 同构：这类失败的错误位置全为 0，
+        属于格式遗忘而非能力不足，一次明确纠正能救回大半。此前一次格式跑偏就等于
+        这条私信永久不回（现象：主人发私信，她不回）。
+        不把纯文本直接当 reply 发——那样 decision / score_delta 的语义会全丢。
+        """
+        correction = (
+            f"{prompt}\n\n"
+            f"你上一次的回答是：\n{str(bad_text)[:1200]}\n\n"
+            "你上一次没有按要求的 JSON 格式输出。现在只输出那一个 JSON 对象："
+            "不要任何解释、不要 markdown 代码块、不要 JSON 前后的任何文字。"
+        )
+        try:
+            fixed = await self._llm_call(correction, system_prompt=system_prompt)
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 回复格式纠正调用失败: {exc}")
+            return None
+        if not fixed:
+            return None
+        try:
+            result = parse_reply_envelope(fixed, **parse_kwargs)
+        except ReplyProtocolError as exc:
+            logger.info(f"[BiliBot] 回复格式纠正后仍不合规: {exc}")
+            return None
+        logger.info(
+            f"[BiliBot] ✅ 回复格式纠正成功（首次 {len(str(bad_text))} 字未按格式）"
+        )
+        return result
 
     async def _apply_reply_result(self, *, mid, username, content, oid, rpid, comment_type, thread_id, result):
         if not result.get("_protocol_validated") or result.get("decision") != "reply":
@@ -645,6 +743,20 @@ class ReplyMixin(CommentContextMixin):
                 rpid, thread_id, mid, username, content, ai_reply,
                 oid=oid, bvid=bvid, video_title=video_title,
             )
+            try:
+                from .mc_bridge import remember_comment_reply
+
+                await remember_comment_reply(
+                    self.context,
+                    rpid=rpid,
+                    oid=oid,
+                    bvid=bvid or "",
+                    username=username,
+                    content=content,
+                    ai_reply=ai_reply,
+                )
+            except Exception as exc:
+                logger.debug(f"[BiliBot] 评论回复写记忆插件失败（不影响本轮）：{exc}")
             await self._compress_thread_memory(thread_id)
             await self._compress_oid_memory(oid)
             await self._compress_user_memory(mid, username, "bili_comment")
@@ -837,45 +949,97 @@ class ReplyMixin(CommentContextMixin):
                 if image_desc:
                     logger.info(f"[BiliBot] 🖼️ 图片内容：{image_desc[:50]}...")
 
-            result = await self._generate_reply(content, mid, username, thread_id, oid, comment_type, image_desc=image_desc)
-            decision = str((result or {}).get("decision") or "error")
-            if decision in {"ignore", "observe"}:
-                await self.event_runtime.transition(
-                    claim.event_key, EventState.IGNORED, f"model_{decision}"
-                )
-                return
-            if decision != "reply" or not result.get("reply"):
-                reason = str((result or {}).get("error") or "reply_generation_failed")
-                logger.warning(f"[BiliBot] {username} 回复未生成：{reason}")
-                await self.event_runtime.transition(
-                    claim.event_key, EventState.FAILED, reason
-                )
-                return
+            comment = {
+                "event_key": claim.event_key, "mid": mid, "username": username, "content": content,
+                "oid": oid, "rpid": rpid, "comment_type": comment_type, "thread_id": thread_id,
+                "image_desc": image_desc, "content_emb": content_emb,
+            }
 
-            sent = await self._apply_reply_result(
-                mid=mid, username=username, content=content,
-                oid=oid, rpid=rpid, comment_type=comment_type,
-                thread_id=thread_id, result=result,
+            async def resume_after_inspection(resume):
+                await self._resume_comment_reply(comment, resume)
+
+            result = await self._generate_reply(
+                content, mid, username, thread_id, oid, comment_type, image_desc=image_desc,
+                comment_defer=resume_after_inspection,
             )
-
-            if sent and self.config.get("ENABLE_SIMILAR_SKIP", False):
-                await self._record_replied_content(content, emb=content_emb)
-
-            # 回复冷却：防止短时间内重复回复
-            cooldown = max(int(self.config.get("REPLY_COOLDOWN", 15)), 5)
-            self._reply_cooldown_until = time.time() + cooldown
-
-            # 恶意告警：回复完成后异步检查
-            try:
-                await self._check_abuse_alert(
-                    username=username, mid=mid, content=content,
-                    bot_reply=result.get("reply", ""),
-                    score_delta=result.get("score_delta", 0),
-                )
-            except Exception as e:
-                logger.debug(f"[BiliBot] 恶意告警检查异常: {e}")
+            if (result or {}).get("decision") == "deferred":
+                logger.info(f"[BiliBot] 📹 视频检查转后台，看完再回复：{username}")
+                return
+            await self._finish_comment_reply(comment, result)
         except Exception as e:
             logger.error(f"[BiliBot] 轮询出错: {e}\n{traceback.format_exc()}")
+
+    def _in_sleep_hours(self):
+        """现在是否处于设定好的休眠时段（支持跨午夜）。"""
+        h = datetime.now().hour
+        ss = self.config.get("SLEEP_START", 2)
+        se = self.config.get("SLEEP_END", 8)
+        return (ss <= h < se) if ss <= se else (h >= ss or h < se)
+
+    async def _resume_comment_reply(self, comment, resume):
+        """视频检查做完后才开始回复；发送仍受回复模型与发送动作各自的时限约束。"""
+        try:
+            while self._in_sleep_hours() and getattr(self, "_running", True):
+                await asyncio.sleep(60)
+            if self._daily_reply_limit_reached("comment"):
+                self._log_security_event(
+                    "daily_reply_limit", comment["mid"], comment["username"],
+                    comment["content"], "评论回复达到管理员硬上限",
+                )
+                await self.event_runtime.transition(comment["event_key"], EventState.IGNORED, "daily_reply_limit")
+                return
+            result = await self._generate_reply(
+                comment["content"], comment["mid"], comment["username"], comment["thread_id"],
+                comment["oid"], comment["comment_type"], image_desc=comment["image_desc"],
+                comment_resume=resume,
+            )
+            await self._finish_comment_reply(comment, result)
+        except Exception as e:
+            logger.error(f"[BiliBot] 评论后续回复出错: {e}\n{traceback.format_exc()}")
+            await self.event_runtime.transition(comment["event_key"], EventState.FAILED, "deferred_reply_failed")
+
+    async def _finish_comment_reply(self, comment, result):
+        """把一次评论回复收尾（成功/不回复/失败都走这里）。"""
+        username = comment["username"]
+        content = comment["content"]
+        decision = str((result or {}).get("decision") or "error")
+        if decision == "deferred":
+            return
+        if decision in {"ignore", "observe"}:
+            await self.event_runtime.transition(
+                comment["event_key"], EventState.IGNORED, f"model_{decision}"
+            )
+            return
+        if decision != "reply" or not result.get("reply"):
+            reason = str((result or {}).get("error") or "reply_generation_failed")
+            logger.warning(f"[BiliBot] {username} 回复未生成：{reason}")
+            await self.event_runtime.transition(
+                comment["event_key"], EventState.FAILED, reason
+            )
+            return
+
+        sent = await self._apply_reply_result(
+            mid=comment["mid"], username=username, content=content,
+            oid=comment["oid"], rpid=comment["rpid"], comment_type=comment["comment_type"],
+            thread_id=comment["thread_id"], result=result,
+        )
+
+        if sent and self.config.get("ENABLE_SIMILAR_SKIP", False):
+            await self._record_replied_content(content, emb=comment["content_emb"])
+
+        # 回复冷却：防止短时间内重复回复
+        cooldown = max(int(self.config.get("REPLY_COOLDOWN", 15)), 5)
+        self._reply_cooldown_until = time.time() + cooldown
+
+        # 恶意告警：回复完成后异步检查
+        try:
+            await self._check_abuse_alert(
+                username=username, mid=comment["mid"], content=content,
+                bot_reply=result.get("reply", ""),
+                score_delta=result.get("score_delta", 0),
+            )
+        except Exception as e:
+            logger.debug(f"[BiliBot] 恶意告警检查异常: {e}")
 
     # ── 语义去重 ──
 

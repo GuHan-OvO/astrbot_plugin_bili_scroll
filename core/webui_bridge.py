@@ -1352,7 +1352,13 @@ async def handle_get_history_detail(plugin: Any):
         item = find_entry(entries, bvid)
         if item is None:
             return _failure("没有这条记录", 404)
-        return _response(item)
+        from .history import failure_hint, is_retryable
+
+        return _response({
+            **item,
+            "failure_hint": failure_hint(item),
+            "retryable": is_retryable(item),
+        })
     except Exception as exc:
         logger.warning(f"[BiliBot WebUI] history detail failed: {exc}")
         return _failure("读取详情失败", 500)

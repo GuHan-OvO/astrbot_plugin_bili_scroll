@@ -15,6 +15,7 @@ from .core.config import *
 from .core.safe_logger import logger
 from .core.chat_text import split_for_chat
 from .core.selftest import plugin_version
+from .core.mc_bridge import flush_memory_outbox
 from .core import (
     UtilsMixin, LLMMixin, VisionMixin, MemoryMixin,
     AffectionMixin, PersonalityMixin, BilibiliAPIMixin,
@@ -224,6 +225,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 ok, message = await self._start_live_danmaku_listener()
                 if not ok:
                     logger.warning(f"[BiliBot] 直播弹幕监听未启动: {message}")
+            self._recover_comment_inspections()
             logger.info("[BiliBot] 启动")
 
     async def _stop_bot(self):
@@ -236,6 +238,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 task.cancel()
                 if task is not asyncio.current_task():
                     await asyncio.gather(task, return_exceptions=True)
+        self._cancel_comment_inspections()
         if self._proactive_task and not self._proactive_task.done():
             self._proactive_task.cancel()
             self._proactive_task = None
@@ -280,6 +283,26 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 await self._maybe_evolve_personality()
                 await self._ensure_autonomous_daily_plan()
                 h = datetime.now().hour
+                # 日总结按「已过目标点」判断，不受睡眠窗口限制。原先它只在睡眠时段被
+                # 检查、又要求小时精确等于 DAILY_SUMMARY_HOUR，两个条件没有交集时
+                # 就永远不触发且不报错（实例配 11 点、睡眠 2-8，日记一篇都没生成过）。
+                try:
+                    await self._maybe_daily_summary()
+                except Exception as e:
+                    logger.error(f"[BiliBot] 日总结调度异常: {e}")
+                # 记忆外发件箱：五分钟补投一次（P1）。文件不存在时内部立刻返回，
+                # 所以这里不用额外判断开关。
+                if datetime.now().timestamp() >= getattr(self, "_memory_outbox_next_at", 0.0):
+                    self._memory_outbox_next_at = datetime.now().timestamp() + 300
+                    try:
+                        stats = await flush_memory_outbox(self.context)
+                        if stats.get("tried"):
+                            logger.info(
+                                f"[BiliBot] 记忆补投 试{stats['tried']} 成{stats['sent']} "
+                                f"失败{stats['failed']} 放弃{stats['dead']}"
+                            )
+                    except Exception as e:
+                        logger.debug(f"[BiliBot] 记忆补投异常: {e}")
                 ss = self.config.get("SLEEP_START", 2)
                 se = self.config.get("SLEEP_END", 8)
                 # 支持跨午夜的休眠区间（例如 23 → 7）。
@@ -291,10 +314,6 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                             self._consolidation_task = asyncio.create_task(self._run_consolidation_safe())
                     # ── 周总结：日终清算已完成且不在运行时触发 ──
                     elif self._consolidation_task is None or self._consolidation_task.done():
-                        try:
-                            await self._maybe_daily_summary()
-                        except Exception as e:
-                            logger.error(f"[BiliBot] 日总结调度异常: {e}")
                         try:
                             await self._maybe_weekly_summary()
                         except Exception as e:
@@ -594,7 +613,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         try:
             private_active_interval = max(
                 60,
-                int(self.config.get("PRIVATE_MESSAGE_POLL_INTERVAL", 60) or 60),
+                int(self.config.get("PRIVATE_MESSAGE_POLL_INTERVAL", 180) or 180),
             )
             private_idle_interval = max(
                 private_active_interval,
@@ -604,7 +623,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 ),
             )
         except (TypeError, ValueError):
-            private_active_interval, private_idle_interval = 60, 180
+            private_active_interval, private_idle_interval = 180, 180
         live_status = self._live_danmaku_status()
         runtime_status = await self.event_runtime.snapshot()
         runtime_priorities = runtime_status.get("event_priorities", {})

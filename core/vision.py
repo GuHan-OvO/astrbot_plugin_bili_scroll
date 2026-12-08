@@ -5,6 +5,7 @@ import aiohttp
 from .network import plugin_http_session, openai_proxy_kwargs, redact_proxy_error
 from .safe_logger import logger
 from .video_diagnostics import set_call_diagnostic, exception_detail, safe_detail
+from .usage import record as record_usage
 
 
 # 服务端明确拒绝「这种 content 不吃」的信号。命中即视为模型能力问题，
@@ -24,6 +25,9 @@ _UNAVAILABLE_HINTS = (
     "no such model", "model_not_found", "insufficient", "quota", "余额",
 )
 _TOO_LARGE_HINTS = ("too large", "payload", "413", "exceeds", "limit exceeded", "过长", "过大")
+# AstrBot 转 part 时被拒的形状（上游 #54）。命中说明「这种 content 这家网关不收」，
+# 不是「报文太大」——必须排在 _TOO_LARGE_HINTS 之前判，因为拒收文本里常带 payload_len=。
+_ASTRBOT_PART_REJECTIONS = ("invalid image file", "data uri mime=", "'audio_url'")
 
 
 def classify_vision_rejection(exc):
@@ -41,6 +45,8 @@ def classify_vision_rejection(exc):
         if status in (400, 415, 422):
             if any(hint in text for hint in _UNAVAILABLE_HINTS):
                 return "unavailable"
+            if any(hint in text for hint in _ASTRBOT_PART_REJECTIONS):
+                return "unsupported"
             if any(hint in text for hint in _TOO_LARGE_HINTS):
                 return "too_large"
             if any(hint in text for hint in _UNSUPPORTED_HINTS):
@@ -165,15 +171,32 @@ class VisionMixin:
             self._image_vision_client = AsyncOpenAI(api_key=api_key, base_url=base_url, **openai_proxy_kwargs(self.config))
         return self._image_vision_client
 
-    async def _vision_call(self, client, model, content_parts, max_tokens=250):
-        """通用视觉模型调用"""
+    async def _vision_call(self, client, model, content_parts, max_tokens=250, *, system_prompt=None):
+        """通用视觉模型调用。``system_prompt`` 放在 messages 的 system 位。"""
         set_call_diagnostic(reason="视觉模型返回空内容", model=safe_detail(model, self.config, 100))
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": content_parts})
         try:
             resp = await client.chat.completions.create(
                 model=model,
-                messages=[{"role": "user", "content": content_parts}],
+                messages=messages,
                 max_tokens=max_tokens,
             )
+            _u = getattr(resp, "usage", None)
+            if _u is not None:
+                _details = getattr(_u, "prompt_tokens_details", None)
+                _cached = int(getattr(_details, "cached_tokens", 0) or 0) if _details else 0
+                record_usage(
+                    self,
+                    purpose="VISION",
+                    model=str(model or ""),
+                    input_other=int(getattr(_u, "prompt_tokens", 0) or 0),
+                    input_cached=_cached,
+                    output=int(getattr(_u, "completion_tokens", 0) or 0),
+                    media_cached=bool(_cached),
+                )
             return resp.choices[0].message.content.strip() if resp.choices else None
         except Exception as e:
             reject = classify_vision_rejection(e)
@@ -244,18 +267,36 @@ class VisionMixin:
             logger.error(f"[BiliBot] 图片识别失败: {e}")
             return ""
 
-    async def _astrbot_multimodal_generate(self, provider_id, content_parts, max_tokens=250):
-        """通过 AstrBot provider 进行多模态调用"""
+    async def _astrbot_multimodal_generate(
+        self, provider_id, content_parts, max_tokens=250, *, system_prompt=None
+    ):
+        """通过 AstrBot provider 进行多模态调用。
+
+        ``system_prompt`` 用于把「她是谁」和「这一次要看什么」分开：
+        人设走 system 位，画面与要求走 user 位，避免人设把观察任务挤掉。
+        """
         set_call_diagnostic(reason="视觉提供商未配置" if not provider_id else "视觉模型返回空内容", provider=safe_detail(provider_id, self.config, 100))
         if not provider_id:
             return None
+        extra = {"system_prompt": system_prompt} if system_prompt else {}
         try:
             resp = await self.context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=content_parts,
                 max_tokens=max_tokens,
+                **extra,
             )
             if resp and resp.completion_text:
+                _u = getattr(resp, "usage", None)
+                if _u is not None:
+                    record_usage(
+                        self,
+                        purpose="VISION",
+                        model=str(provider_id or ""),
+                        input_other=int(getattr(_u, "input_other", 0) or 0),
+                        input_cached=int(getattr(_u, "input_cached", 0) or 0),
+                        output=int(getattr(_u, "output", 0) or 0),
+                    )
                 return resp.completion_text.strip()
         except Exception as e:
             reject = classify_vision_rejection(e)

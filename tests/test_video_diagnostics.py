@@ -54,8 +54,9 @@ class VideoFrameCountTests(unittest.IsolatedAsyncioTestCase):
     async def test_标准档保持原版5帧(self):
         self.assertEqual(await self._count_for("standard"), 5)
 
-    async def test_无限制档每段12帧(self):
-        self.assertEqual(await self._count_for("unlimited"), 12)
+    async def test_无限制档每段6帧高分辨率(self):
+        # A5：帧数 12→6、宽度 360→720，单段图 token 量级持平但每帧可读字。
+        self.assertEqual(await self._count_for("unlimited"), 6)
 
     async def test_帧数为0时跳过截帧(self):
         bot = VideoMixin()

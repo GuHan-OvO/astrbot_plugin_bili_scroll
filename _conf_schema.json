@@ -426,8 +426,8 @@
   "PRIVATE_MESSAGE_POLL_INTERVAL": {
     "description": "【私信·监听】活跃期检查间隔（秒）",
     "type": "int",
-    "default": 60,
-    "hint": "收到新私信后的活跃期使用此间隔；默认60秒，也是允许的最短间隔。",
+    "default": 180,
+    "hint": "收到新私信后的活跃期使用此间隔；默认180秒（原60秒，过于频繁会反复触发B站 -509 频控）。允许的最短间隔仍是60秒。",
     "condition": {
       "ENABLE_PRIVATE_MESSAGES": true
     }
@@ -895,6 +895,70 @@
     "type": "int",
     "default": 10,
     "hint": "超长视频最多分析几段，超出部分跳过。建议不要超过 10 段，避免 token 和耗时过高。"
+  },
+  "MEDIA_FRAME_SCALE": {
+    "description": "【视频】抽帧宽度（像素）",
+    "type": "int",
+    "default": 360,
+    "min": 144,
+    "max": 1080,
+    "hint": "画面帧的宽度。360 读不出屏幕上的小字（1080p 字幕缩到 360 宽后字高约 8 像素），720 才勉强能读；帧数会随分辨率调整，不必自己减。仅「自定义」档生效。"
+  },
+  "VIDEO_SEGMENT_MERGE_MIN": {
+    "description": "【视频】多少段以上才做合并",
+    "type": "int",
+    "default": 4,
+    "min": 2,
+    "max": 20,
+    "hint": "段数少于该值时直接把各段拼接，不再让模型概括一遍——每多一次抽象重写就多丢一层细节。默认 4 段。"
+  },
+  "COOKIE_REFRESH_MIN_HOURS": {
+    "description": "【账号】登录态检查间隔（小时）",
+    "type": "int",
+    "default": 6,
+    "min": 1,
+    "max": 72,
+    "hint": "主动看片时顺手检查一次登录态，同一个间隔内不重复检查。SESSDATA 静默过期后表现为「什么视频都拿不到」，会被误记成内容问题。"
+  },
+  "RISK_COOLDOWN_MINUTES": {
+    "description": "【账号】被限流后暂停写操作（分钟）",
+    "type": "int",
+    "default": 60,
+    "min": 5,
+    "max": 1440,
+    "hint": "评论/点赞遇到 -352/-412/-403/-509 时，这段时间内不再发起写操作。撞了还继续撞只会更严。"
+  },
+  "WRITE_LIMIT_COMMENT": {
+    "description": "【账号】每天最多发多少条评论",
+    "type": "int",
+    "default": 10,
+    "min": 0,
+    "max": 200,
+    "hint": "0 = 不限制。默认 10，只在明显异常（例如循环里连发）时才会拦住。"
+  },
+  "WRITE_LIMIT_REPLY": {
+    "description": "【账号】每天最多回复多少次",
+    "type": "int",
+    "default": 30,
+    "min": 0,
+    "max": 500,
+    "hint": "0 = 不限制。"
+  },
+  "WRITE_LIMIT_DYNAMIC": {
+    "description": "【账号】每天最多发多少条动态",
+    "type": "int",
+    "default": 3,
+    "min": 0,
+    "max": 50,
+    "hint": "0 = 不限制。"
+  },
+  "WRITE_LIMIT_LIKE": {
+    "description": "【账号】每天最多点赞/投币多少次",
+    "type": "int",
+    "default": 50,
+    "min": 0,
+    "max": 1000,
+    "hint": "0 = 不限制。"
   },
   "ANALYSIS_DEPTH": {
     "description": "【视频】看视频的详细程度",
@@ -1592,7 +1656,7 @@
     "description": "【高级·动态工具】允许模型主动发一条B站动态",
     "type": "bool",
     "default": false,
-    "hint": "开启后模型可调用 bili_post_dynamic：文案仍由插件按人设与近期活动生成，模型不能指定内容。每次调用都会真的发一条，不受 DYNAMIC_DAILY_COUNT 与最短间隔限制，建议按需临时打开。",
+    "hint": "开启后模型可调用 bili_post_dynamic：用户给出原文时通过 text 参数原样发布，不给则由插件按人设与近期活动自己写。每次调用都会真的发一条，不受 DYNAMIC_DAILY_COUNT 与最短间隔限制；仍受并发锁、ENABLE_DYNAMIC 与写操作权限约束，建议按需临时打开。",
     "condition": {
       "ENABLE_DYNAMIC": true
     }

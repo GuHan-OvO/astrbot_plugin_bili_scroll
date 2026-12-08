@@ -266,6 +266,36 @@ RETRY_MAX_PARALLEL = 3
 """同时最多重试几条。重试是真的重新下载+多模态分析，不能无限并发。"""
 
 
+def _fold_retry_result(plugin, bvid: str) -> bool:
+    """把重试结果回写到 watch_log 那条失败记录，页面上才能看到变化。
+
+    重试走的是 ``_watch_video_and_save_memory``，它只更新 video_memory，
+    不碰 watch_log；不回写的话前端永远显示「评价失败」。
+    """
+    try:
+        from .config import VIDEO_MEMORY_FILE
+        from .watch_log import update_watch_entry
+
+        info = (plugin._load_json(VIDEO_MEMORY_FILE, {}) or {}).get(bvid) or {}
+        if not info:
+            return False
+        patch_data = {
+            "evaluation_status": "",
+            "score": info.get("score"),
+            "score_reason": info.get("score_reason", ""),
+            "mood": info.get("mood", ""),
+            "review": info.get("review", ""),
+            "comment": info.get("comment") or "看过",
+            "analysis_basis": info.get("analysis_basis", ""),
+            "time": time.strftime("%Y-%m-%d %H:%M"),
+            "diagnostic": None,
+        }
+        return bool(update_watch_entry(plugin, bvid, patch_data))
+    except Exception as exc:
+        logger.warning(f"[BiliBot] 重试结果回写历史失败 {bvid}：{exc}")
+        return False
+
+
 def _retry_state(plugin) -> dict:
     state = getattr(plugin, _RETRY_ATTR, None)
     if not isinstance(state, dict) or "running" not in state:
@@ -286,24 +316,46 @@ def start_retry(plugin, bvid: str) -> dict:
     state = _retry_state(plugin)
     running = state["running"]
     if raw in running:
+        logger.info(f"[BiliBot] 🔁 拒绝重试 {raw}：这条正在重试中")
         return {"started": False, "reason": "这条正在重试中"}
     if len(running) >= RETRY_MAX_PARALLEL:
+        logger.info(f"[BiliBot] 🔁 拒绝重试 {raw}：并发已满 {len(running)}/{RETRY_MAX_PARALLEL}")
         return {
             "started": False,
             "reason": f"同时最多重试 {RETRY_MAX_PARALLEL} 条，先等前面的跑完",
         }
 
     async def runner() -> None:
+        started = time.time()
+        logger.info(f"[BiliBot] 🔁 开始重试评价：{raw}")
         try:
             result = await plugin._watch_video_and_save_memory(
                 raw, memory_source="retry", force_rewatch=True
             )
+            ok = bool(result.get("ok"))
+            message = str(result.get("message", ""))[:200]
+            folded = False
+            if ok:
+                # 重试只写视频记忆，历史页那条 failed 不会变——必须显式回写。
+                folded = _fold_retry_result(plugin, raw)
             state["results"][raw] = {
-                "ok": bool(result.get("ok")),
-                "message": str(result.get("message", ""))[:200],
+                "ok": ok,
+                "message": message,
+                "folded": folded,
+                "elapsed_ms": int((time.time() - started) * 1000),
             }
+            logger.info(
+                f"[BiliBot] 🔁 重试结束 {raw}：ok={ok} 回写历史={folded} "
+                f"耗时 {int(time.time() - started)}s {message}"
+            )
         except Exception as exc:
-            state["results"][raw] = {"ok": False, "message": str(exc)[:200]}
+            state["results"][raw] = {
+                "ok": False,
+                "message": str(exc)[:200],
+                "folded": False,
+                "elapsed_ms": int((time.time() - started) * 1000),
+            }
+            logger.warning(f"[BiliBot] 🔁 重试异常 {raw}：{exc}")
         finally:
             running.pop(raw, None)
 

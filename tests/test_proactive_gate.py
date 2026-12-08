@@ -39,12 +39,14 @@ class _RunningTask:
 
 
 class GateProbe(ProactiveMixin):
-    def __init__(self, config, watch_log=None, authed=True):
+    def __init__(self, config, watch_log=None, authed=True, autonomous_limit=0):
         self.config = dict(config)
         self._store = {WATCH_LOG_FILE: list(watch_log or [])}
         self._authed = authed
         self._proactive_task = None
         self.injected = []
+        # 轮次维度的自主上限，做成可注入：用来证明它不参与「每天看几个视频」
+        self._autonomous_limit = autonomous_limit
 
     def _load_json(self, path, default=None):
         return self._store.get(path, default)
@@ -56,7 +58,7 @@ class GateProbe(ProactiveMixin):
         return self._authed
 
     def _autonomous_limit_max(self, _kind):
-        return 0
+        return self._autonomous_limit
 
     def _get_environment_status(self):
         return {"features": {"proactive_video_media": True}}
@@ -123,6 +125,21 @@ class GateReasonTests(unittest.TestCase):
         probe = GateProbe({"ENABLE_PROACTIVE": True, "PROACTIVE_DAILY_LIMIT": 2}, watch_log=log)
         ok, _ = probe._proactive_gate_reason()
         self.assertTrue(ok, "失败的那条不算看过，额度应还剩 1 个")
+
+    def test_每日视频数不被轮次上限覆盖(self):
+        """AUTONOMOUS_PROACTIVE_DAILY_MAX 是轮次维度，不能把 0（不限制）顶成 8。"""
+        probe = GateProbe(
+            {"ENABLE_PROACTIVE": True, "PROACTIVE_DAILY_LIMIT": 0}, autonomous_limit=8
+        )
+        state = probe._proactive_quota_state()
+        self.assertEqual(state["daily_limit"], 0, "0 = 不限制，不该被轮次上限改写")
+
+    def test_每日视频数不受轮次上限影响(self):
+        probe = GateProbe(
+            {"ENABLE_PROACTIVE": True, "PROACTIVE_DAILY_LIMIT": 5}, autonomous_limit=8
+        )
+        state = probe._proactive_quota_state()
+        self.assertEqual(state["daily_limit"], 5, "显式配置的每日视频数应原样生效")
 
 
 class LlmTriggerTests(unittest.IsolatedAsyncioTestCase):
