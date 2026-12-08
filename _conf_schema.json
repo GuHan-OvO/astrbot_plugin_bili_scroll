@@ -984,13 +984,15 @@
     "default": "reply",
     "options": [
       "reply",
+      "watch",
       "silent"
     ],
     "labels": [
       "解析并发出",
+      "直接看片、回一句",
       "只当看片、不发出"
     ],
-    "hint": "reply = 发解析卡，按 BILI_SHARE_PARSE_SEND_VIDEO 再发原视频；silent = 一条消息都不发，当作她自己看了一次片，内容写进视频记忆与自我时间线，之后聊天能想起来（不评价、不打分）。"
+    "hint": "reply = 发解析卡，按 BILI_SHARE_PARSE_SEND_VIDEO 再发原视频；watch = 直接把这条片子看了，回一句「看了什么」，不发卡片也不发文件；silent = 一条消息都不发，只当她自己看了一次片（三种模式都会把内容写进视频记忆与自我时间线）。"
   },
   "ANALYSIS_DEPTH": {
     "description": "【视频】看视频的详细程度",

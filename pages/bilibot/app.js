@@ -1289,7 +1289,7 @@ const OPTION_LABELS = {
   DAILY_SUMMARY_MODE: { off: "仅存档", qq: "发送到 QQ", bili: "发布到 B 站", both: "QQ + B 站" },
   WEB_SEARCH_BACKEND: { tavily: "Tavily", perplexity: "Perplexity", bocha: "博查", custom: "自定义接口" },
   VIDEO_VISION_FORMAT: { none: "截帧分析", gemini: "Gemini 视频接口", qwen: "通义千问视频接口" },
-  BILI_SHARE_PARSE_MODE: { reply: "解析并发出", silent: "只当看片、不发出" },
+  BILI_SHARE_PARSE_MODE: { reply: "解析并发出", watch: "直接看片、回一句", silent: "只当看片、不发出" },
 };
 
 function optionLabel(key, option) {

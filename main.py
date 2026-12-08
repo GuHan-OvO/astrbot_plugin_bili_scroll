@@ -533,20 +533,21 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         if len(parts) < 2 or not parts[1].strip():
             yield event.plain_result(
                 f"当前解析模式: {current}\n"
-                "用法: /bili解析模式 reply|silent\n"
+                "用法: /bili解析模式 reply|watch|silent\n"
                 "  reply  = 解析并发出来（卡片 + 按配置发原视频）\n"
-                "  silent = 不发任何消息，只当她自己看了一次片，"
-                "内容进视频记忆与自我时间线，之后聊天能想起来"
+                "  watch  = 直接把这条片子看了，回一句「看了什么」，不发卡片和文件\n"
+                "  silent = 不发任何消息，只当她自己看了一次片\n"
+                "（三种模式都会把内容写进视频记忆与自我时间线）"
             )
             return
         value = parts[1].strip().lower()
-        if value not in ("reply", "silent"):
-            yield event.plain_result("❌ 只支持 reply 或 silent")
+        labels = {"reply": "解析并发出", "watch": "直接看片、回一句", "silent": "只当看片、不发出"}
+        if value not in labels:
+            yield event.plain_result("❌ 只支持 reply / watch / silent")
             return
         self.config["BILI_SHARE_PARSE_MODE"] = value
         self.config.save_config()
-        label = "解析并发出" if value == "reply" else "只当看片、不发出"
-        yield event.plain_result(f"✅ 解析模式已切换为 {value}（{label}）")
+        yield event.plain_result(f"✅ 解析模式已切换为 {value}（{labels[value]}）")
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("bili登录")

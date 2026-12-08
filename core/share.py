@@ -197,11 +197,32 @@ class ShareMixin:
         """解析后的处理方式。
 
         - ``reply``（默认）：发解析卡，按配置再发原视频；
-        - ``silent``：一条消息都不发，只当她自己看了一次片——
-          分析结果进统一视频记忆与自我时间线，之后聊天能想起来。
+        - ``watch``：去把这条片子看了，回一句「看了什么」，不发卡片、不发文件；
+        - ``silent``：一条消息都不发，只当她自己看了一次片。
         """
         raw = str(self.config.get("BILI_SHARE_PARSE_MODE", "reply") or "reply").strip().lower()
-        return "silent" if raw == "silent" else "reply"
+        if raw in ("watch", "silent"):
+            return raw
+        return "reply"
+
+    def _build_watch_line(self, bvid, info):
+        """直接看片后回一句：标题 + 一句内容摘要。
+
+        刻意只取标题与摘要：`_watch_video_and_save_memory` 返回的 message 是给
+        工具用的长文本（带 UID、`oid=`、完整评分理由），不适合甩进普通聊天。
+        """
+        bvid = str(bvid or "").strip()
+        entry = {}
+        if bvid:
+            cache = self._load_json(VIDEO_MEMORY_FILE, {})
+            entry = cache.get(bvid) or {}
+        summary = self._clip_media_text(
+            entry.get("summary") or entry.get("analysis") or "", 160
+        )
+        title = str((info or {}).get("title") or entry.get("title") or "").strip()
+        if not summary:
+            return f"看完了《{title}》" if title else "这条视频看完了。"
+        return f"看完了《{title}》——{summary}" if title else summary
 
     def _parse_gate_allows(self, event):
         """解析门禁统一入口；名单语义详见 core/parse_gate.py。"""
@@ -756,14 +777,19 @@ class ShareMixin:
         # 走 _watch_video_and_save_memory，它会把分析结果写进统一视频记忆，
         # 并额外记一条 memory_type=video 的自我时间线，所以下次聊天能想起来。
         # 这里不评价（不打分）：评价属于主动刷片链路，分享场景只做内容理解。
-        if self._share_parse_mode() == "silent":
+        mode = self._share_parse_mode()
+        if mode in ("watch", "silent"):
             result = await self._watch_video_and_save_memory(
-                bvid, memory_source="share_silent"
+                bvid, memory_source=f"share_{mode}"
             )
             if not result.get("ok"):
                 logger.info(
-                    f"[BiliBot] 静默看片未完成 {bvid}: {result.get('message', '')}"
+                    f"[BiliBot] {mode} 看片未完成 {bvid}: {result.get('message', '')}"
                 )
+                return
+            if mode == "watch":
+                # 直接看：只回一句看了什么，不发解析卡、不发原视频文件。
+                yield event.plain_result(self._build_watch_line(bvid, info))
             return
 
         yield event.plain_result(self._build_share_card_text(info, intro))
