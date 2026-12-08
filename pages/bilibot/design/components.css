@@ -2228,7 +2228,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 
 
-/* 兴趣画像：影响挑片开关行 */
+/* 兴趣画像：影响挑视频开关行 */
 .taste-enable-row {
   display: flex;
   align-items: center;

@@ -223,8 +223,8 @@ class ShareMixin:
         """解析后的处理方式，按会话类型可独立覆盖。
 
         - ``reply``（默认）：发解析卡，按配置再发原视频；
-        - ``watch``：去把这条片子看了，回一句「看了什么」，不发卡片、不发文件；
-        - ``silent``：一条消息都不发，只当她自己看了一次片；
+        - ``watch``：去把这条视频看了，回一句「看了什么」，不发卡片、不发文件；
+        - ``silent``：一条消息都不发，只当她自己看了一次视频；
         - ``both``：既发解析卡（含按配置的原视频），也让她自己看一遍（不再补摘要）；
         - ``off``：这类会话**完全不解析**（群聊/私聊专用）。
 
@@ -247,7 +247,7 @@ class ShareMixin:
         return base
 
     def _build_watch_line(self, bvid, info):
-        """直接看片后回一句：标题 + 一句内容摘要。
+        """直接看视频后回一句：标题 + 一句内容摘要。
 
         刻意只取标题与摘要：`_watch_video_and_save_memory` 返回的 message 是给
         工具用的长文本（带 UID、`oid=`、完整评分理由），不适合甩进普通聊天。
@@ -741,7 +741,7 @@ class ShareMixin:
         """发解析卡，并按配置决定要不要再发原视频。
 
         单独抽出来是为了「both」模式：发送失败只影响这一条回复，
-        不会连带打断同一次里的看片（两件事互不依赖）。
+        不会连带打断同一次里的看视频（两件事互不依赖）。
         """
         yield event.plain_result(self._build_share_card_text(info, intro))
 
@@ -816,6 +816,14 @@ class ShareMixin:
         trigger_mode="auto",
         show_errors=False,
     ):
+        # 本地视频先判：它有自己的开关，不该被「B站 链接解析」总开关连坐。
+        # 黑白名单与群/私解析模式在 _handle_local_video_share 内部同样生效。
+        # getattr 兜底：测试桩只继承 ShareMixin 时直接走链接路径（同写闸门做法）。
+        local_guard = getattr(self, "_has_uploaded_video", None)
+        if callable(local_guard) and local_guard(event):
+            async for chunk in self._handle_local_video_share(event, show_errors=show_errors):
+                yield chunk
+            return
         if not self.config.get("ENABLE_BILI_SHARE_PARSE", False):
             if show_errors:
                 yield event.plain_result("⚠️ B站视频解析总开关已关闭，请先用 /bili开关 解析 开启。")
@@ -893,8 +901,8 @@ class ShareMixin:
         intro = self._share_video_intro(info)
         self._remember_recent_group_share(event, info, intro)
 
-        # 两个行为拆开：发解析（给用户看）与看片（给她自己记住）互不依赖。
-        # both 模式下发送失败不会打断看片；纯看片模式（watch）才回那一句摘要。
+        # 两个行为拆开：发解析（给用户看）与看视频（给她自己记住）互不依赖。
+        # both 模式下发送失败不会打断看视频；纯看视频模式（watch）才回那一句摘要。
         mode = parse_mode
         do_reply = mode in ("reply", "both")
         do_watch = mode in ("watch", "both")
@@ -909,7 +917,7 @@ class ShareMixin:
             )
             if not result.get("ok"):
                 logger.info(
-                    f"[BiliBot] {mode} 看片未完成 {bvid}: {result.get('message', '')}"
+                    f"[BiliBot] {mode} 看视频未完成 {bvid}: {result.get('message', '')}"
                 )
             elif not do_reply:
                 # 解析卡已经交代过标题与内容，both 模式不再重复补一句。

@@ -72,7 +72,7 @@
     "description": "【联动】生成日程时避让她已有的安排",
     "type": "bool",
     "default": false,
-    "hint": "生成每日计划时读一次她当前的语境，把刷片时段排进空档；取不到就不注入，日程按原样生成。需同时打开强联动总开关。",
+    "hint": "生成每日计划时读一次她当前的语境，把刷视频时段排进空档；取不到就不注入，日程按原样生成。需同时打开强联动总开关。",
     "condition": {
       "LINK_COMPANION_ENABLE": true
     }
@@ -570,7 +570,7 @@
     "description": "【高级·LivingMemory】把看过的视频写进 LivingMemory",
     "type": "bool",
     "default": false,
-    "hint": "需要 LivingMemory 插件开启「外部记忆 API」（默认监听 127.0.0.1:7801），并用 /lmem apikey create <名字> write 生成令牌。开启后每次看完视频会写一条记录（按 BV 号幂等）；失败只写日志，不影响看片。"
+    "hint": "需要 LivingMemory 插件开启「外部记忆 API」（默认监听 127.0.0.1:7801），并用 /lmem apikey create <名字> write 生成令牌。开启后每次看完视频会写一条记录（按 BV 号幂等）；失败只写日志，不影响看视频。"
   },
   "BILI_LIVINGMEMORY_API_BASE": {
     "description": "【高级·LivingMemory】外部记忆 API 地址",
@@ -918,7 +918,7 @@
     "default": 6,
     "min": 1,
     "max": 72,
-    "hint": "主动看片时顺手检查一次登录态，同一个间隔内不重复检查。SESSDATA 静默过期后表现为「什么视频都拿不到」，会被误记成内容问题。"
+    "hint": "主动看视频时顺手检查一次登录态，同一个间隔内不重复检查。SESSDATA 静默过期后表现为「什么视频都拿不到」，会被误记成内容问题。"
   },
   "RISK_COOLDOWN_MINUTES": {
     "description": "【账号】被限流后暂停写操作（分钟）",
@@ -990,11 +990,11 @@
     ],
     "labels": [
       "解析并发出",
-      "直接看片、回一句",
+      "直接看视频、回一句",
       "既解析又看",
-      "只当看片、不发出"
+      "只当看视频、不发出"
     ],
-    "hint": "reply = 只发解析卡（按 BILI_SHARE_PARSE_SEND_VIDEO 决定要不要再发原视频）；watch = 只让她看这条片子，回一句「看了什么」；both = 既发解析卡、也让她看一遍（不再补摘要）；silent = 一条消息都不发，只让她看。后三种都会把内容写进视频记忆与自我时间线。"
+    "hint": "reply = 只发解析卡（按 BILI_SHARE_PARSE_SEND_VIDEO 决定要不要再发原视频）；watch = 只让她看这条视频，回一句「看了什么」；both = 既发解析卡、也让她看一遍（不再补摘要）；silent = 一条消息都不发，只让她看。后三种都会把内容写进视频记忆与自我时间线。"
   },
   "BILI_SHARE_PARSE_MODE_GROUP": {
     "description": "【解析】群聊里怎么处理解析",
@@ -1011,9 +1011,9 @@
     "labels": [
       "跟随全局",
       "解析并发出",
-      "直接看片、回一句",
+      "直接看视频、回一句",
       "既解析又看",
-      "只当看片、不发出",
+      "只当看视频、不发出",
       "群聊不解析"
     ],
     "hint": "inherit = 跟随全局模式；off = 群里发链接完全不处理（不解析、不回复）。"
@@ -1033,9 +1033,9 @@
     "labels": [
       "跟随全局",
       "解析并发出",
-      "直接看片、回一句",
+      "直接看视频、回一句",
       "既解析又看",
-      "只当看片、不发出",
+      "只当看视频、不发出",
       "私聊不解析"
     ],
     "hint": "inherit = 跟随全局模式；off = 私聊里发链接完全不处理。群聊与私聊互不影响。"
@@ -1046,7 +1046,53 @@
     "default": "standard",
     "options": ["subtitle_only", "lean", "standard", "deep", "unlimited", "custom"],
     "labels": ["只看字幕", "省 token", "标准", "看更细", "无限制", "自定义"],
-    "hint": "标准=与旧版行为完全一致。选其它档会覆盖视觉策略/分段数/帧数/预算/两处字数；要逐项调就选「自定义」。「无限制」= 一定看画面、全片不砍段（最多 360 段）、每段 12 帧、字幕与结果不截断，单条视频成本最高。"
+    "hint": "标准=与旧版行为完全一致。选其它档会覆盖视觉策略/分段数/帧数/预算/两处字数；要逐项调就选「自定义」。「无限制」= 一定看画面、整条视频不砍段（最多 360 段）、每段 6 帧、帧宽 720，字幕与结果不截断，单条视频成本最高。"
+  },
+  "ANALYSIS_DEPTH_PROACTIVE": {
+    "description": "【看视频详细程度】主动刷视频",
+    "type": "string",
+    "default": "inherit",
+    "options": ["inherit", "subtitle_only", "lean", "standard", "deep", "unlimited", "custom"],
+    "labels": ["跟随全局", "只看字幕", "省 token", "标准", "看更细", "无限制", "自定义"],
+    "hint": "只作用于她自己刷视频那条链路（主动刷视频、特关追更）。「跟随全局」= 用上面的总档位。"
+  },
+  "ANALYSIS_DEPTH_SHARE": {
+    "description": "【看视频详细程度】分享看视频",
+    "type": "string",
+    "default": "inherit",
+    "options": ["inherit", "subtitle_only", "lean", "standard", "deep", "unlimited", "custom"],
+    "labels": ["跟随全局", "只看字幕", "省 token", "标准", "看更细", "无限制", "自定义"],
+    "hint": "只作用于别人发链接让她看那条链路（解析模式里的直接看视频/既解析又看、私信分享、LLM 工具调用）。"
+  },
+  "ANALYSIS_DEPTH_LOCAL": {
+    "description": "【看视频详细程度】本地视频",
+    "type": "string",
+    "default": "inherit",
+    "options": ["inherit", "subtitle_only", "lean", "standard", "deep", "unlimited", "custom"],
+    "labels": ["跟随全局", "只看字幕", "省 token", "标准", "看更细", "无限制", "自定义"],
+    "hint": "只作用于用户直接上传视频文件那条链路。注意选「只看字幕」等于不看：本地视频没有字幕可看，会直接放弃并只回一句固定提示。"
+  },
+  "BILI_LOCAL_VIDEO_ENABLE": {
+    "description": "【本地视频】允许用户直接发视频文件给她看",
+    "type": "bool",
+    "default": false,
+    "hint": "独立开关：关掉「B站视频解析」总开关不影响这一项。黑白名单与群聊/私聊解析模式照常生效。"
+  },
+  "BILI_LOCAL_VIDEO_MAX_MB": {
+    "description": "【本地视频】体积上限（MB）",
+    "type": "int",
+    "default": 100,
+    "min": 1,
+    "max": 4096,
+    "hint": "超过就放弃。注意消息组件上没有体积字段，只能落地之后才判，所以超限时仍会先下载一次。"
+  },
+  "BILI_LOCAL_VIDEO_MAX_MINUTES": {
+    "description": "【本地视频】时长上限（分钟）",
+    "type": "int",
+    "default": 30,
+    "min": 1,
+    "max": 600,
+    "hint": "用 ffprobe 探真实时长，超过就放弃。"
   },
   "ANALYSIS_SUBTITLE_CHARS": {
     "description": "【视频】字幕最多送多少字",
@@ -1087,13 +1133,13 @@
     "hint": "同一事件常被多个 UP 报道，开启后只保留其中最热的一条。默认关闭：有人更想看不同视角。阈值0.75偏保守，宁可漏合并也不误删。"
   },
   "ENABLE_PROACTIVE": {
-    "description": "【主动看片·总开关】启用主动看视频与互动",
+    "description": "【主动看视频·总开关】启用主动看视频与互动",
     "type": "bool",
     "default": false,
-    "hint": "关闭后，定时自动、/bili主动、聊天判断和 LLM 工具都不能触发看片。"
+    "hint": "关闭后，定时自动、/bili主动、聊天判断和 LLM 工具都不能触发看视频。"
   },
   "PROACTIVE_TIMES_COUNT": {
-    "description": "【主动看片·数量】每天最多安排几轮浏览",
+    "description": "【主动看视频·数量】每天最多安排几轮浏览",
     "type": "int",
     "default": 2,
     "hint": "这是浏览轮次上限，不是必须完成的次数；每轮视频数和全天视频总数分别由相邻配置控制。",
@@ -1109,7 +1155,7 @@
     }
   },
   "PROACTIVE_VIDEO_COUNT": {
-    "description": "【主动看片·数量】每次计划观看几个视频",
+    "description": "【主动看视频·数量】每次计划观看几个视频",
     "type": "int",
     "default": 3,
     "hint": "来源按当天累计观看数在关注→搜索→视频池之间均分：当天第1个取关注，第2个取搜索，第3个取视频池，第4个再回关注；分多次触发也会承接当天进度，来源不足时自动补位。",
@@ -1125,7 +1171,7 @@
     }
   },
   "PROACTIVE_DAILY_LIMIT": {
-    "description": "【主动看片·数量】每天最多看几个视频（所有来源合计，0=不限制）",
+    "description": "【主动看视频·数量】每天最多看几个视频（所有来源合计，0=不限制）",
     "type": "int",
     "default": 0,
     "min": 0,
@@ -1133,10 +1179,10 @@
     "condition": {
       "ENABLE_PROACTIVE": true
     },
-    "hint": "所有来源合计的每日看片上限；填 0 表示只受每轮数量限制。"
+    "hint": "所有来源合计的每日看视频上限；填 0 表示只受每轮数量限制。"
   },
   "PROACTIVE_FAILED_WATCH_MAX": {
-    "description": "【主动看片·数量】每天评价失败多少次后暂停自动刷视频（0=不限制）",
+    "description": "【主动看视频·数量】每天评价失败多少次后暂停自动刷视频（0=不限制）",
     "type": "int",
     "default": 6,
     "min": 0,
@@ -1144,10 +1190,10 @@
     "condition": {
       "ENABLE_PROACTIVE": true
     },
-    "hint": "评价失败的观看不占每日看片额度；这里单独限制失败次数，避免模型持续故障时反复重试、把一天的时间窗全烧掉。"
+    "hint": "评价失败的观看不占每日看视频额度；这里单独限制失败次数，避免模型持续故障时反复重试、把一天的时间窗全烧掉。"
   },
   "PROACTIVE_FAV_FOLDERS": {
-    "description": "【主动看片·来源】收藏夹投喂池（media_id 或收藏夹链接）",
+    "description": "【主动看视频·来源】收藏夹投喂池（media_id 或收藏夹链接）",
     "type": "list",
     "default": [],
     "hint": "主人往这些收藏夹里塞视频，Bot 会优先看。支持纯数字 media_id，也支持带 fid= 的收藏夹链接；留空不启用。",
@@ -1156,7 +1202,7 @@
     }
   },
   "PROACTIVE_FOLLOW_UIDS": {
-    "description": "【主动看片·来源】特别关注的UP主UID列表",
+    "description": "【主动看视频·来源】特别关注的UP主UID列表",
     "type": "list",
     "default": [],
     "hint": "特别关注优先进入“关注”来源，其后才检查普通关注列表的今日更新；也与独立特关巡视共用。",
@@ -1165,7 +1211,7 @@
     }
   },
   "PROACTIVE_SEARCH_QUERY_PROMPT": {
-    "description": "【主动看片·来源】Bot 决定B站搜索词的提示词",
+    "description": "【主动看视频·来源】Bot 决定B站搜索词的提示词",
     "type": "text",
     "default": "为这一次B站浏览选择1至3个具体搜索词，覆盖不同题材。可以延续有实际观看依据的兴趣，也要尝试近期少看的内容。反复看的主题可以继续保留，也留意别的有趣内容，不要只换一个同义词重复搜。",
     "hint": "根据近期观看与评分选词，不直接套完整人设。保留真实喜欢的主题，各搜索方向轮流取候选；连续两次未探索后，有 35% 机会把新方向放前面。只温和调整优先级，不禁掉原有题材、不删除兴趣，也不强制换口味。",
@@ -1177,7 +1223,7 @@
     "editor_theme": "vs-dark"
   },
   "PROACTIVE_TASTE_WINDOW_DAYS": {
-    "description": "【主动看片·来源】分区评分口味统计天数",
+    "description": "【主动看视频·来源】分区评分口味统计天数",
     "type": "int",
     "default": 7,
     "hint": "默认汇总最近7天各分区的平均评分；同时用于搜索词决策和高分分区标题筛选。",
@@ -1213,7 +1259,7 @@
     }
   },
   "PROACTIVE_POOL_WEIGHTS": {
-    "description": "【主动看片·来源】各视频池的取用权重",
+    "description": "【主动看视频·来源】各视频池的取用权重",
     "type": "list",
     "default": [],
     "hint": "形如 popular:3,rcmd:1，值越大留的候选越多；留空表示各池等权。只影响候选量，不改变已配置的池种类。",
@@ -1222,7 +1268,7 @@
     }
   },
   "PROACTIVE_VIDEO_POOLS": {
-    "description": "【主动看片·来源】视频池/地址池（可填中文，不用记 rid/tid）",
+    "description": "【主动看视频·来源】视频池/地址池（可填中文，不用记 rid/tid）",
     "type": "list",
     "default": [
       "popular",
@@ -1234,7 +1280,7 @@
     }
   },
   "PROACTIVE_TASTE_RANK_ENABLE": {
-    "description": "【主动看片·筛选】按喜好给候选排序",
+    "description": "【主动看视频·筛选】按喜好给候选排序",
     "type": "bool",
     "default": false,
     "hint": "打开后，关注/搜索/视频池的候选按「口味分区 + 画像 + 近期负向信号」重排，收藏夹投喂池保持原顺序。只调整顺序、不过滤；关掉就回到随机顺序。",
@@ -1243,16 +1289,16 @@
     }
   },
   "TASTE_PROFILE_ENABLE": {
-    "description": "【主动看片·筛选】用「兴趣画像」影响挑片",
+    "description": "【主动看视频·筛选】用「兴趣画像」影响挑视频",
     "type": "bool",
     "default": false,
-    "hint": "画像在「兴趣画像」页维护：可手改，也可从人设让模型总结一版再决定要不要用。关掉时画像只保存、不参与挑片。",
+    "hint": "画像在「兴趣画像」页维护：可手改，也可从人设让模型总结一版再决定要不要用。关掉时画像只保存、不参与挑视频。",
     "condition": {
       "ENABLE_PROACTIVE": true
     }
   },
   "ENABLE_PROACTIVE_LLM_PREFILTER": {
-    "description": "【主动看片·筛选】观看前让 LLM 按标题筛选搜索/视频池候选",
+    "description": "【主动看视频·筛选】观看前让 LLM 按标题筛选搜索/视频池候选",
     "type": "bool",
     "default": false,
     "hint": "开启后，根据标题、UP、分区和简介判断想不想看。关注、历史口味及保留的探索候选直接放行，避免新题材因不熟悉被筛掉。可用 /bili开关 筛选 切换。",
@@ -1261,7 +1307,7 @@
     }
   },
   "PROACTIVE_LLM_PREFILTER_MAX_REJECTS": {
-    "description": "【主动看片·筛选】每轮最多拒绝几个候选",
+    "description": "【主动看视频·筛选】每轮最多拒绝几个候选",
     "type": "int",
     "default": 3,
     "hint": "避免 Bot 挑太久。达到上限后，本轮后续搜索/视频池候选默认放行。",
@@ -1354,7 +1400,7 @@
     }
   },
   "PROACTIVE_COMMENT_COUNT": {
-    "description": "【主动看片·数量】每个视频最多主动评论几条",
+    "description": "【主动看视频·数量】每个视频最多主动评论几条",
     "type": "int",
     "default": 1,
     "min": 0,
@@ -1371,12 +1417,12 @@
     }
   },
   "PROACTIVE_COMMENT_DAILY_LIMIT": {
-    "description": "【主动看片·数量】每天最多主动评论几条",
+    "description": "【主动看视频·数量】每天最多主动评论几条",
     "type": "int",
     "default": 2,
     "min": 0,
     "max": 30,
-    "hint": "所有主动看片来源合计的硬上限；0=不主动评论。它不会要求 Bot 为了凑数发表评论。",
+    "hint": "所有主动看视频来源合计的硬上限；0=不主动评论。它不会要求 Bot 为了凑数发表评论。",
     "condition": {
       "ENABLE_PROACTIVE": true,
       "PROACTIVE_COMMENT": true
@@ -2197,7 +2243,7 @@
     "description": "【自主安排·硬约束】主动事件最小间隔（分钟）",
     "type": "int",
     "default": 45,
-    "hint": "自动计划中的主动看片、动态等时刻至少保持该间隔，降低平台风控风险。",
+    "hint": "自动计划中的主动看视频、动态等时刻至少保持该间隔，降低平台风控风险。",
     "min": 15,
     "max": 720,
     "condition": {
@@ -2302,7 +2348,7 @@
     }
   },
   "BEHAVIOR_BUDGET_ENABLED": {
-    "description": "【行为调度·总开关】统一限制主动看片、评论、私信、直播和动态动作",
+    "description": "【行为调度·总开关】统一限制主动看视频、评论、私信、直播和动态动作",
     "type": "bool",
     "default": true,
     "hint": "开启后所有对外动作先进入同一队列，并在 SQLite 中原子预留额度；明确失败会退还，发送结果未知时不会盲目重试。"

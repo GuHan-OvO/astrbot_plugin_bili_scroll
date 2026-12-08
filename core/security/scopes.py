@@ -22,7 +22,7 @@ class Scope(str, Enum):
     QQ_PRIVATE = "qq_private"  # QQ 私聊
     ADMIN = "admin"  # 管理员控制通道
     BACKGROUND = "background"  # 后台任务：日报、清算
-    PROACTIVE = "proactive"  # 主动行为：看片、动态
+    PROACTIVE = "proactive"  # 主动行为：看视频、动态
     SELF = "self"  # 角色自我认知（永久记忆）
     ANALYTICS = "analytics"  # 评论洞察、趋势分析
 

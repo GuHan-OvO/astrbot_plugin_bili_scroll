@@ -40,7 +40,7 @@ class BiliBotExtensionApi:
         }
 
     def _enabled(self) -> bool:
-        """「主动看片」总开关是否打开。读不到配置就当关闭，不抛异常。"""
+        """「主动看视频」总开关是否打开。读不到配置就当关闭，不抛异常。"""
         try:
             return bool(self._plugin.config.get("ENABLE_PROACTIVE", False))
         except Exception:

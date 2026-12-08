@@ -79,7 +79,7 @@ def collect_diary_materials(plugin, days=1):
     cutoff = (datetime.now() - timedelta(days=max(1, int(days)))).strftime("%Y-%m-%d")
     materials = []
 
-    # ① 看片：她自己的动作，最可信
+    # ① 看视频：她自己的动作，最可信
     for row in _recent_rows(plugin, WATCH_LOG_FILE, cutoff):
         title = _clip(row.get("title"), 40)
         if not title:

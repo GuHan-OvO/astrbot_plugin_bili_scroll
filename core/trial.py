@@ -1,4 +1,4 @@
-"""试运行（干跑）：只做「取片 + 预演」，不做任何写操作。
+"""试运行（干跑）：只做「取视频 + 预演」，不做任何写操作。
 
 和正式跑一轮的区别：
 
@@ -6,7 +6,7 @@
 - **不写 watch_log**，跑多少次都不影响历史
 - **不调模型**去评视频内容（那要下载和分析，又慢又花钱）
 
-它回答的问题是：「现在它能取到什么片？正式跑的话会动哪些手？」
+它回答的问题是：「现在它能取到什么视频？正式跑的话会动哪些手？」
 
 所以安全、可重复，适合在改完配置之后点一下看看链路通不通。
 """
@@ -99,7 +99,7 @@ async def run_trial(plugin) -> dict:
         result["cookie"] = {"ok": False, "detail": f"检查失败：{exc}"}
         result["errors"].append(f"cookie: {exc}")
 
-    # 2. 取片（只取，不评价、不互动）
+    # 2. 取视频（只取，不评价、不互动）
     try:
         videos = await plugin._get_pool_videos()
         if not isinstance(videos, list):
@@ -107,8 +107,8 @@ async def run_trial(plugin) -> dict:
         result["candidate_total"] = len(videos)
         result["candidates"] = [_candidate(v) for v in videos[:MAX_CANDIDATES] if isinstance(v, dict)]
     except Exception as exc:
-        logger.warning(f"[BiliBot] 试运行取片失败：{exc}")
-        result["errors"].append(f"取片失败：{exc}")
+        logger.warning(f"[BiliBot] 试运行取视频失败：{exc}")
+        result["errors"].append(f"取视频失败：{exc}")
 
     result["ok"] = not result["errors"]
     result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
@@ -191,7 +191,7 @@ def _cooldown_remaining(plugin, now: float | None = None) -> int:
 def start_live(plugin) -> dict:
     """启动一次「真的刷一个」：后台跑一轮，最多 1 个视频。
 
-    走的是主流程 ``_run_proactive``，所以会**真的取片、分析、评价、按配置互动**，
+    走的是主流程 ``_run_proactive``，所以会**真的取视频、分析、评价、按配置互动**，
     也会真的写 ``watch_log``。耗时可能 1~3 分钟，因此这里只负责启动，
     结果通过 ``live_status`` 轮询——不然一个 HTTP 请求要挂几分钟。
 

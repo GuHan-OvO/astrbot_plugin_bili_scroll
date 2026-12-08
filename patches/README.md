@@ -111,7 +111,7 @@ git apply --ignore-whitespace patches/private-companion-7.0.0-bili-scroll.patch
 
         "label": "我会自己刷B站",
 
-        "description": "定时刷 B站、挑片、在评论区 @ 主人；执行仍由该插件自己完成。",
+        "description": "定时刷 B站、挑视频、在评论区 @ 主人；执行仍由该插件自己完成。",
 
         "furniture": {"id": "bili-scroll", "name": "B站电视台", "panel_id": "bili-scroll"},
 

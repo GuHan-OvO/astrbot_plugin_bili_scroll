@@ -6,7 +6,7 @@ LivingMemory（第三方，lxfight-s）默认关着外部 API；开启后在本�
 
 设计取向与 mc_bridge 一致：
 - 只用 HTTP，不 import 对方模块，避免版本耦合；
-- 任何失败都静默降级（debug 日志），绝不影响本轮看片；
+- 任何失败都静默降级（debug 日志），绝不影响本轮看视频；
 - 开关独立于陪伴联动（`LINK_COMPANION_INJECT_WATCH`），因为它面向的是另一个记忆插件。
 """
 
@@ -25,7 +25,7 @@ LM_DEFAULT_API_BASE = "http://127.0.0.1:7801/page/external"
 """与 LivingMemory 文档里的默认监听地址一致。"""
 
 LM_WRITE_TIMEOUT_SECONDS = 8
-"""写入超时要短：看片主流程不能被一个可选记忆落点卡住。"""
+"""写入超时要短：看视频主流程不能被一个可选记忆落点卡住。"""
 
 
 def _config_text(plugin: Any, key: str, default: str = "") -> str:

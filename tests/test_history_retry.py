@@ -35,7 +35,7 @@ class StartRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["reason"], "bvid 无效")
         self.assertEqual(plugin.calls, [])
 
-    async def test_正常启动并调用看片(self):
+    async def test_正常启动并调用看视频(self):
         plugin = FakePlugin()
         res = start_retry(plugin, "BV1AaBbCcDd")
         self.assertTrue(res["started"])
@@ -63,7 +63,7 @@ class StartRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["started"])
         self.assertIn(str(RETRY_MAX_PARALLEL), res["reason"])
 
-    async def test_看片抛异常也记成失败(self):
+    async def test_看视频抛异常也记成失败(self):
         class Boom(FakePlugin):
             async def _watch_video_and_save_memory(self, *args, **kwargs):
                 raise RuntimeError("下载失败")

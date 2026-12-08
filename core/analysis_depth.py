@@ -19,6 +19,59 @@ from __future__ import annotations
 
 DEFAULT_DEPTH = "standard"
 CUSTOM_DEPTH = "custom"
+INHERIT = "inherit"
+
+#: 三种看视频来源可以各自覆盖档位（T194）。值只认预设表里真实存在的档位名，
+#: ``inherit`` / 空 / 写错一律跟随全局 ``ANALYSIS_DEPTH``。
+SOURCE_KEYS = {
+    "proactive": "ANALYSIS_DEPTH_PROACTIVE",
+    "share": "ANALYSIS_DEPTH_SHARE",
+    "local": "ANALYSIS_DEPTH_LOCAL",
+}
+
+
+def source_override(config, source):
+    """该来源选中的档位；没有 / inherit / 非法值都返回 None（= 用全局）。"""
+    key = SOURCE_KEYS.get(str(source or "").strip().lower())
+    if not key:
+        return None
+    try:
+        value = str(config.get(key, INHERIT) or INHERIT).strip()
+    except Exception:
+        return None
+    return value if value in DEPTH_PRESETS else None
+
+
+class _SourceView:
+    """只替换 ``ANALYSIS_DEPTH`` 的 config 视图，其余键原样透传。
+
+    做成视图而不是改配置：``resolve()`` 只用到 ``.get()``，包装一层就能让
+    下面所有派生函数（帧数、帧宽、字数、段数、视觉策略）一起跟着变，
+    不必把「来源」这个参数穿透到每一个调用点。
+    """
+
+    __slots__ = ("_config", "_depth")
+
+    def __init__(self, config, depth):
+        self._config = config
+        self._depth = depth
+
+    def get(self, key, default=None):
+        if key == "ANALYSIS_DEPTH":
+            return self._depth
+        getter = getattr(self._config, "get", None)
+        if callable(getter):
+            return getter(key, default)
+        return default
+
+    def __getattr__(self, name):
+        return getattr(self._config, name)
+
+
+def with_source(config, source):
+    """按来源包装 config；该来源没有覆盖时原样返回，不产生额外对象。"""
+    override = source_override(config, source)
+    return config if override is None else _SourceView(config, override)
 
 # 预设表。键名与配置项对应，方便对照。
 DEPTH_PRESETS: dict[str, dict] = {

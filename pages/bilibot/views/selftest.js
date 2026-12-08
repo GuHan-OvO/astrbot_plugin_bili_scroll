@@ -898,11 +898,11 @@ export function mountSelftest(host) {
     // 同 runTest：先停掉旧的冷却倒计时，避免它每秒把「刷完了」覆盖成「冷却中」。
     window.clearInterval(cooldownTimer);
     el.trial.disabled = true;
-    el.trial.textContent = "刷片中…";
+    el.trial.textContent = "刷视频中…";
     el.error.hidden = true;
     el.trialCard.hidden = false;
     markCard(el.trialCard, "idle");
-    el.trialNote.textContent = "正在刷 B站：取片 → 分析 → 评价 → 按配置互动。可能要一两分钟…";
+    el.trialNote.textContent = "正在刷 B站：取视频 → 分析 → 评价 → 按配置互动。可能要一两分钟…";
     let produced = false;
     try {
       const started = await apiPost("trial/live");
@@ -919,7 +919,7 @@ export function mountSelftest(host) {
       el.trialCard.hidden = false;
       markCard(el.trialCard, "bad");
       el.error.hidden = false;
-      el.error.textContent = `刷片失败：${err?.message || err}`;
+      el.error.textContent = `刷视频失败：${err?.message || err}`;
     } finally {
       el.trial.disabled = false;
       el.trial.textContent = "刷一个";
@@ -939,7 +939,7 @@ export function mountSelftest(host) {
       last = state;
       if (state && !state.running) return state;
       const secs = Math.round(((state && state.elapsed_ms) || 0) / 1000);
-      el.trialNote.textContent = `正在刷片… 已 ${secs} 秒`;
+      el.trialNote.textContent = `正在刷视频… 已 ${secs} 秒`;
     }
     return last || { running: false, error: "等待超时", elapsed_ms: 0, watched: null };
   }
@@ -953,7 +953,7 @@ export function mountSelftest(host) {
 
     markCard(el.trialCard, failed ? "bad" : watched ? "ok" : "idle");
     el.trialNote.textContent = failed
-      ? `刷片出错：${state.error}`
+      ? `刷视频出错：${state.error}`
       : watched
         ? `刷完了，用时 ${secs} 秒`
         : `跑完了，用时 ${secs} 秒，但这一轮没有看成任何视频（可能全部被跳过）`;

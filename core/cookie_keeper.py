@@ -165,7 +165,7 @@ class CookieKeeper:
         reason = safe_detail(detail, self.plugin.config, 120)
         text = (
             f"B站登录态刷新失败了（连续 {self._fail_streak} 次）。"
-            f"现在看片可能拿不到字幕或画面，日志里会显示成内容类问题。原因：{reason}"
+            f"现在看视频可能拿不到字幕或画面，日志里会显示成内容类问题。原因：{reason}"
         )
         if await self._notify(text):
             logger.info(f"[BiliBot] 🔑 已私聊管理员：登录态连续失败 {self._fail_streak} 次")
@@ -234,7 +234,7 @@ def classify_endpoint_group(url):
     """把接口 URL 归到一个风控组，返回组名。
 
     分组的目的是让一次读接口风控**只停那一组**：字幕挂了不影响热门榜，
-    搜索挂了不影响看片详情。
+    搜索挂了不影响看视频详情。
     """
     path = str(url or "").lower()
     if not path:

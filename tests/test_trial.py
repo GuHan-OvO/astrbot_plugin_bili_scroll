@@ -93,16 +93,16 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["candidate_total"], 19)
         self.assertEqual(len(out["candidates"]), MAX_CANDIDATES)
 
-    async def test_取片失败只记错误不抛(self):
+    async def test_取视频失败只记错误不抛(self):
         out = await run_trial(_FakePlugin(pool_raises=RuntimeError("网络炸了")))
         self.assertFalse(out["ok"])
-        self.assertTrue(any("取片失败" in e for e in out["errors"]))
+        self.assertTrue(any("取视频失败" in e for e in out["errors"]))
         self.assertEqual(out["candidates"], [])
 
-    async def test_cookie失败不影响取片(self):
+    async def test_cookie失败不影响取视频(self):
         out = await run_trial(_FakePlugin(cookie=(False, "❌ Cookie 已失效")))
         self.assertFalse(out["cookie"]["ok"])
-        self.assertTrue(out["ok"], "cookie 失败不算试运行失败，取片仍应继续")
+        self.assertTrue(out["ok"], "cookie 失败不算试运行失败，取视频仍应继续")
         self.assertEqual(len(out["candidates"]), 3)
 
     async def test_计划反映配置阈值(self):

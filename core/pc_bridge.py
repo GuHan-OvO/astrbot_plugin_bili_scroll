@@ -118,7 +118,7 @@ async def deliver_via_pc(api, umo: str, text: str) -> bool:
 
 
 async def read_companion_context(context, umo: str = "", *, limit: int = 600) -> str:
-    """读她当前的语境，给选片/日程做参考。
+    """读她当前的语境，给选视频/日程做参考。
 
     7.0.0 的 ``get_realtime_context`` 返回的是一段拼好的提示词（人设 + 场景 + 最近对话），
     没有结构化字段。取不到、超时、空结果都返回空串，调用方按「没有这一步」处理。

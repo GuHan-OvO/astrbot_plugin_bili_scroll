@@ -8,7 +8,7 @@
 根因：v2.0.0（``75b0266``）在 ``_get_pool_videos`` 和它的下一条语句之间插入了
 ``_apply_pool_weights``，使上游原有的 ``return all_videos`` 被挤进新方法顶部，
 变成不可达语句；``_get_pool_videos`` 因此恒返回 ``None``。``trial.py`` 用
-``isinstance(videos, list)`` 兜住了，试运行只表现为「候选 0」，线上主动看片则直接崩。
+``isinstance(videos, list)`` 兜住了，试运行只表现为「候选 0」，线上主动看视频则直接崩。
 
 这里锁住的是**返回值契约**：无论是取到数据、取不到数据，还是池配置非法，
 都必须返回 ``list``；另外用 AST 锁住「取数函数里存在带值的 return」，防止同类回归。

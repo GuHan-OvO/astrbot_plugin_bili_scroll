@@ -446,7 +446,7 @@ class BangumiMixin:
 
 comment要求：像追番观众会打的弹幕或评论，可以对剧情发展发表看法、吐槽角色行为、或者表达情绪。
 want_continue：是否值得继续追，烂番可以果断弃。
-评分：大部分正常番应该在5-7分，不要动不动就8分以上。1-3烂片、4-5凑合、6-7还行、8-9好看、10封神。
+评分：大部分正常番应该在5-7分，不要动不动就8分以上。1-3烂视频、4-5凑合、6-7还行、8-9好看、10封神。
 直接输出JSON。"""
         custom_inst = self.config.get("CUSTOM_PROACTIVE_INSTRUCTION", "")
         if custom_inst:

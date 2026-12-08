@@ -11,7 +11,7 @@
 前端仅负责渲染。
 
 分组规则：取 ``description`` 的 ``【…】`` 前缀，在 ``GROUP_DEFINITIONS`` 的
-``prefixes`` 中做**最长前缀匹配**（例如 ``主动看片·来源`` 命中 ``主动看片``）；
+``prefixes`` 中做**最长前缀匹配**（例如 ``主动看视频·来源`` 命中 ``主动看视频``）；
 未命中任何前缀的配置项归入 ``other``，无前缀者亦归入 ``other``。
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ GROUP_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "hint": "主动刷视频、追番、直播互动、动态发布、总结与作息安排。",
         "prefixes": (
             "主动行为",
-            "主动看片",
+            "主动看视频",
             "关注动态巡视",
             "番剧",
             "直播",

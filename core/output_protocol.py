@@ -240,6 +240,6 @@ def reply_schema_instruction(*, tools: list[str] | None = None, context_requests
             "video_description、video_subtitles、video_hot_comments仅查当前视频，query必须为空。"
             "web_search的query是检索词；video_inspect的query是交给视频模型核实的具体问题。"
             "video_inspect可额外带start_seconds和end_seconds两个数字（原视频秒数，区间最多180秒）；"
-            "不带时由程序选取片段。不要把时间或参数写成query里的JSON。"
+            "不带时由程序选取视频段。不要把时间或参数写成query里的JSON。"
         )
     return instruction

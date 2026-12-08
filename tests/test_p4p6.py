@@ -80,7 +80,7 @@ class CollectTests(unittest.TestCase):
 
         return Probe()
 
-    def test_看片记录成素材(self):
+    def test_看视频记录成素材(self):
         probe = self._probe(watch=[{
             "time": "2026-12-08 14:17", "bvid": "BV1", "title": "我观鸟",
             "score": 8.6, "tname": "动物圈", "mood": "好笑", "review": "游隼那句太好笑",

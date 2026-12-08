@@ -29,7 +29,7 @@ REQUIRED_CONFIG = {
 SECRET_KEYS = {"SESSDATA", "BILI_JCT"}
 
 OPTIONAL_CONFIG = {
-    "ENABLE_PROACTIVE": "主动看片总开关（默认关）",
+    "ENABLE_PROACTIVE": "主动看视频总开关（默认关）",
     "OWNER_QQ_UMO": "QQ 推荐投递地址",
     "ANALYSIS_DEPTH": "看多细",
     "LINK_COMPANION_ENABLE": "强联动陪伴插件（需 7.0.0+）",

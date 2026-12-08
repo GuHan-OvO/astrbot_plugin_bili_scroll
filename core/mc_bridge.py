@@ -5,7 +5,7 @@
 
 为什么落在 ``persona_life`` 而不是 ``external_memory``：后者把记录绑在
 「用户私有域」（``subject=user``、``visibility=private_pair``），语义上变成
-「关于主人的事实」；而看片是**她自己的经历**。``persona_life`` 会落成
+「关于主人的事实」；而看视频是**她自己的经历**。``persona_life`` 会落成
 ``visibility=bot_self``，MC 的 ``VisibilityPolicy.is_visible`` 对 bot_self 走
 ``allow_self_timeline_everywhere``（默认 True，``core/visibility.py:55-59``），
 所以既不依赖 ``OWNER_QQ_UMO``，也不挑会话——任何私聊/群聊都能召回。
@@ -14,7 +14,7 @@
 ``star.star_cls.memory_companion``，退路是模块级 ``get_active_bridge()``。
 
 降级原则：MC 不在 / 桥已被注销 / 任何异常都返回 False 并记 debug 日志，
-由调用方决定回退到陪伴插件，绝不让这一步把一轮看片搞挂。
+由调用方决定回退到陪伴插件，绝不让这一步把一轮看视频搞挂。
 """
 
 from __future__ import annotations
@@ -418,7 +418,7 @@ async def remember_watch_entry(context: Any, entry: dict, *, generated_text: str
     key = str(payload.get("memory_id") or bvid or "")
 
     # 先构造 payload 再找桥：桥不在时这条观看要进外发件箱，否则记忆插件那边
-    # 永久缺一条，而看片记录里只剩一个没有记忆的空壳（P1）。
+    # 永久缺一条，而看视频记录里只剩一个没有记忆的空壳（P1）。
     bridge = await find_mc_bridge(context)
     recorder = getattr(bridge, "record_persona_life", None) if bridge is not None else None
     if not callable(recorder):

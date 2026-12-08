@@ -1,4 +1,4 @@
-"""看片用的静态提示词：把「与这条视频无关」的部分固定到最前面，好吃提示词缓存。
+"""看视频用的静态提示词：把「与这条视频无关」的部分固定到最前面，好吃提示词缓存。
 
 背景（2026-12-08 复核）：段分析原先把「人设 + 规程 + 变量」全塞在 user 消息的最后一段，
 而图片全部排在它前面，于是静态内容落在变化前缀之后——**任何网关都不会命中缓存**。
@@ -53,7 +53,7 @@ def build_static_prefix(persona_hint: str = "") -> str:
 
 
 def segment_span_text(start_seconds, end_seconds) -> str:
-    """把段落在整片里的位置写成人话，供提示词用。"""
+    """把段落在整条视频里的位置写成人话，供提示词用。"""
     def _clock(value):
         try:
             total = max(0, int(float(value)))
@@ -78,7 +78,7 @@ def build_segment_prompt(
     """只装变量：标题、简介、段落位置、帧时间点、本段字幕。静态部分一律走 system。
 
     ``span`` 与 ``frame_times`` 是 2026-12-08 加的时间锚：在此之前模型不知道自己在
-    整片的哪个位置，规程里要求的「第 N 分 M 秒」只能是段内相对值，存下来的时间全是错的。
+    整条视频的哪个位置，规程里要求的「第 N 分 M 秒」只能是段内相对值，存下来的时间全是错的。
     """
     video_info = video_info or {}
     title = str(video_info.get("title") or "未知")

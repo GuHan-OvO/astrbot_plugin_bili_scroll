@@ -559,7 +559,7 @@ async def handle_get_interest_status(plugin: Any):
     except Exception as exc:
         logger.exception(f"[BiliBot WebUI] interest status failed: {exc}")
         return _response({
-            "report": "视频兴趣状态暂时不可用，主动看片与回复功能不受影响。",
+            "report": "视频兴趣状态暂时不可用，主动看视频与回复功能不受影响。",
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "source": "safe_fallback",
             "cached": False,
@@ -1379,7 +1379,7 @@ async def handle_selftest(plugin: Any):
 
 
 async def handle_run_trial(plugin: Any):
-    """试运行：取片 + 预演，不发任何写请求、不写历史。"""
+    """试运行：取视频 + 预演，不发任何写请求、不写历史。"""
     try:
         from .trial import run_trial
 
@@ -1438,7 +1438,7 @@ async def handle_usage_stats(plugin: Any):
 
 
 async def handle_start_live_trial(plugin: Any):
-    """启动一次真实刷片（最多 1 个视频）。耗时可能几分钟，所以立刻返回并让前端轮询。"""
+    """启动一次真实刷视频（最多 1 个视频）。耗时可能几分钟，所以立刻返回并让前端轮询。"""
     try:
         from .trial import start_live
 

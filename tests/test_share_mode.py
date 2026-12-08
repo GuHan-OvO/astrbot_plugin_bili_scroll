@@ -1,4 +1,4 @@
-"""解析模式：reply（发出来）/ silent（只当看片）。"""
+"""解析模式：reply（发出来）/ silent（只当看视频）。"""
 
 import sys
 import unittest
@@ -67,7 +67,7 @@ class WatchLineProbe(ShareMixin):
 
 
 class WatchLineTests(unittest.TestCase):
-    """直接看片模式回的那一句：只带标题与摘要，不泄露 UID/oid。"""
+    """直接看视频模式回的那一句：只带标题与摘要，不泄露 UID/oid。"""
 
     def _probe(self, cache):
         return WatchLineProbe({VIDEO_MEMORY_FILE: cache})

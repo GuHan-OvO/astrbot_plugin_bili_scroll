@@ -16,7 +16,7 @@ from .config import USER_PROFILE_FILE, AFFECTION_FILE, LEVEL_NAMES, DATA_DIR
 from .runtime import ActionRequest, EventPriority
 
 # AstrBot 给每次工具调用限时（默认 120 秒，见 astrbot/core/agent/run_context.py），
-# 而一次看片要下载 + 切片 + 多模态分析，长视频必然超过；超时是把整条协程取消，
+# 而一次看视频要下载 + 切片 + 多模态分析，长视频必然超过；超时是把整条协程取消，
 # 下载白做、记忆也不写。所以先同步等一小会儿，没看完就把任务留在后台继续跑完。
 WATCH_INLINE_WAIT = 30
 WATCH_MAX_JOBS = 3
@@ -35,7 +35,7 @@ def create_tools(plugin):
     owner_name = plugin.config.get("OWNER_NAME", "未知")
     private_share_last_sent = {}
     private_share_lock = asyncio.Lock()
-    # 后台看片任务：同一个 BV 只跑一份，最多同时挂 3 个。
+    # 后台看视频任务：同一个 BV 只跑一份，最多同时挂 3 个。
     plugin._tool_watch_jobs = {}
     plugin._tool_watch_followup_tasks = set()
     watch_followups = {}
@@ -59,7 +59,7 @@ def create_tools(plugin):
                 umo, MessageChain().message(_watch_followup_text(message, failed))
             )
         except Exception as exc:
-            logger.warning(f"[BiliBot] 后台看片结果发送失败: {exc}")
+            logger.warning(f"[BiliBot] 后台看视频结果发送失败: {exc}")
 
     def _finish_watch_job(key, task):
         plugin._tool_watch_jobs.pop(key, None)
@@ -68,7 +68,7 @@ def create_tools(plugin):
             return
         error = task.exception()
         if error is not None:
-            logger.warning(f"[BiliBot] 工具后台看片失败({key}): {error}")
+            logger.warning(f"[BiliBot] 工具后台看视频失败({key}): {error}")
         message = "" if error is not None else str(task.result() or "")
         for umo in waiting:
             followup = asyncio.create_task(
@@ -94,7 +94,7 @@ def create_tools(plugin):
                 watch_followups.setdefault(key, {})[umo] = True
             return WATCH_PENDING_MESSAGE
         if task.cancelled():
-            return "⚠️ 看片被中断了。"
+            return "⚠️ 看视频被中断了。"
         return task.result()
 
     async def _watch_video_message(bvid, *, force_rewatch=False):
@@ -510,7 +510,7 @@ def create_tools(plugin):
             # 门禁兜底：测试桩没有这个方法时放行，与写闸门的 _screen_write_call 同款做法。
             gate = getattr(plugin, "_parse_gate_allows", None)
             if event is not None and callable(gate) and not gate(event):
-                return "当前调用方没有看片权限。"
+                return "当前调用方没有看视频权限。"
             force = False
             if kwargs.get("force_rewatch") is True and event is not None:
                 import re

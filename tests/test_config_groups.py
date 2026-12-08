@@ -37,7 +37,7 @@ class GroupRuleTests(unittest.TestCase):
         # 「高级·视觉」必须落到 模型，不能被当成独立组
         self.assertEqual(group_id_for(_field("高级·视觉")), "model")
         self.assertEqual(group_id_for(_field("高级·记忆")), "model")
-        self.assertEqual(group_id_for(_field("主动看片·来源")), "proactive")
+        self.assertEqual(group_id_for(_field("主动看视频·来源")), "proactive")
         self.assertEqual(group_id_for(_field("私信·回复")), "dm")
 
     def test_各组代表项(self):
@@ -52,7 +52,7 @@ class GroupRuleTests(unittest.TestCase):
             "评论复核": "reply",
             "好感度提示词": "reply",
             "主动行为": "proactive",
-            "主动看片": "proactive",
+            "主动看视频": "proactive",
             "自主安排·上限": "proactive",
             "番剧": "proactive",
             "直播互动": "proactive",

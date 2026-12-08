@@ -21,7 +21,7 @@ def _source(path):
 
 
 class TimelinePersistTests(unittest.TestCase):
-    def test_主动刷片的缓存写入含timeline(self):
+    def test_主动刷视频的缓存写入含timeline(self):
         """`_analyze_video_with_vision_impl` 那条路径原先不写 timeline。"""
         text = _source(VIDEO_PY)
         start = text.find("result = await self._analyze_video_with_vision_inner(video_info)")

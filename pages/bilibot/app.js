@@ -263,6 +263,8 @@ const PAGE_KEYS = {
     "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", "BILI_SHARE_PARSE_COOLDOWN",
     "BILI_SHARE_PARSE_MODE", "BILI_SHARE_PARSE_MODE_GROUP", "BILI_SHARE_PARSE_MODE_PRIVATE",
     "PARSE_GATE_ENABLE", "PARSE_GATE_BLOCKED", "PARSE_GATE_ALLOWED",
+    "BILI_LOCAL_VIDEO_ENABLE", "BILI_LOCAL_VIDEO_MAX_MB", "BILI_LOCAL_VIDEO_MAX_MINUTES",
+    "ANALYSIS_DEPTH_PROACTIVE", "ANALYSIS_DEPTH_SHARE", "ANALYSIS_DEPTH_LOCAL",
   ],
   autonomy: [
     "ENABLE_AUTONOMOUS_DAILY_PLAN", "AUTONOMOUS_ACTIVITY_LEVEL", "AUTONOMOUS_PLAN_PROMPT", "AUTONOMOUS_PLAN_GENERATION_MODE", "AUTONOMOUS_PLAN_AFTER_SLEEP_MINUTES", "AUTONOMOUS_PLAN_GENERATION_TIME", "AUTONOMOUS_PLAN_RETRY_MINUTES", "AUTONOMOUS_PLAN_MAX_RETRIES", "SCHEDULE_PLAN_PROVIDER_ID", "AUTONOMOUS_PROACTIVE_WINDOW_MINUTES",
@@ -359,18 +361,18 @@ const MOCK_FIELDS = {
   BEHAVIOR_ACTION_TIMEOUT_SECONDS: ["【统一行为预算】单个动作超时（秒）", "int", 45],
   SLEEP_START: ["【系统】休眠开始时间（0-23）", "int", 2],
   SLEEP_END: ["【系统】休眠结束时间（0-23）", "int", 8],
-  ENABLE_PROACTIVE: ["【主动看片·总开关】启用主动看视频与互动", "bool", true],
-  PROACTIVE_DAILY_LIMIT: ["【主动看片·数量】每天最多看几个视频", "int", 5],
-  PROACTIVE_TIMES_COUNT: ["【主动看片·频率】每天触发几次主动浏览", "int", 2],
-  PROACTIVE_VIDEO_COUNT: ["【主动看片·数量】每次计划观看几个视频", "int", 3],
-  PROACTIVE_COMMENT_COUNT: ["【主动看片·互动】每个视频最多主动评论几条", "int", 1],
-  PROACTIVE_COMMENT_DAILY_LIMIT: ["【主动看片·互动】每天最多主动评论几条", "int", 2],
-  PROACTIVE_FOLLOW_UIDS: ["【主动看片·来源】优先关注的 UP 主 UID", "list", ["184028", "902418"]],
-  PROACTIVE_SEARCH_QUERY_PROMPT: ["【主动看片·搜索】搜索词生成提示词", "text", "延续真实喜欢的主题，偶尔试试不同内容，不要只换同义词重复搜索。"],
-  PROACTIVE_TASTE_WINDOW_DAYS: ["【主动看片·偏好】近期兴趣窗口（天）", "int", 14],
-  PROACTIVE_VIDEO_POOLS: ["【主动看片·来源】备用视频池", "list", ["BV1xx411c7mD", "BV1ab4y1Z7Qm"]],
-  ENABLE_PROACTIVE_LLM_PREFILTER: ["【主动看片·筛选】启用模型预筛选", "bool", true],
-  PROACTIVE_LLM_PREFILTER_MAX_REJECTS: ["【主动看片·筛选】预筛选最多拒绝次数", "int", 4],
+  ENABLE_PROACTIVE: ["【主动看视频·总开关】启用主动看视频与互动", "bool", true],
+  PROACTIVE_DAILY_LIMIT: ["【主动看视频·数量】每天最多看几个视频", "int", 5],
+  PROACTIVE_TIMES_COUNT: ["【主动看视频·频率】每天触发几次主动浏览", "int", 2],
+  PROACTIVE_VIDEO_COUNT: ["【主动看视频·数量】每次计划观看几个视频", "int", 3],
+  PROACTIVE_COMMENT_COUNT: ["【主动看视频·互动】每个视频最多主动评论几条", "int", 1],
+  PROACTIVE_COMMENT_DAILY_LIMIT: ["【主动看视频·互动】每天最多主动评论几条", "int", 2],
+  PROACTIVE_FOLLOW_UIDS: ["【主动看视频·来源】优先关注的 UP 主 UID", "list", ["184028", "902418"]],
+  PROACTIVE_SEARCH_QUERY_PROMPT: ["【主动看视频·搜索】搜索词生成提示词", "text", "延续真实喜欢的主题，偶尔试试不同内容，不要只换同义词重复搜索。"],
+  PROACTIVE_TASTE_WINDOW_DAYS: ["【主动看视频·偏好】近期兴趣窗口（天）", "int", 14],
+  PROACTIVE_VIDEO_POOLS: ["【主动看视频·来源】备用视频池", "list", ["BV1xx411c7mD", "BV1ab4y1Z7Qm"]],
+  ENABLE_PROACTIVE_LLM_PREFILTER: ["【主动看视频·筛选】启用模型预筛选", "bool", true],
+  PROACTIVE_LLM_PREFILTER_MAX_REJECTS: ["【主动看视频·筛选】预筛选最多拒绝次数", "int", 4],
   CUSTOM_PROACTIVE_INSTRUCTION: ["【主动行为】主动评论补充提示词", "text", "只在确实有内容可说时评论，保持自然。"],
   ENABLE_OWNER_RECOMMEND: ["【给主人分享】启用给主人分享", "bool", true],
   RECOMMEND_OWNER_DELIVERY: ["【给主人分享】分享方式", "string", "private_message", ["private_message", "comment", "both"]],
@@ -1290,9 +1292,12 @@ const OPTION_LABELS = {
   DAILY_SUMMARY_MODE: { off: "仅存档", qq: "发送到 QQ", bili: "发布到 B 站", both: "QQ + B 站" },
   WEB_SEARCH_BACKEND: { tavily: "Tavily", perplexity: "Perplexity", bocha: "博查", custom: "自定义接口" },
   VIDEO_VISION_FORMAT: { none: "截帧分析", gemini: "Gemini 视频接口", qwen: "通义千问视频接口" },
-  BILI_SHARE_PARSE_MODE: { reply: "解析并发出", watch: "直接看片、回一句", both: "既解析又看", silent: "只当看片、不发出" },
-  BILI_SHARE_PARSE_MODE_GROUP: { inherit: "跟随全局", reply: "解析并发出", watch: "直接看片、回一句", both: "既解析又看", silent: "只当看片、不发出", off: "群聊不解析" },
-  BILI_SHARE_PARSE_MODE_PRIVATE: { inherit: "跟随全局", reply: "解析并发出", watch: "直接看片、回一句", both: "既解析又看", silent: "只当看片、不发出", off: "私聊不解析" },
+  BILI_SHARE_PARSE_MODE: { reply: "解析并发出", watch: "直接看视频、回一句", both: "既解析又看", silent: "只当看视频、不发出" },
+  BILI_SHARE_PARSE_MODE_GROUP: { inherit: "跟随全局", reply: "解析并发出", watch: "直接看视频、回一句", both: "既解析又看", silent: "只当看视频、不发出", off: "群聊不解析" },
+  BILI_SHARE_PARSE_MODE_PRIVATE: { inherit: "跟随全局", reply: "解析并发出", watch: "直接看视频、回一句", both: "既解析又看", silent: "只当看视频、不发出", off: "私聊不解析" },
+  ANALYSIS_DEPTH_PROACTIVE: { inherit: "跟随全局", subtitle_only: "只看字幕", lean: "省 token", standard: "标准", deep: "看更细", unlimited: "无限制", custom: "自定义" },
+  ANALYSIS_DEPTH_SHARE: { inherit: "跟随全局", subtitle_only: "只看字幕", lean: "省 token", standard: "标准", deep: "看更细", unlimited: "无限制", custom: "自定义" },
+  ANALYSIS_DEPTH_LOCAL: { inherit: "跟随全局", subtitle_only: "只看字幕", lean: "省 token", standard: "标准", deep: "看更细", unlimited: "无限制", custom: "自定义" },
 };
 
 function optionLabel(key, option) {
@@ -1955,7 +1960,7 @@ function renderInterestSnapshot() {
   const sourceLabel = snapshot.stale ? "安全回退" : snapshot.cached ? "30 秒缓存" : "刚刚同步";
   const sourceTone = snapshot.stale ? "orange" : snapshot.cached ? "violet" : "green";
   if (!parsed.stats.length && !parsed.sections.length) {
-    return `<div class="interest-snapshot is-empty"><div>${icon("shield")}</div><strong>兴趣状态暂时无法读取</strong><p>${esc(snapshot.error || "回复与主动看片仍会按现有配置继续运行。")}</p></div>`;
+    return `<div class="interest-snapshot is-empty"><div>${icon("shield")}</div><strong>兴趣状态暂时无法读取</strong><p>${esc(snapshot.error || "回复与主动看视频仍会按现有配置继续运行。")}</p></div>`;
   }
   return `<div class="interest-snapshot">
     <div class="interest-snapshot-head">
@@ -1964,7 +1969,7 @@ function renderInterestSnapshot() {
     </div>
     <div class="interest-stat-row">${parsed.stats.map((item) => `<span>${esc(item)}</span>`).join("")}</div>
     <div class="interest-insight-grid">${parsed.sections.map((section) => `<article><strong>${esc(section.title)}</strong><div>${section.items.length ? section.items.map((item) => `<p>${esc(item)}</p>`).join("") : `<p>暂无数据</p>`}</div></article>`).join("")}</div>
-    <div class="interest-snapshot-foot"><span>${icon("shield")}只读接口 · 内容已限长并转义 · 不含账号凭据</span><small>${esc(parsed.note || "重复出现的兴趣证据才会逐渐提高选片优先级。")}${snapshot.updated_at ? ` · 更新于 ${esc(snapshot.updated_at)}` : ""}</small></div>
+    <div class="interest-snapshot-foot"><span>${icon("shield")}只读接口 · 内容已限长并转义 · 不含账号凭据</span><small>${esc(parsed.note || "重复出现的兴趣证据才会逐渐提高选视频优先级。")}${snapshot.updated_at ? ` · 更新于 ${esc(snapshot.updated_at)}` : ""}</small></div>
   </div>`;
 }
 
@@ -2003,7 +2008,9 @@ function renderInteraction() {
       ${renderConfigSection("直播间弹幕互动", "进入指定 UP 主直播间，监听公开弹幕并由 Bot 的B站账号参与互动；同时限制发送速度与长度，避免抢话和刷屏", ["ENABLE_LIVE_DANMAKU_REPLY", "LIVE_DANMAKU_ROOM_ID", "LIVE_DANMAKU_POLL_INTERVAL", "LIVE_DANMAKU_REPLY_COOLDOWN", "LIVE_DANMAKU_MAX_PER_MINUTE", "LIVE_DANMAKU_REPLY_MAX_LENGTH", "CUSTOM_LIVE_DANMAKU_INSTRUCTION"], "video")}
     </div>
     ${renderConfigSection("分享解析", "统一管理自动识别、手动触发和视频切片限制", ["BILI_SHARE_PARSE_MODE", "BILI_SHARE_PARSE_MODE_GROUP", "BILI_SHARE_PARSE_MODE_PRIVATE", "ENABLE_BILI_SHARE_PARSE", "BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "BILI_SHARE_PENDING_MAX_AGE", "BILI_SHARE_PARSE_SEND_VIDEO", "BILI_SHARE_PARSE_SEGMENT_SECONDS", "BILI_SHARE_PARSE_MAX_SEGMENTS", "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", "BILI_SHARE_PARSE_COOLDOWN"], "search")}
-    ${renderConfigSection("解析门禁", "按调用方身份限制谁能解析链接；禁用压过允许，管理员始终放行。名单一行一个，可写 QQ 号或 qq:123 / bili:456", ["PARSE_GATE_ENABLE", "PARSE_GATE_BLOCKED", "PARSE_GATE_ALLOWED"], "lock")}`;
+    ${renderConfigSection("解析门禁", "按调用方身份限制谁能解析链接；禁用压过允许，管理员始终放行。名单一行一个，可写 QQ 号或 qq:123 / bili:456", ["PARSE_GATE_ENABLE", "PARSE_GATE_BLOCKED", "PARSE_GATE_ALLOWED"], "lock")}
+    ${renderConfigSection("看视频详细程度", "三种看视频来源可各自覆盖全局档位；选「跟随全局」即用全局档位（全局 ANALYSIS_DEPTH 在「全部配置 → 视频观看」里改）", ["ANALYSIS_DEPTH_PROACTIVE", "ANALYSIS_DEPTH_SHARE", "ANALYSIS_DEPTH_LOCAL"], "controller")}
+    ${renderConfigSection("本地视频", "用户直接发视频文件给她看，默认关闭；关掉「B站视频解析」总开关不影响这一项。超过体积或时长上限只回一句固定提示，具体原因只进日志", ["BILI_LOCAL_VIDEO_ENABLE", "BILI_LOCAL_VIDEO_MAX_MB", "BILI_LOCAL_VIDEO_MAX_MINUTES"], "video")}`;
 }
 
 const EVENT_STYLES = {
@@ -2381,7 +2388,7 @@ function renderAutonomy() {
       <aside class="schedule-side"><article class="card event-card">${sectionHead("今日事件", `${completedCount} 已完成 · ${upcomingCount} 待执行${overdueCount ? ` · ${overdueCount} 已错过` : ""}${invalidCount ? ` · ${invalidCount} 时间无效` : ""}`, "calendar")}${renderSelectedEvent(events)}${renderEventList(events)}${renderBeginnerGuide()}</article></aside>
     </section>
     ${renderPlanModeCard(plan, autonomous, events)}
-    ${renderConfigSection("全局行为预算与超时", "评论、私信、主动看片和直播共用最后一道总量保护；这里不负责重复重试", ["BEHAVIOR_BUDGET_ENABLED", "BEHAVIOR_GLOBAL_MAX_PER_MINUTE", "BEHAVIOR_GLOBAL_DAILY_LIMIT", "BEHAVIOR_ACTION_TIMEOUT_SECONDS"], "shield")}
+    ${renderConfigSection("全局行为预算与超时", "评论、私信、主动看视频和直播共用最后一道总量保护；这里不负责重复重试", ["BEHAVIOR_BUDGET_ENABLED", "BEHAVIOR_GLOBAL_MAX_PER_MINUTE", "BEHAVIOR_GLOBAL_DAILY_LIMIT", "BEHAVIOR_ACTION_TIMEOUT_SECONDS"], "shield")}
     <section class="card section-card behavior-section">${sectionHead("主动行为评分", "管理员决定每个动作的最低内容评分；模型意愿不能绕过阈值", "controller")}${renderBehaviorMatrix()}</section>
     <section class="card capability-section">${sectionHead("主动能力总开关", "先决定是否允许这类行为，再进入独立子界面设置细节；关闭后不会生成对应日程", "controller")}${renderCapabilityCards()}</section>`;
 }
@@ -2467,7 +2474,7 @@ function renderAccount() {
     ${renderConfigSection("主人身份", "用于私信推荐、@主人和安全的跨平台记忆共享校验", ["OWNER_MID", "OWNER_NAME", "OWNER_BILI_NAME"], "heart")}`;
 }
 
-const BASIC_GROUP_ORDER = ["联动插件配置", "人设与模型", "Embedding 与记忆", "视频分析", "分享解析", "图片识别", "联网搜索", "图片生成", "总结", "性格演化", "Cookie 与系统", "高级接口"];
+const BASIC_GROUP_ORDER = ["联动插件配置", "人设与模型", "Embedding 与记忆", "视频分析", "分享解析", "图片识别", "联网搜索", "图片生成", "总结", "性格演化", "Cookie 与系统", "视频观看", "高级接口"];
 
 const BASIC_KEY_ORDER = {
   "联动插件配置": ["LINK_COMPANION_ENABLE", "PC_BRIDGE_ENABLE", "LINK_COMPANION_INJECT_WATCH", "LINK_COMPANION_SCHEDULE"],
@@ -2491,6 +2498,8 @@ function basicGroupFor(key, field) {
   if (key.startsWith("VIDEO_VISION_") || /视频分析/.test(group)) return "视频分析";
   // 分享解析原先全部落 null，基础设置页一项都看不到；解析卡模板尤其需要能改。
   if (key.startsWith("PARSE_GATE_")) return "解析门禁";
+  // 本地视频与三种来源的详细程度：每个新键都要有归属，否则落 null 会被基础设置页丢掉
+  if (key.startsWith("ANALYSIS_DEPTH_") || key.startsWith("BILI_LOCAL_VIDEO_")) return "视频观看";
   if (/分享解析/.test(group) || key.startsWith("BILI_SHARE_PARSE")) return "分享解析";
   if (key.startsWith("IMAGE_VISION_")) return "图片识别";
   if (/图片生成/.test(group) || key.startsWith("IMAGE_GEN_")) return "图片生成";
@@ -2628,7 +2637,7 @@ function renderEnvironmentCard() {
   ].map(([name, detail]) => row(name, detail, Boolean(commands[name]))).join("");
   const modelRows = [
     ["主聊天模型", "回复、评价、纯文本回退都用它。留空时跟随 AstrBot 当前默认模型。", Boolean(llm.chat_provider), go("models", "去模型页")],
-    ["视频视觉模型", "看片与截帧分析。不配也能跑，只是看片退回字幕/简介的纯文本概括。", Boolean(llm.video_provider || llm.video_api), ""],
+    ["视频视觉模型", "看视频与截帧分析。不配也能跑，只是看视频退回字幕/简介的纯文本概括。", Boolean(llm.video_provider || llm.video_api), ""],
     ["图片识别模型", "评论配图与动态配图识别。不配则跳过图片内容，不影响文字。", Boolean(llm.image_provider || llm.image_api), ""],
     ["联网搜索", "可选能力。开启后需要填搜索接口密钥；关闭时其他功能照常。", Boolean(features.web_search), ""],
   ].map(([label, detail, ok, action]) => row(label, detail, ok, action)).join("");
@@ -2647,8 +2656,8 @@ function renderEnvironmentCard() {
       <ol>
         <li><span>1</span><div><strong>扫码连接 B站 账号</strong><p>在账号页生成二维码，用 B站 客户端确认；凭据只写进本机插件配置，不回显在页面里。</p></div></li>
         <li><span>2</span><div><strong>选一个主聊天模型</strong><p>模型页里挑 AstrBot 已启用的模型；不选就跟随 AstrBot 默认模型。</p></div></li>
-        <li><span>3</span><div><strong>按需补视觉模型与联网搜索</strong><p>这两项是可选增强：不配时看片退回纯文本、搜索不可用，其他功能不受影响。</p></div></li>
-        <li><span>4</span><div><strong>确认三项外部命令都是绿的</strong><p>主动看片要读画面，必须 yt-dlp + ffmpeg + ffprobe 齐全；缺哪个都会在日志里点名。</p></div></li>
+        <li><span>3</span><div><strong>按需补视觉模型与联网搜索</strong><p>这两项是可选增强：不配时看视频退回纯文本、搜索不可用，其他功能不受影响。</p></div></li>
+        <li><span>4</span><div><strong>确认三项外部命令都是绿的</strong><p>主动看视频要读画面，必须 yt-dlp + ffmpeg + ffprobe 齐全；缺哪个都会在日志里点名。</p></div></li>
       </ol>
     </div>
   </section>`;
@@ -2688,20 +2697,20 @@ function renderBasics() {
     <div class="accordion-list">${BASIC_GROUP_ORDER.map((name, index) => {
       const keys = groups[name];
       if (!keys.length) return "";
-      const iconName = { "联动插件配置": "controller", "人设与模型": "heart", "性格演化": "star", "Embedding 与记忆": "memory-card", "视频分析": "video", "分享解析": "arrow-right", "图片识别": "sun", "图片生成": "sun", "联网搜索": "search", "总结": "calendar", "Cookie 与系统": "settings", "高级接口": "controller" }[name] || "settings";
+      const iconName = { "联动插件配置": "controller", "人设与模型": "heart", "性格演化": "star", "Embedding 与记忆": "memory-card", "视频分析": "video", "分享解析": "arrow-right", "图片识别": "sun", "图片生成": "sun", "联网搜索": "search", "总结": "calendar", "Cookie 与系统": "settings", "视频观看": "video", "高级接口": "controller" }[name] || "settings";
       const evolutionToggle = name === "性格演化" && hasKey("ENABLE_PERSONALITY_EVOLUTION") ? `<div class="settings-inline-toggle"><div><strong>旧版每日性格演化</strong><small>实验性功能，建议先关闭并积累几天真实反馈；已有数据会保留。</small></div>${renderControl("ENABLE_PERSONALITY_EVOLUTION", state.schema.ENABLE_PERSONALITY_EVOLUTION)}</div>` : "";
       const evolutionKeys = name === "性格演化" ? keys.filter((key) => key !== "ENABLE_PERSONALITY_EVOLUTION") : keys;
       return `<details class="settings-group card" ${query || index < 2 ? "open" : ""}><summary><span class="section-icon">${icon(iconName)}</span><div><strong>${esc(name)}</strong><small>${evolutionKeys.length + (evolutionToggle ? 1 : 0)} 项配置</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${evolutionToggle}${renderFields(evolutionKeys)}</div></div></details>`;
     }).join("") || `<div class="card empty-search">${icon("search")}<strong>没有匹配的配置</strong><span>换一个关键词试试。</span></div>`}</div>`;
 }
 
-const ALL_CONFIG_GROUPS = ["联动插件配置", "账号与连接", "人设与模型", "回复与互动", "私信", "直播", "分享解析", "好感度与心情", "番剧与动态", "视频与看片", "推荐与主动行为", "总结", "自主安排与作息", "行为调度", "性格演化", "安全与记忆隔离", "联网搜索", "高级能力", "网络代理", "兼容与系统"];
+const ALL_CONFIG_GROUPS = ["联动插件配置", "账号与连接", "人设与模型", "回复与互动", "私信", "直播", "分享解析", "好感度与心情", "番剧与动态", "视频观看", "推荐与主动行为", "总结", "自主安排与作息", "行为调度", "性格演化", "安全与记忆隔离", "联网搜索", "高级能力", "网络代理", "兼容与系统"];
 
 const ALL_CONFIG_GROUP_ICONS = {
   "联动插件配置": "controller", "网络代理": "settings", "账号与连接": "user", "人设与模型": "heart",
   "回复与互动": "message", "私信": "message",
   "直播": "video", "分享解析": "arrow-right", "好感度与心情": "heart", "番剧与动态": "star",
-  "视频与看片": "video", "推荐与主动行为": "lightning", "总结": "calendar", "自主安排与作息": "clock",
+  "视频观看": "video", "推荐与主动行为": "lightning", "总结": "calendar", "自主安排与作息": "clock",
   "行为调度": "clock", "性格演化": "star", "安全与记忆隔离": "shield", "联网搜索": "search",
   "高级能力": "controller", "兼容与系统": "settings",
 };
@@ -2714,7 +2723,7 @@ const ALL_CONFIG_TAG_GROUP = {
   "私信": "私信", "直播": "直播", "直播互动": "直播", "分享解析": "分享解析",
   "好感度": "好感度与心情", "心情": "好感度与心情", "好感度提示词": "好感度与心情",
   "番剧": "番剧与动态", "动态": "番剧与动态", "动态发布": "番剧与动态", "关注动态巡视": "番剧与动态", "动态巡视": "番剧与动态",
-  "视频": "视频与看片", "主动看片": "视频与看片",
+  "视频": "视频观看", "主动看视频": "视频观看",
   "主动行为": "推荐与主动行为", "给主人推荐": "推荐与主动行为", "跨端活动与分享": "推荐与主动行为", "特别关注": "推荐与主动行为",
   "总结": "总结", "日总结": "总结", "周总结": "总结",
   "演化": "性格演化", "性格演化": "性格演化",
@@ -2813,17 +2822,17 @@ function renderTasteProfile() {
   return `${pageHead("TASTE", "兴趣画像",
       "这里写的是「打算多看点 / 少看点」，和「看过什么」是两回事。可手改，也可从人设让模型总结一版再决定要不要用。",
       button("从人设总结", "taste-summarize", "lightning"))}
-    <section class="card section-card">${sectionHead("影响挑片", "关掉时画像只保存、不参与挑片；打开后，下一次刷视频会把画像写进「生成搜索词」的提示词。", "lightning")}
+    <section class="card section-card">${sectionHead("影响挑视频", "关掉时画像只保存、不参与挑视频；打开后，下一次刷视频会把画像写进「生成搜索词」的提示词。", "lightning")}
       <div class="taste-enable-row">
-        <label class="switch-control"><input id="taste-enable-switch" type="checkbox" ${enabled ? "checked" : ""} /><span class="switch-track"><i></i></span><span class="sr-only">切换兴趣画像影响挑片</span></label>
-        <div class="taste-enable-copy"><strong>${enabled ? "正在影响挑片" : "未参与挑片"}</strong><span>${meta}</span></div>
+        <label class="switch-control"><input id="taste-enable-switch" type="checkbox" ${enabled ? "checked" : ""} /><span class="switch-track"><i></i></span><span class="sr-only">切换兴趣画像影响挑视频</span></label>
+        <div class="taste-enable-copy"><strong>${enabled ? "正在影响挑视频" : "未参与挑视频"}</strong><span>${meta}</span></div>
       </div>
     </section>
     ${candidateCard}
-    ${tasteSection("多留意", "挑片时会优先往这些方向找。", "interests", draft.interests, "还没有条目；可以先加一条，或点右上角从人设总结。", "例如：独立游戏开发幕后")}
+    ${tasteSection("多留意", "挑视频时会优先往这些方向找。", "interests", draft.interests, "还没有条目；可以先加一条，或点右上角从人设总结。", "例如：独立游戏开发幕后")}
     ${tasteSection("少看或不看", "只会降低权重，不会硬性拦截。", "dislikes", draft.dislikes, "还没有条目。", "例如：标题党营销号")}
     ${tasteSection("探索种子", "故意试试的新方向。", "explore_seeds", draft.explore_seeds, "还没有条目。", "例如：冷门语言学")}
-    ${preview ? `<section class="card section-card">${sectionHead("实际喂给模型的文字", "勾上开关后，这段会随选片提示词一起发出去。", "message")}<pre class="taste-preview">${esc(preview)}</pre></section>` : ""}
+    ${preview ? `<section class="card section-card">${sectionHead("实际喂给模型的文字", "勾上开关后，这段会随选视频提示词一起发出去。", "message")}<pre class="taste-preview">${esc(preview)}</pre></section>` : ""}
     <div class="save-dock-inline">${button("保存画像", "taste-save", "save", "primary")}</div>`;
 }
 
@@ -2863,7 +2872,7 @@ async function tasteSave(options = {}) {
     state.taste = { profile: payload.profile || null, promptBlock: payload.prompt_block || "" };
     state.tasteDraft = null;
     renderCurrentPage();
-    if (!options.silent) toast("兴趣画像已保存", "开关打开后，下次挑片就会按它来找");
+    if (!options.silent) toast("兴趣画像已保存", "开关打开后，下次挑视频就会按它来找");
     return true;
   } catch (error) {
     toast("保存失败", error.message || "请检查插件日志", "error");
@@ -2890,7 +2899,7 @@ async function tasteSummarize(source) {
 function renderTasteCandidate(candidate) {
   const selected = state.tasteSelection instanceof Set ? state.tasteSelection : new Set();
   const groups = [
-    ["interests", "兴趣", "挑片时会优先往这些方向找"],
+    ["interests", "兴趣", "挑视频时会优先往这些方向找"],
     ["dislikes", "不想看", "只降低权重，不会硬性拦截"],
     ["explore_seeds", "搜索方向", "加进「探索种子」，故意试试的新题材"],
   ];
@@ -2916,9 +2925,9 @@ async function tasteSetEnabled(enabled) {
     if (state.draft && typeof state.draft === "object") state.draft.TASTE_PROFILE_ENABLE = enabled;
     state.dirtyKeys.delete("TASTE_PROFILE_ENABLE");
     renderCurrentPage();
-    toast(enabled ? "已开启影响挑片" : "已关闭影响挑片", enabled
+    toast(enabled ? "已开启影响挑视频" : "已关闭影响挑视频", enabled
       ? "下一次刷视频时，画像会参与生成搜索词"
-      : "画像继续保存，但不再参与挑片");
+      : "画像继续保存，但不再参与挑视频");
   } catch (error) {
     toast("开关没保存成功", error.message || "请检查插件日志", "error");
     renderCurrentPage();
@@ -3441,7 +3450,7 @@ function markReveals(root) {
   }
   const fold = window.innerHeight || 800;
   const observer = revealObserverFor();
-  // 每次重渲染都会换掉整片 DOM，旧观察目标直接丢弃，避免观察器持有游离节点。
+  // 每次重渲染都会换掉整条视频 DOM，旧观察目标直接丢弃，避免观察器持有游离节点。
   observer?.disconnect();
   sections.forEach((node, index) => {
     node.removeAttribute("data-reveal");
@@ -3932,7 +3941,7 @@ function renderToolPickerModal() {
 const ONBOARDING_STEPS = [
   { key: "login", label: "扫码登录 Bot 的 B站 账号", hint: "QQ 里发 /bili登录，扫码后发 /bili确认" },
   { key: "owner", label: "填主人的 B站 UID 与昵称", hint: "OWNER_MID / OWNER_BILI_NAME，评论区 @ 你靠这两项" },
-  { key: "proactive", label: "打开主动看片总开关", hint: "ENABLE_PROACTIVE，默认是关的" },
+  { key: "proactive", label: "打开主动看视频总开关", hint: "ENABLE_PROACTIVE，默认是关的" },
 ];
 
 async function maybeShowOnboarding() {

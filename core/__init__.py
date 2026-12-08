@@ -28,6 +28,7 @@ _EXPORTS: dict[str, str] = {
     "ScheduleMixin": "schedule_mixin",
     "WeeklySummaryMixin": "weekly",
     "ShareMixin": "share",
+    "LocalVideoMixin": "local_video",
     "PrivateMessageMixin": "private_messages",
     "LiveDanmakuMixin": "live_danmaku",
     "ConsolidationEngine": "consolidation",
@@ -67,6 +68,7 @@ if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查器看见真实符号
     from .dynamic import DynamicMixin
     from .live_danmaku import LiveDanmakuMixin
     from .llm import LLMMixin
+    from .local_video import LocalVideoMixin
     from .memory import MemoryMixin
     from .memory_api import BiliBotMemoryAPI
     from .layered_runtime import LayeredRuntime

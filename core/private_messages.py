@@ -44,11 +44,11 @@ _URL_RE = re.compile(
     """
 )
 _STRONG_ADULT_RE = re.compile(
-    r"(?i)(裸聊|约炮|援交|卖片|色情网站|黄色网站|成人网站|成人视频|"
-    r"无码视频|无码视频|看片地址|看片链接|未成年.{0,8}(?:裸照|私密视频))"
+    r"(?i)(裸聊|约炮|援交|卖视频|色情网站|黄色网站|成人网站|成人视频|"
+    r"无码视频|无码视频|看视频地址|看视频链接|未成年.{0,8}(?:裸照|私密视频))"
 )
 _LINKED_ADULT_RE = re.compile(
-    r"(?i)(色情|黄色|成人|福利姬|福利群|资源群|私密视频|色图|涩图|裸照|成人视频|看片)"
+    r"(?i)(色情|黄色|成人|福利姬|福利群|资源群|私密视频|色图|涩图|裸照|成人视频|看视频)"
 )
 _ADULT_DOMAIN_MARKERS = (
     "porn", "sex", "xxx", "hentai", "jav", "xvideo", "onlyfans", "91porn", "麻豆",
@@ -466,7 +466,7 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                             str(watch_result.get("message") or "未知错误"),
                         ))
                 else:
-                    lines.append("\n用户要求观看，但私信自动看片未开启；只能提供搜索结果，不要声称已经看过。")
+                    lines.append("\n用户要求观看，但私信自动看视频未开启；只能提供搜索结果，不要声称已经看过。")
             logger.info(f"[BiliBot] 🔎 私信执行 {action}：{query}（{len(videos)} 条）")
             return "\n".join(lines)
 
