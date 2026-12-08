@@ -261,6 +261,7 @@ const PAGE_KEYS = {
     "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "BILI_SHARE_PENDING_MAX_AGE",
     "BILI_SHARE_PARSE_SEND_VIDEO", "BILI_SHARE_PARSE_SEGMENT_SECONDS", "BILI_SHARE_PARSE_MAX_SEGMENTS",
     "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", "BILI_SHARE_PARSE_COOLDOWN",
+    "BILI_SHARE_PARSE_MODE", "PARSE_GATE_ENABLE", "PARSE_GATE_BLOCKED", "PARSE_GATE_ALLOWED",
   ],
   autonomy: [
     "ENABLE_AUTONOMOUS_DAILY_PLAN", "AUTONOMOUS_ACTIVITY_LEVEL", "AUTONOMOUS_PLAN_PROMPT", "AUTONOMOUS_PLAN_GENERATION_MODE", "AUTONOMOUS_PLAN_AFTER_SLEEP_MINUTES", "AUTONOMOUS_PLAN_GENERATION_TIME", "AUTONOMOUS_PLAN_RETRY_MINUTES", "AUTONOMOUS_PLAN_MAX_RETRIES", "SCHEDULE_PLAN_PROVIDER_ID", "AUTONOMOUS_PROACTIVE_WINDOW_MINUTES",
@@ -1288,6 +1289,7 @@ const OPTION_LABELS = {
   DAILY_SUMMARY_MODE: { off: "仅存档", qq: "发送到 QQ", bili: "发布到 B 站", both: "QQ + B 站" },
   WEB_SEARCH_BACKEND: { tavily: "Tavily", perplexity: "Perplexity", bocha: "博查", custom: "自定义接口" },
   VIDEO_VISION_FORMAT: { none: "截帧分析", gemini: "Gemini 视频接口", qwen: "通义千问视频接口" },
+  BILI_SHARE_PARSE_MODE: { reply: "解析并发出", silent: "只当看片、不发出" },
 };
 
 function optionLabel(key, option) {
@@ -1997,7 +1999,8 @@ function renderInteraction() {
       ${renderConfigSection("B站私信视频与查询", "收到分享后可看视频、查 UP 主或公开视频，并控制再次分享的冷却", ["PRIVATE_MESSAGE_AUTO_WATCH_VIDEO", "PRIVATE_MESSAGE_BILI_SEARCH_ENABLED", "PRIVATE_MESSAGE_BILI_SEARCH_LIMIT", "BILI_PRIVATE_SHARE_TOOL_ENABLED", "BILI_PRIVATE_SHARE_COOLDOWN"], "search")}
       ${renderConfigSection("直播间弹幕互动", "进入指定 UP 主直播间，监听公开弹幕并由 Bot 的B站账号参与互动；同时限制发送速度与长度，避免抢话和刷屏", ["ENABLE_LIVE_DANMAKU_REPLY", "LIVE_DANMAKU_ROOM_ID", "LIVE_DANMAKU_POLL_INTERVAL", "LIVE_DANMAKU_REPLY_COOLDOWN", "LIVE_DANMAKU_MAX_PER_MINUTE", "LIVE_DANMAKU_REPLY_MAX_LENGTH", "CUSTOM_LIVE_DANMAKU_INSTRUCTION"], "video")}
     </div>
-    ${renderConfigSection("分享解析", "统一管理自动识别、手动触发和视频切片限制", ["ENABLE_BILI_SHARE_PARSE", "BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "BILI_SHARE_PENDING_MAX_AGE", "BILI_SHARE_PARSE_SEND_VIDEO", "BILI_SHARE_PARSE_SEGMENT_SECONDS", "BILI_SHARE_PARSE_MAX_SEGMENTS", "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", "BILI_SHARE_PARSE_COOLDOWN"], "search")}`;
+    ${renderConfigSection("分享解析", "统一管理自动识别、手动触发和视频切片限制", ["BILI_SHARE_PARSE_MODE", "ENABLE_BILI_SHARE_PARSE", "BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "BILI_SHARE_PENDING_MAX_AGE", "BILI_SHARE_PARSE_SEND_VIDEO", "BILI_SHARE_PARSE_SEGMENT_SECONDS", "BILI_SHARE_PARSE_MAX_SEGMENTS", "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", "BILI_SHARE_PARSE_COOLDOWN"], "search")}
+    ${renderConfigSection("解析门禁", "按调用方身份限制谁能解析链接；禁用压过允许，管理员始终放行。名单一行一个，可写 QQ 号或 qq:123 / bili:456", ["PARSE_GATE_ENABLE", "PARSE_GATE_BLOCKED", "PARSE_GATE_ALLOWED"], "lock")}`;
 }
 
 const EVENT_STYLES = {
@@ -2484,6 +2487,7 @@ function basicGroupFor(key, field) {
   if (/高级·记忆/.test(group) || key.startsWith("EMBED_")) return "Embedding 与记忆";
   if (key.startsWith("VIDEO_VISION_") || /视频分析/.test(group)) return "视频分析";
   // 分享解析原先全部落 null，基础设置页一项都看不到；解析卡模板尤其需要能改。
+  if (key.startsWith("PARSE_GATE_")) return "解析门禁";
   if (/分享解析/.test(group) || key.startsWith("BILI_SHARE_PARSE")) return "分享解析";
   if (key.startsWith("IMAGE_VISION_")) return "图片识别";
   if (/图片生成/.test(group) || key.startsWith("IMAGE_GEN_")) return "图片生成";

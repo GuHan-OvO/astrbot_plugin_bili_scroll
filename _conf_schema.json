@@ -970,13 +970,13 @@
     "description": "【门禁】禁止解析的名单",
     "type": "list",
     "default": [],
-    "hint": "可写纯数字 QQ 号，或 qq:123456 / bili:UID。命中即静默不解析，只记日志。"
+    "hint": "一行一个。可写纯数字 QQ 号，或 qq:123456 / bili:UID。命中即静默不解析，只记日志。"
   },
   "PARSE_GATE_ALLOWED": {
     "description": "【门禁】允许解析的名单",
     "type": "list",
     "default": [],
-    "hint": "留空 = 不限制所有人。非空后只有名单内的人能解析，不在名单里的静默不解析。"
+    "hint": "一行一个。留空 = 不限制所有人；非空后只有名单内的人能解析，不在名单里的静默不解析。"
   },
   "BILI_SHARE_PARSE_MODE": {
     "description": "【解析】解析视频之后怎么处理",
@@ -988,7 +988,7 @@
     ],
     "labels": [
       "解析并发出",
-      "只当看片不发出"
+      "只当看片、不发出"
     ],
     "hint": "reply = 发解析卡，按 BILI_SHARE_PARSE_SEND_VIDEO 再发原视频；silent = 一条消息都不发，当作她自己看了一次片，内容写进视频记忆与自我时间线，之后聊天能想起来（不评价、不打分）。"
   },
