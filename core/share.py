@@ -194,7 +194,7 @@ class ShareMixin:
         return hostname.endswith(".bilibili.com")
 
     # 解析模式取值：全局用 reply/watch/silent，群聊与私聊额外支持 inherit/off。
-    _SHARE_MODES = ("reply", "watch", "silent")
+    _SHARE_MODES = ("reply", "watch", "silent", "both")
 
     def _share_session_kind(self, event):
         """返回 ``"group"`` / ``"private"`` / ``""``（判定不出来）。"""
@@ -225,6 +225,7 @@ class ShareMixin:
         - ``reply``（默认）：发解析卡，按配置再发原视频；
         - ``watch``：去把这条片子看了，回一句「看了什么」，不发卡片、不发文件；
         - ``silent``：一条消息都不发，只当她自己看了一次片；
+        - ``both``：既发解析卡（含按配置的原视频），也让她自己看一遍（不再补摘要）；
         - ``off``：这类会话**完全不解析**（群聊/私聊专用）。
 
         群聊与私聊各自有一个覆盖键，值为 ``inherit``（默认）时跟随全局。
@@ -736,6 +737,78 @@ class ShareMixin:
         self._bili_share_recent[share_key] = now
         return False
 
+    async def _send_share_reply(self, event, info, intro, bvid):
+        """发解析卡，并按配置决定要不要再发原视频。
+
+        单独抽出来是为了「both」模式：发送失败只影响这一条回复，
+        不会连带打断同一次里的看片（两件事互不依赖）。
+        """
+        yield event.plain_result(self._build_share_card_text(info, intro))
+
+        share_source, share_scene = self._share_scene(event)
+        await self._save_self_memory_record(
+            f"{share_source}:{bvid}",
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] {share_scene}有人分享了B站视频《{info.get('title','')}》，UP:{info.get('owner_name','')}，简介:{intro[:180]}",
+            memory_type="video",
+            extra={"bvid": bvid, "owner_mid": str(info.get("owner_mid", "")), "owner_name": info.get("owner_name", ""), "video_title": info.get("title", ""), "tname": info.get("tname", "")},
+        )
+
+        if not self.config.get("BILI_SHARE_PARSE_SEND_VIDEO", True):
+            return
+        if not self._find_command("yt-dlp"):
+            yield event.plain_result("⚠️ 没找到 yt-dlp，暂时只能发解析卡和链接。")
+            return
+        video_path = None
+        raw_send_paths = []
+        send_paths = []
+        skipped = False
+        try:
+            max_height = max(144, int(self.config.get("BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", 720)))
+            video_path = await self._download_video(
+                bvid, max_height=max_height, duration=info.get("duration")
+            )
+            if not video_path:
+                # 群聊里只留一句可行动提示：具体原因（ffmpeg 写不进目录、权限被拒、
+                # 超时等）只写日志与调用诊断，不发到聊天里。
+                yield event.plain_result("⚠️ 原视频下载失败，先看解析卡和链接吧。")
+                return
+            raw_send_paths, skipped = await self._split_share_video_for_chat(video_path)
+            send_paths = self._prepare_share_send_files(raw_send_paths, bvid)
+            if not send_paths:
+                yield event.plain_result("⚠️ 原视频切片准备失败，先看解析卡和链接吧。")
+                return
+            components = []
+            for path in send_paths:
+                comp = self._share_video_component(path)
+                if not comp:
+                    yield event.plain_result(f"当前 AstrBot 适配器没有可用的视频/文件组件，只能保留链接： https://www.bilibili.com/video/{bvid}")
+                    return
+                components.append(comp)
+            # 单段直接发；多段用一个聊天记录合集，每个节点仅含视频，不能混入文字。
+            if len(components) == 1:
+                yield event.chain_result(components)
+            else:
+                forward = self._share_forward_component(event, components)
+                if forward is not None:
+                    yield event.chain_result([forward])
+                else:
+                    yield event.plain_result("当前适配器不支持视频聊天记录合集，改为逐段发送。")
+                    for comp in components:
+                        yield event.chain_result([comp])
+            if skipped:
+                yield event.plain_result("后面还有内容，我先按配置发到这里；想多发可以调大 BILI_SHARE_PARSE_MAX_SEGMENTS。")
+        finally:
+            # 协议端可能在 yield 之后才 realpath/copy，发送缓存交给全局清理按 20 分钟窗口处理。
+            # cleanup 必须同时包含发送副本 send_paths，否则 share_send_* 目录会永久残留。
+            cleanup = list(dict.fromkeys(list(raw_send_paths) + list(send_paths)))
+            if video_path and video_path not in cleanup:
+                cleanup.append(video_path)
+            if cleanup:
+                task = asyncio.create_task(self._cleanup_share_video_files_later(cleanup, delay=1200))
+                self._share_cleanup_tasks = getattr(self, "_share_cleanup_tasks", set())
+                self._share_cleanup_tasks.add(task)
+                task.add_done_callback(self._share_cleanup_tasks.discard)
+
     async def _handle_bili_share(
         self,
         event,
@@ -820,12 +893,17 @@ class ShareMixin:
         intro = self._share_video_intro(info)
         self._remember_recent_group_share(event, info, intro)
 
-        # 静默看片模式：一条消息都不发，当作她自己刷到并看完了这条。
-        # 走 _watch_video_and_save_memory，它会把分析结果写进统一视频记忆，
-        # 并额外记一条 memory_type=video 的自我时间线，所以下次聊天能想起来。
-        # 这里不评价（不打分）：评价属于主动刷片链路，分享场景只做内容理解。
+        # 两个行为拆开：发解析（给用户看）与看片（给她自己记住）互不依赖。
+        # both 模式下发送失败不会打断看片；纯看片模式（watch）才回那一句摘要。
         mode = parse_mode
-        if mode in ("watch", "silent"):
+        do_reply = mode in ("reply", "both")
+        do_watch = mode in ("watch", "both")
+
+        if do_reply:
+            async for chunk in self._send_share_reply(event, info, intro, bvid):
+                yield chunk
+
+        if do_watch:
             result = await self._watch_video_and_save_memory(
                 bvid, memory_source=f"share_{mode}"
             )
@@ -833,77 +911,9 @@ class ShareMixin:
                 logger.info(
                     f"[BiliBot] {mode} 看片未完成 {bvid}: {result.get('message', '')}"
                 )
-                return
-            if mode == "watch":
-                # 直接看：只回一句看了什么，不发解析卡、不发原视频文件。
+            elif not do_reply:
+                # 解析卡已经交代过标题与内容，both 模式不再重复补一句。
                 yield event.plain_result(self._build_watch_line(bvid, info))
-            return
-
-        yield event.plain_result(self._build_share_card_text(info, intro))
-
-        share_source, share_scene = self._share_scene(event)
-        await self._save_self_memory_record(
-            f"{share_source}:{bvid}",
-            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] {share_scene}有人分享了B站视频《{info.get('title','')}》，UP:{info.get('owner_name','')}，简介:{intro[:180]}",
-            memory_type="video",
-            extra={"bvid": bvid, "owner_mid": str(info.get("owner_mid", "")), "owner_name": info.get("owner_name", ""), "video_title": info.get("title", ""), "tname": info.get("tname", "")},
-        )
-
-        if not self.config.get("BILI_SHARE_PARSE_SEND_VIDEO", True):
-            return
-        if not self._find_command("yt-dlp"):
-            yield event.plain_result("⚠️ 没找到 yt-dlp，暂时只能发解析卡和链接。")
-            return
-        video_path = None
-        raw_send_paths = []
-        send_paths = []
-        skipped = False
-        try:
-            max_height = max(144, int(self.config.get("BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", 720)))
-            video_path = await self._download_video(
-                bvid, max_height=max_height, duration=info.get("duration")
-            )
-            if not video_path:
-                # 群聊里只留一句可行动提示：具体原因（ffmpeg 写不进目录、权限被拒、
-                # 超时等）只写日志与调用诊断，不发到聊天里。
-                yield event.plain_result("⚠️ 原视频下载失败，先看解析卡和链接吧。")
-                return
-            raw_send_paths, skipped = await self._split_share_video_for_chat(video_path)
-            send_paths = self._prepare_share_send_files(raw_send_paths, bvid)
-            if not send_paths:
-                yield event.plain_result("⚠️ 原视频切片准备失败，先看解析卡和链接吧。")
-                return
-            components = []
-            for path in send_paths:
-                comp = self._share_video_component(path)
-                if not comp:
-                    yield event.plain_result(f"当前 AstrBot 适配器没有可用的视频/文件组件，只能保留链接： https://www.bilibili.com/video/{bvid}")
-                    return
-                components.append(comp)
-            # 单段直接发；多段用一个聊天记录合集，每个节点仅含视频，不能混入文字。
-            if len(components) == 1:
-                yield event.chain_result(components)
-            else:
-                forward = self._share_forward_component(event, components)
-                if forward is not None:
-                    yield event.chain_result([forward])
-                else:
-                    yield event.plain_result("当前适配器不支持视频聊天记录合集，改为逐段发送。")
-                    for comp in components:
-                        yield event.chain_result([comp])
-            if skipped:
-                yield event.plain_result("后面还有内容，我先按配置发到这里；想多发可以调大 BILI_SHARE_PARSE_MAX_SEGMENTS。")
-        finally:
-            # 协议端可能在 yield 之后才 realpath/copy，发送缓存交给全局清理按 20 分钟窗口处理。
-            # cleanup 必须同时包含发送副本 send_paths，否则 share_send_* 目录会永久残留。
-            cleanup = list(dict.fromkeys(list(raw_send_paths) + list(send_paths)))
-            if video_path and video_path not in cleanup:
-                cleanup.append(video_path)
-            if cleanup:
-                task = asyncio.create_task(self._cleanup_share_video_files_later(cleanup, delay=1200))
-                self._share_cleanup_tasks = getattr(self, "_share_cleanup_tasks", set())
-                self._share_cleanup_tasks.add(task)
-                task.add_done_callback(self._share_cleanup_tasks.discard)
 
 
 

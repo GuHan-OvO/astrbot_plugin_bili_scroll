@@ -528,6 +528,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         "inherit": "跟随全局",
         "reply": "解析并发出",
         "watch": "直接看片、回一句",
+        "both": "既解析又看",
         "silent": "只当看片、不发出",
         "off": "不解析",
     }
@@ -558,7 +559,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 "用法: /bili解析模式 <模式>            ← 改全局",
                 "      /bili解析模式 group <模式>      ← 只改群聊",
                 "      /bili解析模式 private <模式>    ← 只改私聊",
-                "模式: reply（解析并发出）/ watch（直接看片回一句）/ silent（只当看片不发出）",
+                "模式: reply（解析并发出）/ watch（直接看片回一句）/ both（既解析又看）/ silent（只当看片不发出）",
                 "群聊与私聊还额外支持 inherit（跟随全局）与 off（这类会话不解析）",
             ])
             yield event.plain_result("\n".join(lines))

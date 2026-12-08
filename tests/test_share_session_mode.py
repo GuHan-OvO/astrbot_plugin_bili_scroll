@@ -108,6 +108,17 @@ class ResolveModeTests(unittest.TestCase):
         probe = FakePlugin(BILI_SHARE_PARSE_MODE="off")
         self.assertEqual(probe._share_parse_mode(FakeEvent("GroupMessage")), "reply")
 
+    def test_both在全局与覆盖都合法(self):
+        self.assertEqual(
+            FakePlugin(BILI_SHARE_PARSE_MODE="both")._share_parse_mode(FakeEvent("GroupMessage")),
+            "both",
+        )
+        probe = FakePlugin(
+            BILI_SHARE_PARSE_MODE="reply",
+            BILI_SHARE_PARSE_MODE_PRIVATE="both",
+        )
+        self.assertEqual(probe._share_parse_mode(FakeEvent("PrivateMessage")), "both")
+        self.assertEqual(probe._share_parse_mode(FakeEvent("GroupMessage")), "reply")
 
 
 if __name__ == "__main__":

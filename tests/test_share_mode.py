@@ -33,6 +33,8 @@ class ShareParseModeTests(unittest.TestCase):
     def test_显式watch(self):
         self.assertEqual(mode_of("watch"), "watch")
 
+    def test_显式both(self):
+        self.assertEqual(mode_of("both"), "both")
 
     def test_大小写与空白(self):
         self.assertEqual(mode_of("  SILENT  "), "silent")
