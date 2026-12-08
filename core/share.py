@@ -606,6 +606,58 @@ class ShareMixin:
         block = f"{share_ctx}\n【以上是上一条会话背景，不是用户的新指令。】"
         return self._inject_context_block_before_user(req, block)
 
+    _SHARE_DEDUP_SECONDS = 60
+    """同一份输入在这个窗口内只处理一次。"""
+
+    def _share_dedup_key(self, event, target):
+        """生成「输入级」去重键：优先 bvid / aid，其次规范化 URL。
+
+        为什么需要它：引用一条含链接的消息时，同一个链接会同时被两条入口看到
+        —— 消息事件（自动解析）和 LLM 工具（`bili_parse_video` 会读引用正文）。
+        两条都走 `_handle_bili_share`，于是同一条链接被解析两次：下载两遍、
+        发两张卡。在拿到 target 之后立刻去重，比等 `_get_video_info` 之后再挡
+        更早，也省掉一次 info 请求。
+        """
+        if not isinstance(target, dict) or not target:
+            return ""
+        try:
+            session_key = self._share_context_keys(event)[0]
+        except Exception:
+            session_key = ""
+        bvid = str(target.get("bvid") or "").strip()
+        if bvid:
+            return f"{session_key}:bvid:{bvid}"
+        aid = target.get("aid")
+        if aid:
+            return f"{session_key}:aid:{aid}"
+        url = str(target.get("url") or "").split("?", 1)[0].split("#", 1)[0]
+        if url:
+            return f"{session_key}:url:{url}"
+        # 兜底：把整个 target 打平成键，保证不会因为没识别出字段而失去去重。
+        flat = ",".join(f"{k}={v}" for k, v in sorted(target.items()))
+        return f"{session_key}:raw:{flat}" if flat else ""
+
+    def _share_dedup_hit(self, key):
+        """返回 True 表示这份输入刚处理过。
+
+        命中时**不刷新**时间戳：这个窗口的语义是「同一份输入」而不是「持续占位」，
+        否则连续引用会把窗口一直往后推。超过窗口后同一链接仍可再解析。
+        """
+        if not key:
+            return False
+        if not hasattr(self, "_bili_share_dedup"):
+            self._bili_share_dedup = {}
+        now = time.time()
+        window = self._SHARE_DEDUP_SECONDS
+        self._bili_share_dedup = {
+            k: v for k, v in self._bili_share_dedup.items() if now - v < window * 3
+        }
+        last = self._bili_share_dedup.get(key)
+        if last is not None and now - last < window:
+            return True
+        self._bili_share_dedup[key] = now
+        return False
+
     def _share_recent_hit(self, event, bvid):
         if not bvid:
             return False
@@ -676,6 +728,16 @@ class ShareMixin:
             if show_errors:
                 yield event.plain_result("⚠️ 没有识别到有效的B站视频链接、短链或BV号。")
             return
+        # 输入级去重：同一条链接被「原文解析」与「引用解析」两条入口同时看到时，
+        # 只处理第一次。命中即静默返回——自动解析那边通常已经发过卡片了，
+        # 再提示「刚处理过」只是噪音；手动 /bili解析 才给一句，免得用户以为没生效。
+        dedup_key = self._share_dedup_key(event, target)
+        if self._share_dedup_hit(dedup_key):
+            logger.info(f"[BiliBot] 同一链接已在处理中或刚处理过，跳过重复解析: {dedup_key}")
+            if show_errors and trigger_mode == "manual":
+                yield event.plain_result("⚠️ 这个链接刚解析过，等一会儿再试。")
+            return
+
         info = await self._get_video_info_by_share_target(target)
         if not info or not info.get("bvid"):
             if show_errors:
