@@ -524,30 +524,71 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         ):
             yield result
 
+    _SHARE_MODE_LABELS = {
+        "inherit": "跟随全局",
+        "reply": "解析并发出",
+        "watch": "直接看片、回一句",
+        "silent": "只当看片、不发出",
+        "off": "不解析",
+    }
+
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("bili解析模式")
     async def cmd_share_parse_mode(self, event: AstrMessageEvent):
-        """切换解析后的处理方式。用法: /bili解析模式 [reply|silent]"""
+        """查看/切换解析模式（全局 / 群聊 / 私聊）。用法: /bili解析模式 [group|private] <模式>"""
         parts = (event.message_str or "").strip().split(maxsplit=1)
-        current = str(self.config.get("BILI_SHARE_PARSE_MODE", "reply") or "reply")
+        keys = {
+            "global": "BILI_SHARE_PARSE_MODE",
+            "group": "BILI_SHARE_PARSE_MODE_GROUP",
+            "private": "BILI_SHARE_PARSE_MODE_PRIVATE",
+        }
+
+        def current_of(scope):
+            key = keys[scope]
+            raw = str(self.config.get(key, "reply" if scope == "global" else "inherit") or "")
+            return raw.strip().lower()
+
         if len(parts) < 2 or not parts[1].strip():
+            lines = ["解析模式（按会话类型可独立设置）", "━━━━━━━━━━━━"]
+            for scope, title in (("global", "全局"), ("group", "群聊"), ("private", "私聊")):
+                value = current_of(scope)
+                lines.append(f"{title}: {value}（{self._SHARE_MODE_LABELS.get(value, value)}）")
+            lines.extend([
+                "",
+                "用法: /bili解析模式 <模式>            ← 改全局",
+                "      /bili解析模式 group <模式>      ← 只改群聊",
+                "      /bili解析模式 private <模式>    ← 只改私聊",
+                "模式: reply（解析并发出）/ watch（直接看片回一句）/ silent（只当看片不发出）",
+                "群聊与私聊还额外支持 inherit（跟随全局）与 off（这类会话不解析）",
+            ])
+            yield event.plain_result("\n".join(lines))
+            return
+
+        args = parts[1].strip().lower().split()
+        if len(args) == 1:
+            scope, value = "global", args[0]
+        elif len(args) == 2 and args[0] in ("group", "private"):
+            scope, value = args[0], args[1]
+        else:
             yield event.plain_result(
-                f"当前解析模式: {current}\n"
-                "用法: /bili解析模式 reply|watch|silent\n"
-                "  reply  = 解析并发出来（卡片 + 按配置发原视频）\n"
-                "  watch  = 直接把这条片子看了，回一句「看了什么」，不发卡片和文件\n"
-                "  silent = 不发任何消息，只当她自己看了一次片\n"
-                "（三种模式都会把内容写进视频记忆与自我时间线）"
+                "用法: /bili解析模式 <模式> | group <模式> | private <模式>"
             )
             return
-        value = parts[1].strip().lower()
-        labels = {"reply": "解析并发出", "watch": "直接看片、回一句", "silent": "只当看片、不发出"}
-        if value not in labels:
-            yield event.plain_result("❌ 只支持 reply / watch / silent")
+
+        allowed = set(self._SHARE_MODES)
+        if scope != "global":
+            allowed |= {"inherit", "off"}
+        if value not in allowed:
+            yield event.plain_result(
+                f"❌ {scope} 只支持 " + " / ".join(sorted(allowed))
+            )
             return
-        self.config["BILI_SHARE_PARSE_MODE"] = value
+        self.config[keys[scope]] = value
         self.config.save_config()
-        yield event.plain_result(f"✅ 解析模式已切换为 {value}（{labels[value]}）")
+        title = {"global": "全局", "group": "群聊", "private": "私聊"}[scope]
+        yield event.plain_result(
+            f"✅ {title}解析模式已切换为 {value}（{self._SHARE_MODE_LABELS.get(value, value)}）"
+        )
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("bili登录")

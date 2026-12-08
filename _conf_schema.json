@@ -994,6 +994,46 @@
     ],
     "hint": "reply = 发解析卡，按 BILI_SHARE_PARSE_SEND_VIDEO 再发原视频；watch = 直接把这条片子看了，回一句「看了什么」，不发卡片也不发文件；silent = 一条消息都不发，只当她自己看了一次片（三种模式都会把内容写进视频记忆与自我时间线）。"
   },
+  "BILI_SHARE_PARSE_MODE_GROUP": {
+    "description": "【解析】群聊里怎么处理解析",
+    "type": "string",
+    "default": "inherit",
+    "options": [
+      "inherit",
+      "reply",
+      "watch",
+      "silent",
+      "off"
+    ],
+    "labels": [
+      "跟随全局",
+      "解析并发出",
+      "直接看片、回一句",
+      "只当看片、不发出",
+      "群聊不解析"
+    ],
+    "hint": "inherit = 跟随全局模式；off = 群里发链接完全不处理（不解析、不回复）。"
+  },
+  "BILI_SHARE_PARSE_MODE_PRIVATE": {
+    "description": "【解析】私聊里怎么处理解析",
+    "type": "string",
+    "default": "inherit",
+    "options": [
+      "inherit",
+      "reply",
+      "watch",
+      "silent",
+      "off"
+    ],
+    "labels": [
+      "跟随全局",
+      "解析并发出",
+      "直接看片、回一句",
+      "只当看片、不发出",
+      "私聊不解析"
+    ],
+    "hint": "inherit = 跟随全局模式；off = 私聊里发链接完全不处理。群聊与私聊互不影响。"
+  },
   "ANALYSIS_DEPTH": {
     "description": "【视频】看视频的详细程度",
     "type": "string",

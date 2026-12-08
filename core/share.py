@@ -193,17 +193,57 @@ class ShareMixin:
             return True
         return hostname.endswith(".bilibili.com")
 
-    def _share_parse_mode(self):
-        """解析后的处理方式。
+    # 解析模式取值：全局用 reply/watch/silent，群聊与私聊额外支持 inherit/off。
+    _SHARE_MODES = ("reply", "watch", "silent")
+
+    def _share_session_kind(self, event):
+        """返回 ``"group"`` / ``"private"`` / ``""``（判定不出来）。"""
+        getter = getattr(event, "get_message_type", None)
+        if callable(getter):
+            try:
+                value = str(getter() or "").lower()
+            except Exception:
+                value = ""
+            if "group" in value:
+                return "group"
+            if "private" in value or "friend" in value:
+                return "private"
+        # 兜底看会话 ID：AstrBot 的 unified_msg_origin 里带 GroupMessage / FriendMessage。
+        try:
+            sid = str(event.get_session_id() or "").lower()
+        except Exception:
+            sid = ""
+        if "group" in sid:
+            return "group"
+        if "private" in sid or "friend" in sid:
+            return "private"
+        return ""
+
+    def _share_parse_mode(self, event=None):
+        """解析后的处理方式，按会话类型可独立覆盖。
 
         - ``reply``（默认）：发解析卡，按配置再发原视频；
         - ``watch``：去把这条片子看了，回一句「看了什么」，不发卡片、不发文件；
-        - ``silent``：一条消息都不发，只当她自己看了一次片。
+        - ``silent``：一条消息都不发，只当她自己看了一次片；
+        - ``off``：这类会话**完全不解析**（群聊/私聊专用）。
+
+        群聊与私聊各自有一个覆盖键，值为 ``inherit``（默认）时跟随全局。
         """
-        raw = str(self.config.get("BILI_SHARE_PARSE_MODE", "reply") or "reply").strip().lower()
-        if raw in ("watch", "silent"):
-            return raw
-        return "reply"
+        base = str(self.config.get("BILI_SHARE_PARSE_MODE", "reply") or "reply").strip().lower()
+        if base not in self._SHARE_MODES:
+            base = "reply"
+        kind = self._share_session_kind(event) if event is not None else ""
+        if not kind:
+            return base
+        key = (
+            "BILI_SHARE_PARSE_MODE_GROUP"
+            if kind == "group"
+            else "BILI_SHARE_PARSE_MODE_PRIVATE"
+        )
+        override = str(self.config.get(key, "inherit") or "inherit").strip().lower()
+        if override in self._SHARE_MODES or override == "off":
+            return override
+        return base
 
     def _build_watch_line(self, bvid, info):
         """直接看片后回一句：标题 + 一句内容摘要。
@@ -712,6 +752,13 @@ class ShareMixin:
         # 被拒时静默返回：不让名单内的人知道功能存在，也无法试探是否被识别。
         if not self._parse_gate_allows(event):
             return
+        # 按会话类型的解析模式：off = 这类会话完全不解析（群聊/私聊可分别关）。
+        parse_mode = self._share_parse_mode(event)
+        if parse_mode == "off":
+            logger.debug(
+                f"[BiliBot] 当前会话类型（{self._share_session_kind(event) or '未知'}）解析已关闭，跳过"
+            )
+            return
         trigger_keys = {
             "auto": ("BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "自动解析"),
             "manual": ("BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "手动解析"),
@@ -777,7 +824,7 @@ class ShareMixin:
         # 走 _watch_video_and_save_memory，它会把分析结果写进统一视频记忆，
         # 并额外记一条 memory_type=video 的自我时间线，所以下次聊天能想起来。
         # 这里不评价（不打分）：评价属于主动刷片链路，分享场景只做内容理解。
-        mode = self._share_parse_mode()
+        mode = parse_mode
         if mode in ("watch", "silent"):
             result = await self._watch_video_and_save_memory(
                 bvid, memory_source=f"share_{mode}"
