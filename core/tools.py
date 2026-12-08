@@ -507,6 +507,10 @@ def create_tools(plugin):
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
             event = getattr(getattr(context, "context", None), "event", None)
+            # 门禁兜底：测试桩没有这个方法时放行，与写闸门的 _screen_write_call 同款做法。
+            gate = getattr(plugin, "_parse_gate_allows", None)
+            if event is not None and callable(gate) and not gate(event):
+                return "当前调用方没有看片权限。"
             force = False
             if kwargs.get("force_rewatch") is True and event is not None:
                 import re

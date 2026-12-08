@@ -16,6 +16,7 @@ from .core.safe_logger import logger
 from .core.chat_text import split_for_chat
 from .core.selftest import plugin_version
 from .core.mc_bridge import flush_memory_outbox
+from .core.parse_gate import normalize_entry
 from .core import (
     UtilsMixin, LLMMixin, VisionMixin, MemoryMixin,
     AffectionMixin, PersonalityMixin, BilibiliAPIMixin,
@@ -846,6 +847,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
             "演化": "ENABLE_PERSONALITY_EVOLUTION",
             "工具": "ENABLE_LLM_TOOLS",
             "解析": "ENABLE_BILI_SHARE_PARSE",
+            "解析门禁": "PARSE_GATE_ENABLE",
             "自动解析": "BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED",
             "手动解析": "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED",
             "LLM解析": "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED",
@@ -1142,6 +1144,125 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         for uid,info in bl.items():
             lines.append(f"UID:{uid} | {info.get('reason','未知')} | {info.get('time','')}")
         yield event.plain_result("\n".join(lines))
+    def _parse_gate_list(self, key):
+        """读一张名单，兼容 list 与逗号分隔字符串两种存法。"""
+        raw = self.config.get(key, []) or []
+        if isinstance(raw, str):
+            raw = [x for x in raw.replace("，", ",").split(",")]
+        return [str(x).strip() for x in raw if str(x).strip()]
+
+    def _parse_gate_update(self, key, entry, add):
+        """改名单并持久化。返回 (结果, 名单)：True 改动成功 / False 已存在或缺席 / None 非法输入。"""
+        safe = normalize_entry(entry)
+        if not safe:
+            return None, self._parse_gate_list(key)
+        items = self._parse_gate_list(key)
+        normalized = [normalize_entry(x) for x in items]
+        if add:
+            if safe in normalized:
+                return False, items
+            items.append(safe)
+        else:
+            if safe not in normalized:
+                return False, items
+            items = [x for x in items if normalize_entry(x) != safe]
+        self.config[key] = items
+        self.config.save_config()
+        return True, items
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("bili禁用")
+    async def cmd_parse_gate_block(self, event: AstrMessageEvent):
+        """禁止某人发链接被解析。用法: /bili禁用 <QQ号|bili:UID>"""
+        parts = event.message_str.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            yield event.plain_result("用法: /bili禁用 <QQ号|bili:UID>")
+            return
+        ok, items = self._parse_gate_update("PARSE_GATE_BLOCKED", parts[1], True)
+        if ok is None:
+            yield event.plain_result("❌ 只接受纯数字 QQ 号，或 qq:123 / bili:456 形式")
+            return
+        if ok is False:
+            yield event.plain_result("⚠️ 已在禁用名单中")
+            return
+        tip = "" if self.config.get("PARSE_GATE_ENABLE", False) else "（门禁总开关未开，用 /bili门禁 查看）"
+        yield event.plain_result(f"✅ 已禁用 {normalize_entry(parts[1])}，当前禁用 {len(items)} 项{tip}")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("bili解禁")
+    async def cmd_parse_gate_unblock(self, event: AstrMessageEvent):
+        """解除禁用。用法: /bili解禁 <QQ号|bili:UID>"""
+        parts = event.message_str.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            yield event.plain_result("用法: /bili解禁 <QQ号|bili:UID>")
+            return
+        ok, items = self._parse_gate_update("PARSE_GATE_BLOCKED", parts[1], False)
+        if ok is None:
+            yield event.plain_result("❌ 只接受纯数字 QQ 号，或 qq:123 / bili:456 形式")
+            return
+        if ok is False:
+            yield event.plain_result("⚠️ 不在禁用名单中")
+            return
+        yield event.plain_result(f"✅ 已解禁 {normalize_entry(parts[1])}，剩余禁用 {len(items)} 项")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("bili允许")
+    async def cmd_parse_gate_allow(self, event: AstrMessageEvent):
+        """加入允许名单（名单非空时只有名单内的人能解析）。用法: /bili允许 <QQ号|bili:UID>"""
+        parts = event.message_str.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            yield event.plain_result("用法: /bili允许 <QQ号|bili:UID>")
+            return
+        ok, items = self._parse_gate_update("PARSE_GATE_ALLOWED", parts[1], True)
+        if ok is None:
+            yield event.plain_result("❌ 只接受纯数字 QQ 号，或 qq:123 / bili:456 形式")
+            return
+        if ok is False:
+            yield event.plain_result("⚠️ 已在允许名单中")
+            return
+        yield event.plain_result(
+            f"✅ 已允许 {normalize_entry(parts[1])}，当前允许 {len(items)} 项"
+            "（允许名单非空后，只有名单内的人能解析）"
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("bili取消允许")
+    async def cmd_parse_gate_disallow(self, event: AstrMessageEvent):
+        """移出允许名单。用法: /bili取消允许 <QQ号|bili:UID>"""
+        parts = event.message_str.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            yield event.plain_result("用法: /bili取消允许 <QQ号|bili:UID>")
+            return
+        ok, items = self._parse_gate_update("PARSE_GATE_ALLOWED", parts[1], False)
+        if ok is None:
+            yield event.plain_result("❌ 只接受纯数字 QQ 号，或 qq:123 / bili:456 形式")
+            return
+        if ok is False:
+            yield event.plain_result("⚠️ 不在允许名单中")
+            return
+        tail = "" if items else "（允许名单已空，恢复为不限制）"
+        yield event.plain_result(f"✅ 已取消允许 {normalize_entry(parts[1])}，剩余 {len(items)} 项{tail}")
+
+    @filter.command("bili门禁")
+    async def cmd_parse_gate_status(self, event: AstrMessageEvent):
+        """查看解析门禁状态与两张名单。"""
+        enable = bool(self.config.get("PARSE_GATE_ENABLE", False))
+        blocked = self._parse_gate_list("PARSE_GATE_BLOCKED")
+        allowed = self._parse_gate_list("PARSE_GATE_ALLOWED")
+        lines = [
+            "🚪 解析门禁",
+            "━━━━━━━━━━━━",
+            f"总开关: {'✅ 已启用' if enable else '❌ 未启用（不限制任何人）'}",
+            f"禁用名单 {len(blocked)} 项: " + ("、".join(blocked) if blocked else "空"),
+            f"允许名单 {len(allowed)} 项: " + ("、".join(allowed) if allowed else "空（不限制）"),
+            "",
+            "禁用优先于允许；管理员始终放行。",
+            "命令: /bili禁用 <id>  /bili解禁 <id>",
+            "      /bili允许 <id>  /bili取消允许 <id>",
+            "      /bili开关 解析门禁 ← 开/关总开关",
+        ]
+        yield event.plain_result("\n".join(lines))
+
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("bili清理")
     async def cmd_cleanup(self, event: AstrMessageEvent):

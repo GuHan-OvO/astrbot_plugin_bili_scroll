@@ -960,6 +960,24 @@
     "max": 1000,
     "hint": "0 = 不限制。"
   },
+  "PARSE_GATE_ENABLE": {
+    "description": "【门禁】按调用方身份限制谁能解析B站链接",
+    "type": "bool",
+    "default": false,
+    "hint": "关闭时任何人都能解析（默认）。开启后：禁用名单里的人发链接一律不解析；允许名单非空时只有名单内的人能解析。管理员始终放行。与 /bili拉黑（B站用户拉黑）是两套东西。"
+  },
+  "PARSE_GATE_BLOCKED": {
+    "description": "【门禁】禁止解析的名单",
+    "type": "list",
+    "default": [],
+    "hint": "可写纯数字 QQ 号，或 qq:123456 / bili:UID。命中即静默不解析，只记日志。"
+  },
+  "PARSE_GATE_ALLOWED": {
+    "description": "【门禁】允许解析的名单",
+    "type": "list",
+    "default": [],
+    "hint": "留空 = 不限制所有人。非空后只有名单内的人能解析，不在名单里的静默不解析。"
+  },
   "ANALYSIS_DEPTH": {
     "description": "【视频】看视频的详细程度",
     "type": "string",

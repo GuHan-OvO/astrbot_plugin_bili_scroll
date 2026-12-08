@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlparse, urljoin
 
 import aiohttp
 from .network import plugin_http_session
+from . import parse_gate
 from .safe_logger import logger
 
 from .config import TEMP_VIDEO_DIR, VIDEO_MEMORY_FILE
@@ -191,6 +192,10 @@ class ShareMixin:
         if hostname in ("b23.tv", "bili2233.cn", "bilibili.com"):
             return True
         return hostname.endswith(".bilibili.com")
+
+    def _parse_gate_allows(self, event):
+        """解析门禁统一入口；名单语义详见 core/parse_gate.py。"""
+        return parse_gate.allows_event(self, event)
 
     async def _resolve_share_url(self, url):
         # Check every hop BEFORE making the next request; never send login cookies.
@@ -618,6 +623,11 @@ class ShareMixin:
         if not self.config.get("ENABLE_BILI_SHARE_PARSE", False):
             if show_errors:
                 yield event.plain_result("⚠️ B站视频解析总开关已关闭，请先用 /bili开关 解析 开启。")
+            return
+        # 解析门禁。这里是消息事件入口，不经过 security/toolgate，
+        # 所以 BLOCKED_UIDS 那套黑名单挡不住自动解析，得单独判一次。
+        # 被拒时静默返回：不让名单内的人知道功能存在，也无法试探是否被识别。
+        if not self._parse_gate_allows(event):
             return
         trigger_keys = {
             "auto": ("BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "自动解析"),
