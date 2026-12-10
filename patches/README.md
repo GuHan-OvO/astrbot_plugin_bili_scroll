@@ -178,3 +178,14 @@ python patches/companion-lobby-phone.py <陪伴插件根目录> --check   # 只�
 
 **限制**：这是改**打包产物**，陪伴插件更新会整目录覆盖，更新后重跑本脚本即可。
 正确做法是改 source 再用上游的打包脚本重建，但那脚本没随插件发布。
+
+## 已停用：retired/（2026-12-10）
+
+`retired/` 下的两份不再维护，也不要再对外分发：
+
+| 文件 | 改的是谁的什么 | 为什么停用 |
+|---|---|---|
+| `companion-lobby-phone.py` | 陪伴插件打包产物 `pages/陪伴小屋/assets/voxel-room.js`（695KB 单行）+ index.html 缓存号 | 陪伴插件每次更新整目录覆盖，脚本跑完也随即失效；而且这类「改对端产物」的做法在提 PR 时是明确的越界项 |
+| `private-companion-7.0.0-bili-scroll.patch` | 第 1 块往 `astrbot_host/integration_catalog.py` 的 `EXTERNAL_PROVIDERS` 插条目；第 2 块改 `together/media_methods.py` 白名单；第 3 块改 `live/settings-schema.json` 文案 | 第 1 块在 7.3.6 上已经打不上（目录里多了 `astrbot_plugin_video_vision`），即使打上也会被更新覆盖；第 2、3 块同样是改对端文件。正确做法是走上游 PR 或改用对端公开接口 |
+
+需要与小屋联动时，走陪伴插件已公开的 `extension_api`（记忆 provider / 只读上下文），不要改它的文件。
