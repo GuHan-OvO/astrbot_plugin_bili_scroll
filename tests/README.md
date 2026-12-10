@@ -7,8 +7,8 @@
 ## 一条命令
 
 ```pwsh
-$repo = 'C:\Github\astrbot_plugin_bili_scroll'
-$inst = '<AstrBot 实例根>'            # 例如 C:\Users\<你>\.astrbot_launcher\instances\<uuid>
+$repo = '<仓库根>'                     # 本仓库检出目录
+$inst = '<AstrBot 实例根>'             # AstrBot 实例目录（其下有 core\ 与 venv\）
 $tmp  = New-Item -ItemType Directory -Path (Join-Path $env:TEMP "bili-test")
 $env:PYTHONPATH = "$repo;$inst\core"  # 仓库根 + AstrBot 的 astrbot 包
 $env:PYTHONDONTWRITEBYTECODE = '1'
