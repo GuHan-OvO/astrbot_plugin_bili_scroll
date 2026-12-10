@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
+import time
 from typing import Any
 
 from .safe_logger import logger
@@ -64,6 +66,18 @@ def user_id_from_umo(umo: str) -> str:
     return parts[2].strip() if len(parts) == 3 else ""
 
 
+DELIVERY_KEY_WINDOW_SECONDS = 60.0
+"""同一分钟内的重试算同一次操作：对端的操作账本按 operation_key 幂等，
+窗口太短会把正常重发吞掉，太长会让隔一分钟的分享被当成重放。"""
+
+
+def delivery_operation_key(umo: str, text: str) -> str:
+    """给对端的操作账本一个稳定的幂等键。"""
+    window = int(time.time() // DELIVERY_KEY_WINDOW_SECONDS)
+    raw = f"{umo}|{text}|{window}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 async def compose_with_persona(api, prompt: str, umo: str = "") -> str | None:
     """让她用自己的口吻生成一句话；不可用/超时/空结果都返回 None。
 
@@ -94,12 +108,34 @@ async def compose_with_persona(api, prompt: str, umo: str = "") -> str | None:
 
 
 async def deliver_via_pc(api, umo: str, text: str) -> bool:
-    """走她的通道发出去，并让她记住自己说过。失败返回 False。"""
+    """走她的通道发出去，并让她记住自己说过。失败返回 False。
+
+    7.3.6 的门面签名是 ``send_reality_touch_chat(umo, text, **kwargs)``，但它
+    转发到的 ``RealityHostDelivery.send(umo, text, *, user_id, operation_key)``
+    把这两个声明成必填 keyword-only——只传两个位置参数必然 TypeError，再被
+    这里吞成一条 warning，表现就是「陪伴通道永远发不出去」。7.0.0 的门面没有
+    这两个参数，所以先带关键字调，遇到 unexpected keyword 再退回老写法。
+    """
     send = getattr(api, "send_reality_touch_chat", None)
     if not callable(send) or not umo or not text:
         return False
+    user_id = user_id_from_umo(umo)
+    if not user_id:
+        logger.debug(f"[BiliBot] 无法从 umo 解析 user_id（{umo!r}），跳过陪伴通道发送")
+        return False
     try:
-        ok = await send(umo, text)
+        ok = await send(
+            umo, text, user_id=user_id, operation_key=delivery_operation_key(umo, text)
+        )
+    except TypeError as exc:
+        if "unexpected keyword" not in str(exc):
+            logger.warning(f"[BiliBot] 陪伴通道发送失败：{exc}")
+            return False
+        try:
+            ok = await send(umo, text)
+        except Exception as fallback_exc:
+            logger.warning(f"[BiliBot] 陪伴通道发送失败：{fallback_exc}")
+            return False
     except Exception as exc:
         logger.warning(f"[BiliBot] 陪伴通道发送失败：{exc}")
         return False
