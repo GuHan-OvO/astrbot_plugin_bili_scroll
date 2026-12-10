@@ -59,8 +59,11 @@ class InboundEvent:
         if self.created_at is None:
             self.created_at = now()
         if not self.content_hash and self.content:
+            # 与入库口径一致：events.content 只存前 1200 字。按全文算会让
+            # 「前 1200 字相同、后面不同」的两条记录得到不同 hash，去重判断
+            # 与库里真正展示的内容对不上。
             self.content_hash = hashlib.sha256(
-                self.content.encode("utf-8")
+                self.content[:EventAdapter.CONTENT_LIMIT].encode("utf-8")
             ).hexdigest()[:32]
         if not self.scope:
             self.scope = scope_for_source(self.source_type)
@@ -68,6 +71,9 @@ class InboundEvent:
 
 class EventAdapter:
     """事件入站网关。平台钩子调它把事件标准化并入库。"""
+
+    CONTENT_LIMIT = 1200
+    """``events.content`` 只存这么多字，hash 必须按同一口径算。"""
 
     def __init__(self, db: Database, identity_resolver) -> None:
         self._db = db
@@ -93,7 +99,7 @@ class EventAdapter:
                     event.thread_id,
                     event.priority,
                     event.ignore_level,
-                    event.content[:1200],
+                    event.content[:self.CONTENT_LIMIT],
                     event.content_hash,
                     json.dumps(event.payload, ensure_ascii=False),
                     EventState.RECEIVED.value,
@@ -169,7 +175,7 @@ class EventAdapter:
                     event.thread_id,
                     event.priority,
                     event.ignore_level,
-                    event.content[:1200],
+                    event.content[:self.CONTENT_LIMIT],
                     event.content_hash,
                     json.dumps(event.payload, ensure_ascii=False, default=str),
                     EventState.CLAIMED.value,

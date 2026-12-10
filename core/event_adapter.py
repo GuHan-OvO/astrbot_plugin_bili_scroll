@@ -13,6 +13,9 @@ from typing import Any, Iterable
 
 from .storage import Database, now
 
+CONTENT_LIMIT = 1200
+"""``events.content`` 的截断长度；hash 必须按同一口径算。"""
+
 
 class EventAdapter:
     """Legacy facade around the unified ``events`` table.
@@ -39,11 +42,25 @@ class EventAdapter:
         content = (
             getattr(event, "message_str", "") or getattr(event, "raw_message", "") or ""
         )
-        source_event_id = (
-            platform_id
-            or getattr(event, "message_id", "")
-            or f"legacy:{hashlib.sha256(repr(event).encode('utf-8')).hexdigest()[:16]}"
-        )
+        source_event_id = platform_id or str(getattr(event, "message_id", "") or "")
+        if not source_event_id:
+            # repr(event) 里含对象内存地址，每次调用都不同——拿它当去重键等于
+            # 让 events 的唯一约束永久失效，同一条消息可以无限重复入库。
+            # 改用稳定字段拼：同一会话、同一内容、同一时间戳才算同一条。
+            stable = "|".join(
+                str(getattr(event, name, "") or "")
+                for name in (
+                    "unified_msg_origin",
+                    "session_id",
+                    "message_str",
+                    "raw_message",
+                    "timestamp",
+                    "time",
+                )
+            )
+            source_event_id = "legacy:" + hashlib.sha256(
+                stable.encode("utf-8")
+            ).hexdigest()[:16]
         session_id = (
             getattr(event, "session_id", "")
             or getattr(event, "unified_msg_origin", "")
@@ -67,7 +84,7 @@ class EventAdapter:
             "unified_msg_origin": str(getattr(event, "unified_msg_origin", "")),
             **extra,
         }
-        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
+        content_hash = hashlib.sha256(content[:CONTENT_LIMIT].encode("utf-8")).hexdigest()[:32]
 
         event_id = await self.db.execute(
             "INSERT INTO events("
@@ -86,7 +103,7 @@ class EventAdapter:
                 "",
                 50,
                 "normal",
-                content[:1200],
+                content[:CONTENT_LIMIT],
                 content_hash,
                 json.dumps(payload, ensure_ascii=False),
                 "received",
