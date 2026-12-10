@@ -597,10 +597,12 @@ async def handle_save_onboarding(plugin: Any):
         if action not in {"dismiss", "later"}:
             return _failure("未知操作", 400)
         if action == "dismiss":
-            plugin._save_json(ONBOARDING_FILE, {
-                "dismissed": True,
-                "dismissed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            })
+            # 合并写而不是整文件覆盖：以后加引导相关键时，旧弹窗不能把它们抹掉。
+            state = plugin._load_json(ONBOARDING_FILE, {})
+            state = state if isinstance(state, dict) else {}
+            state["dismissed"] = True
+            state["dismissed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            plugin._save_json(ONBOARDING_FILE, state)
         return _response({"dismissed": action == "dismiss"})
     except Exception as exc:
         logger.exception(f"[BiliBot WebUI] onboarding save failed: {exc}")
@@ -1062,12 +1064,16 @@ async def handle_save_config(plugin: Any):
             return _failure("配置请求必须是 JSON 对象")
         schema = _load_schema()
         updates: dict[str, Any] = {}
+        skipped: list[str] = []
         for key, value in body.items():
             if key in PROTECTED_CONFIG_KEYS:
                 return _failure(f"{key} 只能通过账号连接页面更新")
             field = schema.get(key)
             if field is None:
-                return _failure(f"未知配置项: {key}")
+                # 不认识的键跳过而不是整批失败：新版本加了键、旧页面又提交上来的
+                # 场景会在这里整次保存失败，用户看到的是「点了没反应」。
+                skipped.append(key)
+                continue
             try:
                 updates[key] = _coerce_config_value(key, field, value)
                 if key == "PROXY_URL":
@@ -1123,9 +1129,11 @@ async def handle_save_config(plugin: Any):
                 plugin._special_follow_times, plugin._special_follow_triggered = [], set()
         logger.info(f"[BiliBot WebUI] saved {len(updates)} settings")
         message = f"已保存 {len(updates)} 项配置"
+        if skipped:
+            message += f"；忽略 {len(skipped)} 个未知配置项"
         if "PROXY_URL" in updates:
             message += "；请重载插件使所有网络连接应用新代理"
-        return _response({"saved": list(updates)}, message)
+        return _response({"saved": list(updates), "skipped": skipped}, message)
     except Exception as exc:
         logger.exception(f"[BiliBot WebUI] config save failed: {exc}")
         return _failure(str(exc), 500)

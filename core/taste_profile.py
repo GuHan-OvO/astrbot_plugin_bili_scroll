@@ -118,6 +118,8 @@ def normalize_profile(data: Any, *, source: str | None = None) -> dict[str, Any]
     """把任意输入整成合法画像；非法字段一律丢弃而不是抛错。
 
     解析模型输出和读取磁盘都用这里，保证两条路径得到同一种结构。
+    不认识的顶层键原样保留：只回写已知字段等于把这里当成全量快照，
+    以后加字段时旧版本一保存就把它丢掉（与 config / onboarding 同一类问题）。
     """
     value = data if isinstance(data, dict) else {}
     profile = {
@@ -128,6 +130,9 @@ def normalize_profile(data: Any, *, source: str | None = None) -> dict[str, Any]
         "dislikes": _clean_entries(value.get("dislikes"), MAX_DISLIKES),
         "explore_seeds": _clean_seeds(value.get("explore_seeds")),
     }
+    for key, item in value.items():
+        if key not in profile:
+            profile[key] = item
     return profile
 
 
@@ -139,10 +144,13 @@ def load_profile(plugin: Any) -> dict[str, Any]:
 
 
 def save_profile(plugin: Any, data: Any, *, source: str = "manual") -> dict[str, Any]:
-    """保存画像并回读校验；返回落盘后的结构。"""
+    """保存画像并回读校验；只覆盖本次提交的字段，未提交的键原样保留。"""
     from datetime import datetime
 
-    profile = normalize_profile(data, source=source)
+    merged = load_profile(plugin)
+    incoming = data if isinstance(data, dict) else {}
+    merged.update(incoming)
+    profile = normalize_profile(merged, source=source)
     profile["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     saver = getattr(plugin, "_save_json", None)
     if not callable(saver):
