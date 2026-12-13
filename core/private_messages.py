@@ -998,6 +998,22 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
             return False
         return str(mid or "") in block_log
 
+    async def _finish_private_reply(self, claim, message, result, thread_id=None):
+        """应用一次私信回复结果；没落地就把事件标 FAILED，重试轮才认得出它。
+
+        之前 ``_apply_private_reply_result`` 返回 False 时事件停在 processing，
+        下一轮 ``claim(allow_retry_failed=True)`` 只放行 FAILED → 判重复 → 当成功 ack，
+        消息永久丢失（见审计 A11-01）。
+        """
+        applied = await self._apply_private_reply_result(
+            message, result, thread_id=thread_id
+        )
+        if not applied:
+            await self.event_runtime.transition(
+                claim.event_key, EventState.FAILED, "private_reply_not_applied"
+            )
+        return bool(applied)
+
     async def _apply_private_reply_result(self, message, result, thread_id=None):
         if not result.get("_protocol_validated") or result.get("decision") != "reply":
             return False
@@ -1514,12 +1530,10 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                         claim.event_key, EventState.FAILED, "tool_result_merge_failed"
                     )
                 return bool(progress_sent)
-            applied = await self._apply_private_reply_result(
-                message, final_result, thread_id=thread_id
+            return await self._finish_private_reply(
+                claim, message, final_result, thread_id=thread_id
             )
-            return bool(applied)
 
-        applied = await self._apply_private_reply_result(
-            message, result, thread_id=thread_id
+        return await self._finish_private_reply(
+            claim, message, result, thread_id=thread_id
         )
-        return bool(applied)

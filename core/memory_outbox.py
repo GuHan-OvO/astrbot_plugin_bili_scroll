@@ -133,22 +133,40 @@ class MemoryOutbox:
         self._save(data)
 
     async def flush(self, sender: Callable[[str, dict], Any], *, limit: int = 20) -> dict:
-        """把待投的条目逐条补送一次。``sender(kind, payload)`` 返回是否送到。"""
+        """把待投的条目逐条补送一次。``sender(kind, payload)`` 返回是否送到。
+
+        投递期间会 ``await``，而 ``enqueue`` 是同步写盘的：因此结尾必须重新读一次文件、
+        只把本次处理过的 key 合并回去，否则起始快照会把这段时间新入队的条目整条覆盖掉
+        （见审计 A3-02 / A7-04）。
+        """
         data = self._load()
         targets = [i for i in data["entries"] if i.get("state") in PENDING_STATES][:limit]
         result = {"tried": 0, "sent": 0, "failed": 0, "dead": 0}
         if not targets:
             return result
+        outcomes: dict[str, tuple[bool, str]] = {}
         for item in targets:
             key = str(item.get("key") or "")
             result["tried"] += 1
+            error = ""
             try:
                 ok = await sender(str(item.get("kind") or "persona_life"), dict(item.get("payload") or {}))
             except Exception as exc:
                 ok = False
-                item["last_error"] = str(exc)[:200]
+                error = str(exc)[:200]
+            outcomes[key] = (bool(ok), error)
+
+        # 合并进「投递结束后」的最新磁盘状态：期间新入队的条目不在 outcomes 里，原样保留。
+        fresh = self._load()
+        for item in fresh["entries"]:
+            key = str(item.get("key") or "")
+            if key not in outcomes:
+                continue
+            ok, error = outcomes[key]
             item["attempts"] = int(item.get("attempts") or 0) + 1
             item["updated"] = _now()
+            if error:
+                item["last_error"] = error
             if ok:
                 item["state"] = "sent"
                 result["sent"] += 1
@@ -159,8 +177,8 @@ class MemoryOutbox:
             else:
                 item["state"] = "retry"
                 result["failed"] += 1
-        self._trim(data)
-        self._save(data)
+        self._trim(fresh)
+        self._save(fresh)
         return result
 
 
