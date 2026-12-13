@@ -304,6 +304,17 @@ class UtilsMixin:
         raise last_err
 
     async def _http_get_text(self, url, headers=None, params=None, timeout=10, retries=2):
+        # 与 _http_get 同一套风控语义：冷却期不发、412 不重试且清 WBI 缓存。
+        # 之前这里直接 return await r.text()，风控页 HTML 会被当正常内容解析
+        # （弹幕被记成「没有」、续期报「无法提取 refresh_csrf」），见审计 A1-03。
+        group = classify_endpoint_group(url)
+        gate = self._read_risk_gate()
+        remain = gate.blocked_for(group)
+        if remain > 0:
+            logger.debug(
+                f"[BiliBot] {group} 组接口冷却中（还要 {remain}s），跳过本次文本请求"
+            )
+            return "", _BlockedResponse()
         last_err = None
         for i in range(retries + 1):
             try:
@@ -314,6 +325,15 @@ class UtilsMixin:
                         params=params,
                         timeout=aiohttp.ClientTimeout(total=timeout),
                     ) as r:
+                        if r.status == 412:
+                            # HTTP 412 是风控页（HTML）。当正常文本解析只会污染下游判断。
+                            self._wbi_keys_cache = None
+                            logger.warning(
+                                "[BiliBot] 文本请求被风控（HTTP 412），未重试；已清 WBI 缓存"
+                            )
+                            self._note_read_risk(gate, group, None, r.status)
+                            return "", r
+                        self._note_read_risk(gate, group, None, r.status)
                         return await r.text(), r
             except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionResetError) as e:
                 last_err = e

@@ -5,6 +5,7 @@
   第二层（认识这人）：用户画像/印象（不拉聊天记录）
   第三层（相关调取）：全局语义搜索（高阈值，不相关不注入）
 """
+import asyncio
 import hashlib
 import re
 import json
@@ -223,7 +224,7 @@ class MemoryMixin:
             self._normalize_memory_entry(item)
             for item in await layered.memories.load_legacy()
         ]
-        self._save_json(MEMORY_FILE, self._memory_backup_records(self._memory))
+        await asyncio.to_thread(self._save_json, MEMORY_FILE, self._memory_backup_records(self._memory))
         self._clear_memory_sync_pending()
         logger.info(
             f"[BiliBot] 统一记忆库已就绪: SQLite {len(self._memory)} 条；"
@@ -439,7 +440,7 @@ class MemoryMixin:
             # 保留旧文件兜底，并明确标记；下次 SQLite 成功启动会自动补同步。
             self._mark_memory_sync_pending(exc)
             logger.warning(f"[BiliBot] 统一记忆写入失败，已保留 JSON 待同步: {exc}")
-        self._save_json(MEMORY_FILE, self._memory_backup_records(self._memory))
+        await asyncio.to_thread(self._save_json, MEMORY_FILE, self._memory_backup_records(self._memory))
 
     async def _replace_memory_snapshot(self, assume_locked=False):
         lock = getattr(self, "_memory_write_lock", None)
@@ -469,7 +470,7 @@ class MemoryMixin:
         except Exception as exc:
             self._mark_memory_sync_pending(exc)
             logger.warning(f"[BiliBot] 统一记忆快照同步失败，已保留 JSON 待同步: {exc}")
-        self._save_json(MEMORY_FILE, self._memory_backup_records(self._memory))
+        await asyncio.to_thread(self._save_json, MEMORY_FILE, self._memory_backup_records(self._memory))
 
     @staticmethod
     def _is_derived_memory(record):

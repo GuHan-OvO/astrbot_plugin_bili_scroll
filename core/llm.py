@@ -113,13 +113,14 @@ class LLMMixin:
     async def _enter_llm_circuit(self):
         """Claim one provider attempt.
 
-        A provider call is never retried here.  Once the circuit cools down only
-        one half-open probe is allowed, so concurrent background jobs cannot
-        create a request burst while the provider is recovering.
+        The plugin never retries a provider call itself.  Note that the
+        host provider still retries internally (OpenAI source: up to 10
+        outer attempts, each with its own request retries), so a single
+        `_llm_call` can still map to several HTTP requests.  Once the
+        circuit cools down only one half-open probe is allowed, so
+        concurrent background jobs cannot create a request burst while
+        the provider is recovering.
         """
-        threshold, _ = self._llm_circuit_settings()
-        if threshold <= 0:
-            return "disabled"
 
         should_log = False
         skip_reason = ""

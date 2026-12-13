@@ -158,7 +158,7 @@ class VisionMixin:
                 return None
             from openai import AsyncOpenAI
             base_url = self._normalize_openai_base_url(self.config.get("VIDEO_VISION_API_BASE", "https://api.siliconflow.cn/v1"))
-            self._video_vision_client = AsyncOpenAI(api_key=api_key, base_url=base_url, **openai_proxy_kwargs(self.config))
+            self._video_vision_client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0, **openai_proxy_kwargs(self.config))
         return self._video_vision_client
 
     def _get_image_vision_client(self):
@@ -168,7 +168,7 @@ class VisionMixin:
                 return None
             from openai import AsyncOpenAI
             base_url = self._normalize_openai_base_url(self.config.get("IMAGE_VISION_API_BASE", "https://api.siliconflow.cn/v1"))
-            self._image_vision_client = AsyncOpenAI(api_key=api_key, base_url=base_url, **openai_proxy_kwargs(self.config))
+            self._image_vision_client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0, **openai_proxy_kwargs(self.config))
         return self._image_vision_client
 
     async def _vision_call(self, client, model, content_parts, max_tokens=250, *, system_prompt=None):
