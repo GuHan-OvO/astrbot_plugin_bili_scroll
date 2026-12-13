@@ -6,6 +6,7 @@ A3-01（记忆写入移出事件循环）与 A5-02（重试话术）没有独立
 
 import asyncio
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,7 @@ _install_astrbot_stub()
 import test_write_tools  # noqa: E402,F401
 
 from core.utils import UtilsMixin, _BlockedResponse  # noqa: E402
+from core.llm import LLMMixin  # noqa: E402
 from core.vision import VisionMixin  # noqa: E402
 
 
@@ -117,13 +119,46 @@ class HttpGetTextTests(unittest.TestCase):
         self.assertIsInstance(resp, _BlockedResponse)
         self.assertEqual(session.calls, 0, "冷却期不得真的发请求")
 
-    def test_正常响应原样返回(self):
-        plugin = self._plugin(_Gate())
+    def test_正常响应原样返回并清零风控档位(self):
+        gate = _Gate()
+        plugin = self._plugin(gate)
         session = _Session(_Resp(status=200, text="hello"))
         with patch("core.utils.plugin_http_session", lambda cfg: _SessionCM(session)):
             text, resp = asyncio.run(plugin._http_get_text("https://api.bilibili.com/x/test"))
         self.assertEqual(text, "hello")
         self.assertEqual(resp.status, 200)
+        self.assertEqual(len(gate.successes), 1, "200 应把该组风控档位清零")
+
+    def test_5xx不把风控档位清零(self):
+        gate = _Gate()
+        plugin = self._plugin(gate)
+        session = _Session(_Resp(status=500, text="<html>500</html>"))
+        with patch("core.utils.plugin_http_session", lambda cfg: _SessionCM(session)):
+            text, _ = asyncio.run(plugin._http_get_text("https://api.bilibili.com/x/test"))
+        self.assertEqual(text, "<html>500</html>")
+        self.assertEqual(gate.successes, [], "服务器故障不能当成风控恢复")
+
+
+class CircuitDisabledTests(unittest.TestCase):
+    def _plugin(self, threshold):
+        plugin = LLMMixin()
+        plugin.config = {
+            "LLM_CIRCUIT_FAILURE_THRESHOLD": threshold,
+            "LLM_CIRCUIT_COOLDOWN_SECONDS": 120,
+        }
+        return plugin
+
+    def test_threshold_为0时熔断关闭(self):
+        plugin = self._plugin(0)
+        # 即使熔断此前已打开，0 也必须直接放行
+        plugin._llm_circuit_open_until = time.monotonic() + 600
+        self.assertEqual(asyncio.run(plugin._enter_llm_circuit()), "disabled")
+
+    def test_冷却期只放行一次探测(self):
+        plugin = self._plugin(3)
+        plugin._llm_circuit_open_until = time.monotonic() - 1
+        self.assertEqual(asyncio.run(plugin._enter_llm_circuit()), "probe")
+        self.assertIsNone(asyncio.run(plugin._enter_llm_circuit()))
 
 
 class VisionClientTests(unittest.TestCase):

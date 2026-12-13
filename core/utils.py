@@ -333,7 +333,8 @@ class UtilsMixin:
                             )
                             self._note_read_risk(gate, group, None, r.status)
                             return "", r
-                        self._note_read_risk(gate, group, {"code": 0}, r.status)
+                        if 200 <= r.status < 400:
+                            self._note_read_risk(gate, group, {"code": 0}, r.status)
                         return await r.text(), r
             except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionResetError) as e:
                 last_err = e
