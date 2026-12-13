@@ -400,6 +400,11 @@
       "whitelist",
       "all"
     ],
+    "labels": [
+      "仅主人",
+      "主人和白名单",
+      "全部安全用户"
+    ],
     "hint": "owner=只回复主人；whitelist=主人和回复白名单；all=回复所有通过安全检查的新私信。",
     "condition": {
       "ENABLE_PRIVATE_MESSAGES": true
@@ -854,7 +859,12 @@
       "always",
       "never"
     ],
-    "hint": "when_text_insufficient=优先标题、简介、字幕、标签和热评；信息不足时才下载截帧/直读。always=每次都尝试视觉分析，成本较高。never=完全不做视觉分析（「只看字幕」档用，没有字幕也不看画面）。"
+    "labels": [
+      "字幕不足时才看画面",
+      "每次都看画面",
+      "不做视觉分析"
+    ],
+    "hint": "仅在「看视频的详细程度」选「自定义」时才生效；选其它档位时由该档位的预设决定，改这里不生效。「字幕不足时才看画面」= 优先用标题、简介、字幕、标签和热评，信息不够再抽帧或直读；「每次都看画面」= 每条都抽帧，成本最高；「不做视觉分析」= 完全不看图，没有字幕时就只剩标题和简介。"
   },
   "ENABLE_VIDEO_LONG_TERM_MEMORY": {
     "description": "【视频】启用分层长期记忆",
@@ -1507,6 +1517,14 @@
       "bili_private_and_qq",
       "all"
     ],
+    "labels": [
+      "B站私信分享",
+      "评论区 @主人",
+      "B站两种都发",
+      "QQ 私信分享",
+      "B站私信 + QQ 私信",
+      "全部通道"
+    ],
     "hint": "private_message=B站私信；comment=评论区@主人；both=B站两种都发；qq_private=QQ私信；bili_private_and_qq=B站私信+QQ；all=全部通道。QQ 使用 OWNER_QQ_UMO。",
     "condition": {
       "ENABLE_PROACTIVE": true,
@@ -1587,6 +1605,10 @@
     "options": [
       "random",
       "fixed"
+    ],
+    "labels": [
+      "随机时间",
+      "固定时间"
     ],
     "condition": {
       "SPECIAL_FOLLOW_ENABLED": true
@@ -1904,6 +1926,12 @@
       "dynamic",
       "both"
     ],
+    "labels": [
+      "只写进记忆",
+      "私聊发给主人",
+      "发成B站动态",
+      "两处都发"
+    ],
     "condition": {
       "ENABLE_DAILY_SUMMARY": true
     },
@@ -1914,10 +1942,9 @@
     "type": "string",
     "default": "",
     "condition": {
-      "ENABLE_DAILY_SUMMARY": true,
-      "DAILY_SUMMARY_MODE": "qq"
+      "ENABLE_DAILY_SUMMARY": true
     },
-    "hint": "投递方式选 qq 或 both 时必填，格式 platform:FriendMessage:QQ号。"
+    "hint": "投递方式选「私聊发给主人」或「两处都发」时才会用到它；留空会依次退回周总结的会话、恶意告警的会话。在主人的 QQ 私聊里发 /biliUMO 自动填入。"
   },
   "DAILY_SUMMARY_RENDER_IMAGE": {
     "description": "【日总结】渲染为图片",
@@ -1955,6 +1982,11 @@
       "dynamic",
       "both"
     ],
+    "labels": [
+      "私信发给主人",
+      "发成B站动态",
+      "两者都发"
+    ],
     "hint": "qq=私信发给主人；dynamic=发成B站动态；both=两者都发。也可用 /bili周总结 手动触发",
     "condition": {
       "ENABLE_WEEKLY_SUMMARY": true
@@ -1979,10 +2011,9 @@
     "type": "string",
     "default": "",
     "condition": {
-      "ENABLE_WEEKLY_SUMMARY": true,
-      "WEEKLY_SUMMARY_MODE": "qq"
+      "ENABLE_WEEKLY_SUMMARY": true
     },
-    "hint": "投递方式选 qq 或 both 时填；留空则复用恶意告警的 UMO。"
+    "hint": "投递方式选「私信发给主人」或「两者都发」时才会用到它；留空则复用恶意告警的 QQ 会话。在主人的 QQ 私聊里发 /biliUMO 自动填入。"
   },
   "WEEKLY_SUMMARY_RENDER_IMAGE": {
     "description": "【周总结】生成周总结图片卡片",
@@ -2107,6 +2138,10 @@
     "options": [
       "after_sleep",
       "fixed_time"
+    ],
+    "labels": [
+      "休眠结束后生成",
+      "固定时刻生成"
     ],
     "hint": "after_sleep=休眠结束后按偏移生成；fixed_time=每天在指定时刻生成。",
     "condition": {
@@ -2295,8 +2330,7 @@
       "10:30",
       "19:30"
     ],
-    "hint": "旧版兼容字段；WebUI 已改用主动浏览时间段。",
-    "deprecated": true,
+    "hint": "旧版兼容字段：只在「主动浏览时间段」为空时，按这些准确时刻各触发一次；已填时间段时本项不生效。",
     "condition": {
       "ENABLE_AUTONOMOUS_DAILY_PLAN": false
     }
@@ -2446,6 +2480,10 @@
       "isolated",
       "safe_share"
     ],
+    "labels": [
+      "严格隔离",
+      "安全共享"
+    ],
     "hint": "isolated=默认隔离；safe_share=仅向已绑定主人分享脱敏后的无害趣事和公开经历。"
   },
   "ENABLE_SAFE_CROSS_PLATFORM_MEMORY": {
@@ -2514,18 +2552,23 @@
     "description": "【恶意告警】检测到恶意评论时通知主人（通过QQ私信）",
     "type": "string",
     "default": "off",
-    "hint": "off=关闭 | score=仅根据好感度变化判断 | model=额外调一次模型二次确认（更准但多一次API调用）",
+    "hint": "「关闭告警」不做任何通知；「按分数告警」= 好感度变化跌破下面的阈值就通知主人；「分数 + 模型确认」= 先过阈值，再调一次模型判断是否真恶意，确认后再调一次模型写告警话术（共 2 次模型调用，最准也最贵）。三种方式都要求填好下面「接收通知的 QQ 私聊会话」，否则会静默不发送。",
     "options": [
       "off",
       "score",
       "model"
+    ],
+    "labels": [
+      "关闭告警",
+      "按分数告警",
+      "分数 + 模型确认"
     ]
   },
   "ABUSE_ALERT_QQ_UMO": {
     "description": "【恶意告警】接收通知的 QQ 私聊 UMO（从 AstrBot 日志或读空气插件的 UMO 注册表获取）",
     "type": "string",
     "default": "",
-    "hint": "格式示例：FriendMessage_napcat_123456789 — 不填则无法发送通知"
+    "hint": "在主人的 QQ 私聊里发 /biliUMO 会自动填入。格式是「平台:消息类型:会话号」，例如 aiocqhttp:FriendMessage:123456789 —— 不是 QQ 号本身。留空则告警永远不会发送。"
   },
   "ABUSE_ALERT_SCORE_THRESHOLD": {
     "description": "【恶意告警】触发告警的 score_delta 阈值",
@@ -2630,6 +2673,14 @@
       "qwen",
       "gemini",
       "none"
+    ],
+    "labels": [
+      "逐段自动探测",
+      "OpenAI video_url",
+      "官方 file part",
+      "通义千问 video_url+fps",
+      "Gemini image_url",
+      "截帧分析"
     ]
   },
   "VIDEO_VISION_FPS": {
@@ -2679,6 +2730,10 @@
     "options": [
       "openai",
       "novelai"
+    ],
+    "labels": [
+      "OpenAI 兼容",
+      "NovelAI"
     ]
   },
   "IMAGE_GEN_API_KEY": {
@@ -2794,6 +2849,14 @@
       "perplexity",
       "bocha",
       "custom"
+    ],
+    "labels": [
+      "Tavily",
+      "Firecrawl",
+      "Grok",
+      "Perplexity",
+      "博查",
+      "自定义接口"
     ],
     "condition": {
       "ENABLE_WEB_SEARCH": true

@@ -164,6 +164,7 @@ function pageAssetUrl(relativePath) {
 const brandLogoUrl = pageAssetUrl("./assets/logo.png");
 
 const state = {
+  configGroups: null,
   currentPage: "overview",
   // True when booted via ?ext=<id>: there is no host shell to go back to, so the
   // return control is left out rather than rendered and dead.
@@ -751,6 +752,7 @@ function setDraft(key, value) {
   if (JSON.stringify(value) === JSON.stringify(state.config[key])) state.dirtyKeys.delete(key);
   else state.dirtyKeys.add(key);
   updateSaveDock();
+  syncConditions();
 }
 
 function toast(title, message = "", type = "success") {
@@ -960,14 +962,16 @@ function openMobileNav() {
 async function loadBase() {
   if (!isPreview && bridge?.ready) await bridge.ready();
   const extensionDiscovery = apiGet("extensions").catch(() => []);
-  const [schema, config, stats, persona] = await Promise.all([
-    apiGet("config/schema"), apiGet("config"), apiGet("stats"), apiGet("persona/state"),
+  const [schema, config, stats, persona, configGroups] = await Promise.all([
+    apiGet("config/schema"), apiGet("config"), apiGet("stats"), apiGet("persona/state"), apiGet("config/groups"),
   ]);
   state.schema = schema || {};
   state.config = config || {};
   state.draft = structuredClone(state.config);
   state.stats = stats || {};
   state.persona = persona || {};
+  state.configGroups = configGroups && typeof configGroups === "object" ? configGroups : null;
+  groupLabelCache = null;
   const setExtensions = (extensions) => {
     state.extensions = Array.isArray(extensions) ? extensions.filter((item) => item && item.enabled !== false) : [];
   };
@@ -1274,34 +1278,17 @@ function renderTimeList(key, value, label) {
   return `<div class="time-list" data-time-list="${key}">${values.map((item, index) => `<div class="time-row"><input class="input time-input" data-time-index="${index}" type="time" value="${esc(item)}" aria-label="${esc(label)} ${index + 1}" /><button class="time-remove" data-time-remove="${index}" type="button" aria-label="删除 ${esc(item)}">−</button></div>`).join("")}<button class="time-add" data-time-add="${key}" type="button">${icon("clock")}添加时间</button></div>`;
 }
 
-const OPTION_LABELS = {
-  RECOMMEND_OWNER_DELIVERY: {
-    private_message: "B站私信分享",
-    comment: "评论区 @主人",
-    both: "B站私信 + 评论区 @",
-    qq_private: "QQ 私信分享",
-    bili_private_and_qq: "B站私信 + QQ 私信",
-    all: "B站 + QQ 全部通道",
-    off: "关闭分享方式",
-  },
-  PRIVATE_MESSAGE_REPLY_SCOPE: { all: "全部安全用户", owner: "仅主人", whitelist: "主人和白名单" },
-  SPECIAL_FOLLOW_MODE: { random: "随机时间", fixed: "固定时间" },
-  AUTONOMOUS_PLAN_GENERATION_MODE: { after_sleep: "休眠结束后生成", fixed_time: "固定时刻生成" },
-  MEMORY_ISOLATION_MODE: { isolated: "严格隔离", safe_share: "安全共享" },
-  ABUSE_ALERT_MODE: { off: "关闭", log: "仅记录日志", qq: "QQ 通知" },
-  DAILY_SUMMARY_MODE: { off: "仅存档", qq: "发送到 QQ", bili: "发布到 B 站", both: "QQ + B 站" },
-  WEB_SEARCH_BACKEND: { tavily: "Tavily", perplexity: "Perplexity", bocha: "博查", custom: "自定义接口" },
-  VIDEO_VISION_FORMAT: { none: "截帧分析", gemini: "Gemini 视频接口", qwen: "通义千问视频接口" },
-  BILI_SHARE_PARSE_MODE: { reply: "解析并发出", watch: "直接看视频、回一句", both: "既解析又看", silent: "只当看视频、不发出" },
-  BILI_SHARE_PARSE_MODE_GROUP: { inherit: "跟随全局", reply: "解析并发出", watch: "直接看视频、回一句", both: "既解析又看", silent: "只当看视频、不发出", off: "群聊不解析" },
-  BILI_SHARE_PARSE_MODE_PRIVATE: { inherit: "跟随全局", reply: "解析并发出", watch: "直接看视频、回一句", both: "既解析又看", silent: "只当看视频、不发出", off: "私聊不解析" },
-  ANALYSIS_DEPTH_PROACTIVE: { inherit: "跟随全局", subtitle_only: "只看字幕", lean: "省 token", standard: "标准", deep: "看更细", unlimited: "无限制", custom: "自定义" },
-  ANALYSIS_DEPTH_SHARE: { inherit: "跟随全局", subtitle_only: "只看字幕", lean: "省 token", standard: "标准", deep: "看更细", unlimited: "无限制", custom: "自定义" },
-  ANALYSIS_DEPTH_LOCAL: { inherit: "跟随全局", subtitle_only: "只看字幕", lean: "省 token", standard: "标准", deep: "看更细", unlimited: "无限制", custom: "自定义" },
-};
 
+// 选项中文标签的真源是 _conf_schema.json 里的 labels（与 options 按索引对应）。
+// 前端不再各写一份映射表：schema 没给 labels 时退回原值，不会显示成空白。
 function optionLabel(key, option) {
-  return OPTION_LABELS[key]?.[option] || option;
+  const field = state.schema[key];
+  const labels = field?.labels;
+  if (Array.isArray(labels)) {
+    const index = (field.options || []).indexOf(option);
+    if (index >= 0 && labels[index]) return labels[index];
+  }
+  return option;
 }
 
 // 模型选择项：这些键渲染为下拉，候选项来自 GET model-options。
@@ -1383,7 +1370,12 @@ function renderField(key, options = {}) {
   const field = state.schema[key] || {};
   const meta = descriptionMeta(field);
   const isBool = field.type === "bool";
-  return `<div class="config-field ${isBool ? "is-switch" : ""} ${options.tile ? "is-tile" : ""}">
+  // 带 condition 的字段先挂标记，显示与否交给 syncConditions 统一判定：
+  // 依赖键可能在本次会话里被改，靠重渲染跟不上，所以改完值再同步一次即可。
+  const conditionAttr = field.condition && typeof field.condition === "object" && Object.keys(field.condition).length
+    ? ` data-cond-key="${esc(key)}"`
+    : "";
+  return `<div class="config-field ${isBool ? "is-switch" : ""} ${options.tile ? "is-tile" : ""}"${conditionAttr}>
     <div class="field-copy"><label>${esc(options.label || meta.label)}</label>${field.hint ? `<p>${esc(field.hint)}</p>` : options.hint ? `<p>${esc(options.hint)}</p>` : ""}</div>
     <div class="field-control">${renderControl(key, field, options.compact)}</div>
   </div>`;
@@ -2474,40 +2466,47 @@ function renderAccount() {
     ${renderConfigSection("主人身份", "用于私信推荐、@主人和安全的跨平台记忆共享校验", ["OWNER_MID", "OWNER_NAME", "OWNER_BILI_NAME"], "heart")}`;
 }
 
-const BASIC_GROUP_ORDER = ["联动插件配置", "人设与模型", "Embedding 与记忆", "视频分析", "分享解析", "图片识别", "联网搜索", "图片生成", "总结", "性格演化", "Cookie 与系统", "视频观看", "高级接口"];
 
-const BASIC_KEY_ORDER = {
-  "联动插件配置": ["LINK_COMPANION_ENABLE", "PC_BRIDGE_ENABLE", "LINK_COMPANION_INJECT_WATCH", "LINK_COMPANION_SCHEDULE"],
-  "人设与模型": ["USE_ASTRBOT_PERSONA", "CUSTOM_SYSTEM_PROMPT", "LLM_PROVIDER_ID", "SUMMARY_PROVIDER_ID", "SUMMARY_API_KEY", "SUMMARY_API_BASE", "SUMMARY_MODEL", "GENERATION_PROVIDER_ID", "GENERATION_API_KEY", "GENERATION_API_BASE", "GENERATION_MODEL", "LLM_CIRCUIT_FAILURE_THRESHOLD", "LLM_CIRCUIT_COOLDOWN_SECONDS"],
-  "Embedding 与记忆": ["EMBED_API_KEY", "EMBED_API_BASE", "EMBED_MODEL", "EMBED_TIMEOUT_SECONDS"],
-  "视频分析": ["VIDEO_VISION_PROVIDER_ID", "VIDEO_VISION_API_KEY", "VIDEO_VISION_API_BASE", "VIDEO_VISION_MODEL", "VIDEO_VISION_FORMAT", "VIDEO_VISION_FPS"],
-  "图片识别": ["IMAGE_VISION_PROVIDER_ID", "IMAGE_VISION_API_KEY", "IMAGE_VISION_API_BASE", "IMAGE_VISION_MODEL"],
-  "联网搜索": ["ENABLE_WEB_SEARCH", "WEB_SEARCH_BACKEND", "WEB_SEARCH_API_KEY", "WEB_SEARCH_API_BASE", "WEB_SEARCH_MODEL", "WEB_SEARCH_JUDGE_PROVIDER_ID", "WEB_SEARCH_MAX_RESULTS"],
-  "图片生成": ["IMAGE_GEN_BACKEND", "IMAGE_GEN_API_KEY", "IMAGE_GEN_API_BASE", "IMAGE_GEN_MODEL", "IMAGE_GEN_WIDTH", "IMAGE_GEN_HEIGHT", "IMAGE_GEN_STEPS", "IMAGE_GEN_SCALE", "IMAGE_GEN_SAMPLER", "IMAGE_GEN_NEGATIVE_PROMPT"],
+
+// 基础设置页里没有天然归属的键：按语义挂到已有分组，避免被静默丢弃。
+
+// 分组真源在 core/config_groups.py，经 GET config/groups 下发（groups + of_key）。
+// 前端只按 label 分桶，不再自己解析【…】前缀，也不再维护键到组的映射表。
+let groupLabelCache = null;
+
+function groupLabelOf(key) {
+  const payload = state.configGroups;
+  const id = payload && payload.of_key ? payload.of_key[key] : null;
+  if (!id) return "其它";
+  if (!groupLabelCache) {
+    groupLabelCache = new Map((payload.groups || []).map((group) => [group.id, group.label]));
+  }
+  return groupLabelCache.get(id) || "其它";
+}
+
+function allConfigGroups() {
+  const groups = (state.configGroups && state.configGroups.groups) || [];
+  const labels = groups.map((group) => group.label);
+  return labels.length ? labels : ["其它"];
+}
+
+// 基础设置只显示「还有没被功能页认领的键」的组，顺序沿用后端定义
+function basicGroups(keys) {
+  const used = new Set(keys.map((key) => groupLabelOf(key)));
+  return allConfigGroups().filter((label) => used.has(label));
+}
+const GROUP_ICONS = {
+  "联动插件配置": "controller", "账号与连接": "user", "人设与模型": "heart",
+  "回复与互动": "message", "私信": "message", "直播": "video", "分享解析": "arrow-right",
+  "好感度与心情": "heart", "番剧与动态": "star", "视频观看": "video",
+  "推荐与主动行为": "lightning", "总结": "calendar", "自主安排与作息": "clock",
+  "行为调度": "clock", "性格演化": "star", "安全与记忆隔离": "shield",
+  "联网搜索": "search", "图片生成": "sun", "图片识别": "sun",
+  "高级能力": "controller", "兼容与系统": "settings",
 };
 
-function basicGroupFor(key, field) {
-  const group = descriptionMeta(field).group;
-  if (key.startsWith("SUMMARY_") || key.startsWith("GENERATION_")) return "人设与模型";
-  // 四个联动键都要进基础设置：前两个是总开关，后两个是子功能。
-  // 早先只列了总开关，子功能键落到末尾 return null 被丢掉，基础设置页看不见。
-  if (["LINK_COMPANION_ENABLE", "PC_BRIDGE_ENABLE", "LINK_COMPANION_INJECT_WATCH", "LINK_COMPANION_SCHEDULE"].includes(key)) return "联动插件配置";
-  if (/人设|模型可靠性/.test(group) || ["LLM_PROVIDER_ID", "USE_ASTRBOT_PERSONA", "CUSTOM_SYSTEM_PROMPT", "LLM_CIRCUIT_FAILURE_THRESHOLD", "LLM_CIRCUIT_COOLDOWN_SECONDS"].includes(key)) return "人设与模型";
-  if (/性格演化/.test(group) || key.startsWith("EVOLVE_")) return "性格演化";
-  if (/高级·记忆/.test(group) || key.startsWith("EMBED_")) return "Embedding 与记忆";
-  if (key.startsWith("VIDEO_VISION_") || /视频分析/.test(group)) return "视频分析";
-  // 分享解析原先全部落 null，基础设置页一项都看不到；解析卡模板尤其需要能改。
-  if (key.startsWith("PARSE_GATE_")) return "解析门禁";
-  // 本地视频与三种来源的详细程度：每个新键都要有归属，否则落 null 会被基础设置页丢掉
-  if (key.startsWith("ANALYSIS_DEPTH_") || key.startsWith("BILI_LOCAL_VIDEO_")) return "视频观看";
-  if (/分享解析/.test(group) || key.startsWith("BILI_SHARE_PARSE")) return "分享解析";
-  if (key.startsWith("IMAGE_VISION_")) return "图片识别";
-  if (/图片生成/.test(group) || key.startsWith("IMAGE_GEN_")) return "图片生成";
-  if (/联网搜索/.test(group) || key.startsWith("WEB_SEARCH_")) return "联网搜索";
-  if (/总结/.test(group) || key.includes("DAILY") || key.includes("WEEKLY")) return "总结";
-  if (/系统/.test(group) || key.startsWith("COOKIE_")) return "Cookie 与系统";
-  if (/高级/.test(group) || /(API|MODEL|PROVIDER)/.test(key)) return "高级接口";
-  return null;
+function groupIcon(name) {
+  return GROUP_ICONS[name] || "settings";
 }
 
 function renderCacheCard() {
@@ -2668,77 +2667,33 @@ function renderBasics() {
   const allEntries = Object.entries(state.schema).filter(([key, field]) => !assigned.has(key) && !field.deprecated);
   const query = state.settingsSearch.trim().toLowerCase();
   const filtered = allEntries.filter(([key, field]) => {
-    const group = basicGroupFor(key, field);
-    if (!group) return false;
     if (!query) return true;
     return `${key} ${field.description || ""} ${field.hint || ""}`.toLowerCase().includes(query);
   });
-  const groups = Object.fromEntries(BASIC_GROUP_ORDER.map((name) => [name, []]));
-  filtered.forEach(([key, field]) => {
-    const group = basicGroupFor(key, field);
-    if (group) groups[group].push(key);
-  });
-  Object.entries(groups).forEach(([name, keys]) => {
-    const preferred = BASIC_KEY_ORDER[name] || [];
-    keys.sort((left, right) => {
-      const leftIndex = preferred.indexOf(left);
-      const rightIndex = preferred.indexOf(right);
-      if (leftIndex < 0 && rightIndex < 0) return 0;
-      if (leftIndex < 0) return 1;
-      if (rightIndex < 0) return -1;
-      return leftIndex - rightIndex;
-    });
+  const groupNames = [...new Set([...basicGroups(filtered.map(([key]) => key)), "其它"])];
+  const groups = Object.fromEntries(groupNames.map((name) => [name, []]));
+  filtered.forEach(([key]) => {
+    const group = groupLabelOf(key);
+    (groups[group] = groups[group] || []).push(key);
   });
   return `${pageHead("FOUNDATION", "基础设置", "这里只保留完成初始化后很少需要调整的人设、模型和高级能力；常用行为已拆到对应页面。")}
     ${renderEnvironmentCard()}
     ${renderCacheCard()}
     <section class="settings-search card"><span>${icon("search")}</span><input id="settings-search" type="search" value="${esc(state.settingsSearch)}" placeholder="搜索配置名称、说明或 KEY" aria-label="搜索基础设置" />${state.settingsSearch ? `<button data-action="clear-settings-search" type="button">清除</button>` : ""}</section>
     <div class="settings-summary"><span>共 ${allEntries.length} 项长期配置</span><span>当前显示 ${filtered.length} 项</span><span>${state.dirtyKeys.size} 项待保存</span></div>
-    <div class="accordion-list">${BASIC_GROUP_ORDER.map((name, index) => {
+    <div class="accordion-list">${groupNames.map((name, index) => {
       const keys = groups[name];
       if (!keys.length) return "";
-      const iconName = { "联动插件配置": "controller", "人设与模型": "heart", "性格演化": "star", "Embedding 与记忆": "memory-card", "视频分析": "video", "分享解析": "arrow-right", "图片识别": "sun", "图片生成": "sun", "联网搜索": "search", "总结": "calendar", "Cookie 与系统": "settings", "视频观看": "video", "高级接口": "controller" }[name] || "settings";
+      const iconName = groupIcon(name);
       const evolutionToggle = name === "性格演化" && hasKey("ENABLE_PERSONALITY_EVOLUTION") ? `<div class="settings-inline-toggle"><div><strong>旧版每日性格演化</strong><small>实验性功能，建议先关闭并积累几天真实反馈；已有数据会保留。</small></div>${renderControl("ENABLE_PERSONALITY_EVOLUTION", state.schema.ENABLE_PERSONALITY_EVOLUTION)}</div>` : "";
       const evolutionKeys = name === "性格演化" ? keys.filter((key) => key !== "ENABLE_PERSONALITY_EVOLUTION") : keys;
       return `<details class="settings-group card" ${query || index < 2 ? "open" : ""}><summary><span class="section-icon">${icon(iconName)}</span><div><strong>${esc(name)}</strong><small>${evolutionKeys.length + (evolutionToggle ? 1 : 0)} 项配置</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${evolutionToggle}${renderFields(evolutionKeys)}</div></div></details>`;
     }).join("") || `<div class="card empty-search">${icon("search")}<strong>没有匹配的配置</strong><span>换一个关键词试试。</span></div>`}</div>`;
 }
 
-const ALL_CONFIG_GROUPS = ["联动插件配置", "账号与连接", "人设与模型", "回复与互动", "私信", "直播", "分享解析", "好感度与心情", "番剧与动态", "视频观看", "推荐与主动行为", "总结", "自主安排与作息", "行为调度", "性格演化", "安全与记忆隔离", "联网搜索", "高级能力", "网络代理", "兼容与系统"];
 
-const ALL_CONFIG_GROUP_ICONS = {
-  "联动插件配置": "controller", "网络代理": "settings", "账号与连接": "user", "人设与模型": "heart",
-  "回复与互动": "message", "私信": "message",
-  "直播": "video", "分享解析": "arrow-right", "好感度与心情": "heart", "番剧与动态": "star",
-  "视频观看": "video", "推荐与主动行为": "lightning", "总结": "calendar", "自主安排与作息": "clock",
-  "行为调度": "clock", "性格演化": "star", "安全与记忆隔离": "shield", "联网搜索": "search",
-  "高级能力": "controller", "兼容与系统": "settings",
-};
 
-const ALL_CONFIG_TAG_GROUP = {
-  "账号": "账号与连接", "网络代理": "网络代理", "兼容": "兼容与系统",
-  "联动": "联动插件配置",
-  "人设": "人设与模型", "模型可靠性": "人设与模型", "总结模型": "人设与模型", "生成模型": "人设与模型",
-  "回复": "回复与互动", "回复筛选": "回复与互动", "自主查询": "回复与互动",
-  "私信": "私信", "直播": "直播", "直播互动": "直播", "分享解析": "分享解析",
-  "好感度": "好感度与心情", "心情": "好感度与心情", "好感度提示词": "好感度与心情",
-  "番剧": "番剧与动态", "动态": "番剧与动态", "动态发布": "番剧与动态", "关注动态巡视": "番剧与动态", "动态巡视": "番剧与动态",
-  "视频": "视频观看", "主动看视频": "视频观看",
-  "主动行为": "推荐与主动行为", "给主人推荐": "推荐与主动行为", "跨端活动与分享": "推荐与主动行为", "特别关注": "推荐与主动行为",
-  "总结": "总结", "日总结": "总结", "周总结": "总结",
-  "演化": "性格演化", "性格演化": "性格演化",
-  "自主安排": "自主安排与作息", "作息": "自主安排与作息", "固定计划": "自主安排与作息",
-  "行为调度": "行为调度",
-  "安全与工具": "安全与记忆隔离", "记忆隔离": "安全与记忆隔离", "恶意告警": "安全与记忆隔离", "拉黑": "安全与记忆隔离",
-  "联网搜索": "联网搜索", "高级": "高级能力",
-};
 
-function allConfigGroupOf(field = {}) {
-  const tag = descriptionMeta(field).group;
-  if (ALL_CONFIG_TAG_GROUP[tag]) return ALL_CONFIG_TAG_GROUP[tag];
-  const base = String(tag).split("·")[0].trim();
-  return ALL_CONFIG_TAG_GROUP[base] || "兼容与系统";
-}
 
 function renderAllConfig() {
   const query = state.allConfigSearch.trim().toLowerCase();
@@ -2746,16 +2701,17 @@ function renderAllConfig() {
   const matched = query
     ? entries.filter(([key, field]) => `${key} ${field.description || ""} ${field.hint || ""}`.toLowerCase().includes(query))
     : entries;
-  const buckets = new Map(ALL_CONFIG_GROUPS.map((name) => [name, []]));
+  const buckets = new Map(allConfigGroups().map((name) => [name, []]));
   matched.forEach(([key, field]) => {
-    const group = allConfigGroupOf(field);
-    (buckets.get(group) || buckets.get("兼容与系统")).push(key);
+    const group = groupLabelOf(key);
+    if (!buckets.has(group)) buckets.set(group, []);
+    buckets.get(group).push(key);
   });
-  const body = ALL_CONFIG_GROUPS.map((name) => {
+  const body = [...buckets.keys()].map((name) => {
     const keys = buckets.get(name);
     if (!keys.length) return "";
     const dirty = keys.filter((key) => state.dirtyKeys.has(key)).length;
-    return `<details class="settings-group card" ${query || state.allConfigExpanded ? "open" : ""}><summary><span class="section-icon">${icon(ALL_CONFIG_GROUP_ICONS[name] || "settings")}</span><div><strong>${esc(name)}</strong><small>${keys.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(keys)}</div></div></details>`;
+    return `<details class="settings-group card" ${query || state.allConfigExpanded ? "open" : ""}><summary><span class="section-icon">${icon(groupIcon(name))}</span><div><strong>${esc(name)}</strong><small>${keys.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(keys)}</div></div></details>`;
   }).join("");
   return `${pageHead("FULL CONFIG", "全部配置", `插件当前共 ${entries.length} 项配置，按大类折叠在一起；改完统一保存，不用来回切页面。`, state.allConfigExpanded ? button("全部收起", "allconfig-collapse", "arrow-right") : button("全部展开", "allconfig-expand", "menu"))}
     <section class="settings-search card"><span>${icon("search")}</span><input id="allconfig-search" type="search" value="${esc(state.allConfigSearch)}" placeholder="搜索配置名称、说明或 KEY" aria-label="搜索全部配置" />${state.allConfigSearch ? `<button data-action="clear-allconfig-search" type="button">清除</button>` : ""}</section>
@@ -3044,6 +3000,31 @@ function bindConfigControls(root = content) {
       const capabilityCard = control.closest("[data-capability-card]");
       if (field.type === "bool" && capabilityCard) capabilityCard.classList.toggle("is-enabled", Boolean(value));
     });
+  });
+  syncConditions(root);
+}
+
+// 条件显隐：schema 的 condition 表示「这些依赖键都等于期望值时，本字段才生效」。
+// 用内联 display 控制，不走 [hidden]，避免被 .config-field 的 display 规则盖掉。
+function syncConditions(root = content) {
+  if (!root) return;
+  root.querySelectorAll("[data-cond-key]").forEach((node) => {
+    const cond = state.schema[node.dataset.condKey]?.condition;
+    let visible = true;
+    if (cond && typeof cond === "object") {
+      for (const [dep, expected] of Object.entries(cond)) {
+        if (!hasKey(dep)) continue;
+        if (currentValue(dep) !== expected) { visible = false; break; }
+      }
+    }
+    node.style.display = visible ? "" : "none";
+  });
+  // 一组里全被条件挡掉时，整组收起，免得留一个空标题。
+  root.querySelectorAll(".settings-group").forEach((section) => {
+    const fields = section.querySelectorAll(".config-field");
+    if (!fields.length) return;
+    const anyVisible = Array.from(fields).some((node) => node.style.display !== "none");
+    section.style.display = anyVisible ? "" : "none";
   });
 }
 
