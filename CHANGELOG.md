@@ -5,6 +5,8 @@
 
 ## v2.2.0-beta.3 — 2026-12-14
 
+> 新界面还在打磨，这次没带 UI 改动，莫急。本版只有下面两个修复。
+
 ### 修复：ffmpeg 被降成低完整性级别时，视频全部下载失败
 
 - Windows 上若 ffmpeg.exe 所在目录被打上 Low Mandatory Level（DSH 之类的沙箱把目录
