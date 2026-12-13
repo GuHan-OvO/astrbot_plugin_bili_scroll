@@ -40,24 +40,49 @@ class ShareMixin:
         "title", "desc", "content", "text", "summary",
     )
 
-    def _collect_share_text(self, event, include_reply=False):
-        parts = [event.message_str or ""]
+    @staticmethod
+    def _is_reply_component(comp):
+        """这个消息段是不是「引用」。
+
+        三条判据任一成立即可，按可靠性排序：
+        1. ``dict`` 形态且 ``type == "reply"``（OneBot 原始段）；
+        2. 组件的类型标记是 Reply（AstrBot 的 ``ComponentType.Reply``，值 "Reply"，
+           枚举成员的 ``str()`` 形如 ``ComponentType.Reply``，取末段比对）；
+        3. 兜底看类名（历史写法）。
+
+        只看类名会在组件改名/包装后静默失效——那正是「引用被当成正文」的成因。
+        """
         try:
-            raw = getattr(event.message_obj, "raw_message", None)
-            if raw:
-                parts.append(str(raw))
+            if isinstance(comp, dict):
+                return str(comp.get("type", "")).lower() == "reply"
+            kind = getattr(comp, "type", None)
+            if kind is not None:
+                name = getattr(kind, "name", None) or kind
+                if str(name).rsplit(".", 1)[-1].strip().lower() == "reply":
+                    return True
+            return comp.__class__.__name__.lower() == "reply"
         except Exception:
-            pass
+            # 判定失败按「不是引用」处理：退回旧行为，绝不因此丢消息。
+            return False
+
+    def _collect_share_text(self, event, include_reply=False, include_raw=True):
+        """收集可解析的文本。
+
+        ``include_reply=False`` 时跳过 Reply 组件；``include_raw=False`` 时连整段
+        raw 转储也不看——后者用于「只取用户自己发的部分」，避免适配器把被引用
+        内容塞进 raw 时把链接带出来。
+        """
+        parts = [event.message_str or ""]
+        if include_raw:
+            try:
+                raw = getattr(event.message_obj, "raw_message", None)
+                if raw:
+                    parts.append(str(raw))
+            except Exception:
+                pass
         try:
             for comp in getattr(event.message_obj, "message", []) or []:
-                is_reply = (
-                    comp.__class__.__name__.lower() == "reply"
-                    or (
-                        isinstance(comp, dict)
-                        and str(comp.get("type", "")).lower() == "reply"
-                    )
-                )
-                if is_reply and not include_reply:
+                if self._is_reply_component(comp) and not include_reply:
                     continue
                 parts.append(str(comp))
                 if isinstance(comp, dict):
@@ -67,6 +92,25 @@ class ShareMixin:
                 if include_reply:
                     attrs = (*attrs, "message_str")
                 for attr in attrs:
+                    val = getattr(comp, attr, None)
+                    if val:
+                        parts.extend(self._flatten_share_payload(val))
+        except Exception:
+            pass
+        return "\n".join(p for p in parts if p)
+
+    def _collect_quoted_text(self, event):
+        """只收集被引用消息里的内容（用于判断「链接是不是只在引用里」）。"""
+        parts = []
+        try:
+            for comp in getattr(event.message_obj, "message", []) or []:
+                if not self._is_reply_component(comp):
+                    continue
+                parts.append(str(comp))
+                if isinstance(comp, dict):
+                    parts.extend(self._flatten_share_payload(comp))
+                    continue
+                for attr in (*self.MINIAPP_KEYS, "data", "meta", "message_str"):
                     val = getattr(comp, attr, None)
                     if val:
                         parts.extend(self._flatten_share_payload(val))
@@ -815,6 +859,7 @@ class ShareMixin:
         text_override=None,
         trigger_mode="auto",
         show_errors=False,
+        allow_quote=False,
     ):
         # 本地视频先判：它有自己的开关，不该被「B站 链接解析」总开关连坐。
         # 黑白名单与群/私解析模式在 _handle_local_video_share 内部同样生效。
@@ -851,7 +896,13 @@ class ShareMixin:
             msg.startswith("/") or re.match(r"^bili解析(?:\s|$)", msg, re.IGNORECASE)
         ):
             return
-        text = str(text_override) if text_override is not None else self._collect_share_text(event)
+        if text_override is not None:
+            text = str(text_override)
+        elif allow_quote:
+            text = self._collect_share_text(event, include_reply=True)
+        else:
+            # 默认只读用户自己发的部分：引用里的链接不算解析意图。
+            text = self._collect_share_text(event)
         if not text.strip() and trigger_mode in ("manual", "llm"):
             text = self._get_pending_bili_share_text(event)
         if not text.strip():
@@ -873,6 +924,14 @@ class ShareMixin:
             if pending_text:
                 text = pending_text
                 target = await self._extract_bili_share_target(text)
+        if not target and not allow_quote:
+            # 引用正文里的链接：用户没明说就不解析。留一行日志，便于确认
+            # 「引用后没反应」是设计行为而不是漏读。
+            quoted = self._collect_quoted_text(event)
+            if quoted and await self._extract_bili_share_target(quoted):
+                logger.info(
+                    "[BiliBot] 链接只出现在被引用的消息里，未明确要求解析，已跳过"
+                )
         if not target:
             if show_errors:
                 yield event.plain_result("⚠️ 没有识别到有效的B站视频链接、短链或BV号。")

@@ -522,6 +522,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
             text_override=target_text,
             trigger_mode="manual",
             show_errors=True,
+            allow_quote=True,
         ):
             yield result
 

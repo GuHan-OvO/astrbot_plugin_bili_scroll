@@ -343,9 +343,18 @@ def create_tools(plugin):
             event = getattr(getattr(context, "context", None), "event", None)
             if event is None:
                 return "当前工具调用没有关联聊天事件，无法直接发送解析结果。"
-            # 工具仅在 LLM 已判断用户有解析意图后调用；此时才读取引用正文。
-            event_text = plugin._collect_share_text(event, include_reply=True)
-            target = f"{target}\n{event_text}" if target else event_text
+            # 只读用户自己发的部分：引用正文里出现链接不构成解析意图。
+            # 模型确实要解析被引用的视频时，必须显式把链接/BV 传进 target。
+            own_text = plugin._collect_share_text(
+                event, include_reply=False, include_raw=False
+            )
+            recent_markers = {"recent", "上面那个", "上一个", "上一条", "那个"}
+            if target and target.strip().lower() not in recent_markers:
+                text = f"{target}\n{own_text}" if own_text else target
+            else:
+                # 「上面那个」指向本会话最近分享过的视频，而不是引用里的内容。
+                text = own_text or plugin._get_pending_bili_share_text(event)
+            target = text
 
             sent_count = 0
             async for result in plugin._handle_bili_share(
