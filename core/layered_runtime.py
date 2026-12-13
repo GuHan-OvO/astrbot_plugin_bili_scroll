@@ -36,6 +36,9 @@ from .storage import (
 
 _WRITE_TOOLS = {
     "bili_action",
+    "bili_block_user",
+    "bili_post_dynamic",
+    "bili_watch_videos",
     "bili_parse_video",
     "watch_and_share_video_private",
 }
