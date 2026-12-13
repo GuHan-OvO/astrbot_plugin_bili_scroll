@@ -29,9 +29,11 @@ def _install_astrbot_stub():
             get_data_dir=lambda _name: Path(tempfile.mkdtemp(prefix="bilibot-web-test-"))
         )
     web = sys.modules.get("astrbot.api.web") or types.ModuleType("astrbot.api.web")
-    web.error_response = lambda message, status_code=400: {
-        "status": "error", "message": message, "status_code": status_code
-    }
+    # 支持 data=：webui_bridge._failure 会用它在错误响应里带上字段级错误
+    web.error_response = lambda message, status_code=400, data=None: dict(
+        {"status": "error", "message": message, "status_code": status_code},
+        **({"data": data} if data is not None else {}),
+    )
     web.json_response = lambda payload: payload
     web.request = types.SimpleNamespace(json=lambda default=None: default)
     api.star = star

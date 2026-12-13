@@ -677,7 +677,12 @@ const currentValue = (key) => Object.prototype.hasOwnProperty.call(state.draft, 
 
 function unwrap(result) {
   if (result && result.status === "ok" && Object.prototype.hasOwnProperty.call(result, "data")) return result.data;
-  if (result?.status === "error") throw new Error(result.message || "请求失败");
+  if (result?.status === "error") {
+    const error = new Error(result.message || "请求失败");
+    // 后端把「哪几项不合法」放在 data.errors 里，这里带出去给 saveDraft 用
+    if (result.data && Array.isArray(result.data.errors)) error.fieldErrors = result.data.errors;
+    throw error;
+  }
   return result?.data ?? result ?? {};
 }
 
@@ -1335,6 +1340,46 @@ function renderModelSelect(key, label) {
   return `<select class="input" data-config-key="${key}" data-model-select aria-label="${esc(label)}"><option value="">${esc(emptyLabel)}</option>${stale}${body}</select>`;
 }
 
+// 数字输入：空值、非数字、超出范围都不能写进 draft —— 它们提交后会变成 null 或空串，
+// 后端 int() 直接抛异常，最终把 Python 原文弹到界面上。
+function numericBounds(field) {
+  const slider = field && typeof field.slider === "object" && field.slider ? field.slider : {};
+  const rawMin = field && field.min !== undefined && field.min !== null ? field.min : slider.min;
+  const rawMax = field && field.max !== undefined && field.max !== null ? field.max : slider.max;
+  return {
+    min: Number.isFinite(Number(rawMin)) ? Number(rawMin) : null,
+    max: Number.isFinite(Number(rawMax)) ? Number(rawMax) : null,
+  };
+}
+
+function parseNumericInput(field, raw) {
+  const text = String(raw === null || raw === undefined ? "" : raw).trim();
+  if (!text) return { ok: false, message: "不能留空" };
+  const isFloat = field.type === "float";
+  if (!isFloat && !/^[+-]?\d+$/.test(text)) return { ok: false, message: "只能填整数" };
+  const value = isFloat ? Number.parseFloat(text) : Number.parseInt(text, 10);
+  if (!Number.isFinite(value)) return { ok: false, message: isFloat ? "只能填数字" : "只能填整数" };
+  const bounds = numericBounds(field);
+  if (bounds.min !== null && value < bounds.min) return { ok: false, message: "不能小于 " + bounds.min };
+  if (bounds.max !== null && value > bounds.max) return { ok: false, message: "不能大于 " + bounds.max };
+  return { ok: true, value };
+}
+
+function setFieldError(key, message) {
+  document.querySelectorAll('[data-error-for="' + key + '"]').forEach((node) => {
+    node.textContent = message || "";
+    node.hidden = !message;
+  });
+}
+
+function clearFieldErrors() {
+  document.querySelectorAll("[data-error-for]").forEach((node) => {
+    node.textContent = "";
+    node.hidden = true;
+  });
+  document.querySelectorAll(".is-invalid").forEach((node) => node.classList.remove("is-invalid"));
+}
+
 function renderControl(key, field = {}, compact = false) {
   const value = currentValue(key);
   const type = field.type || "string";
@@ -1378,6 +1423,7 @@ function renderField(key, options = {}) {
   return `<div class="config-field ${isBool ? "is-switch" : ""} ${options.tile ? "is-tile" : ""}"${conditionAttr}>
     <div class="field-copy"><label>${esc(options.label || meta.label)}</label>${field.hint ? `<p>${esc(field.hint)}</p>` : options.hint ? `<p>${esc(options.hint)}</p>` : ""}</div>
     <div class="field-control">${renderControl(key, field, options.compact)}</div>
+    <p class="field-error" data-error-for="${esc(key)}" hidden></p>
   </div>`;
 }
 
@@ -2965,11 +3011,37 @@ function bindConfigControls(root = content) {
       let value;
       if (field.type === "bool") value = control.checked;
       else if (control.dataset.hourConfig) {
-        value = control.value ? Number.parseInt(control.value.split(":")[0], 10) : "";
-        if (value !== "" && Number.isFinite(value)) control.value = `${String(value).padStart(2, "0")}:00`;
-      } else if (field.type === "list") value = control.value.split(/[\n,，]/).map((item) => item.trim()).filter(Boolean);
-      else if (field.type === "int") value = control.value === "" ? "" : Number.parseInt(control.value, 10);
-      else if (field.type === "float") value = control.value === "" ? "" : Number.parseFloat(control.value);
+        // 时间被清空时保留原值，不要把空串写进 draft（提交后会是 null）
+        if (!control.value) return;
+        value = Number.parseInt(control.value.split(":")[0], 10);
+        if (Number.isFinite(value)) control.value = `${String(value).padStart(2, "0")}:00`;
+      } else if (field.type === "list") {
+        const items = control.value.split(/[\n,，]/).map((item) => item.trim()).filter(Boolean);
+        // schema 给了 item_pattern 就逐项校验：时间、时间段、池权重这类格式写错，原本看不出来
+        const pattern = field.item_pattern ? new RegExp(field.item_pattern) : null;
+        if (pattern) {
+          const bad = items.filter((item) => !pattern.test(item));
+          if (bad.length) {
+            setFieldError(key, `${bad.length} 项格式不对（应为 ${field.item_hint || "规定格式"}），例如 ${bad[0]}`);
+            control.classList.add("is-invalid");
+            return;
+          }
+        }
+        setFieldError(key, "");
+        control.classList.remove("is-invalid");
+        value = items;
+      }
+      else if (field.type === "int" || field.type === "float") {
+        const parsed = parseNumericInput(field, control.value);
+        if (!parsed.ok) {
+          setFieldError(key, parsed.message);
+          control.classList.add("is-invalid");
+          return;
+        }
+        setFieldError(key, "");
+        control.classList.remove("is-invalid");
+        value = parsed.value;
+      }
       else value = control.value;
       if (control.dataset.rangeBound) {
         const row = control.closest(".admin-range-row");
@@ -3760,6 +3832,7 @@ async function saveDraft() {
   const body = Object.fromEntries(keys.map((key) => [key, state.draft[key]]));
   const refreshSchedule = keys.some((key) => SCHEDULE_REGEN_KEYS.has(key));
   state.isSaving = true;
+  clearFieldErrors();
   updateSaveDock();
   try {
     if (keys.length) {
@@ -3815,7 +3888,23 @@ async function saveDraft() {
   } catch (error) {
     state.isSaving = false;
     updateSaveDock();
-    toast("保存失败", error.message || "请检查输入值", "error");
+    const fieldErrors = Array.isArray(error.fieldErrors) ? error.fieldErrors : [];
+    if (fieldErrors.length) {
+      // 逐项标红并滚到第一处，用户不用在近 300 项里自己找
+      fieldErrors.forEach((item) => {
+        if (!item || !item.key) return;
+        setFieldError(item.key, item.message || "值不合法");
+        const control = document.querySelector(`[data-config-key="${item.key}"]`);
+        if (control) control.classList.add("is-invalid");
+      });
+      const firstKey = fieldErrors[0].key;
+      const firstControl = document.querySelector(`[data-config-key="${firstKey}"]`);
+      if (firstControl && typeof firstControl.scrollIntoView === "function") firstControl.scrollIntoView({ block: "center", behavior: "smooth" });
+      const extra = fieldErrors.length > 1 ? `，另有 ${fieldErrors.length - 1} 项` : "";
+      toast("保存失败", `${firstKey}：${fieldErrors[0].message || "值不合法"}${extra}`, "error");
+    } else {
+      toast("保存失败", error.message || "请检查输入值", "error");
+    }
   }
 }
 

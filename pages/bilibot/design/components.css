@@ -2428,3 +2428,19 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   border-radius: 50%;
   vertical-align: -1px;
 }
+
+/* 数字输入校验失败时的行内提示（app.js 的 parseNumericInput / setFieldError） */
+.field-error {
+  margin: 6px 0 0;
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.field-error[hidden] {
+  display: none;
+}
+.input.is-invalid,
+.number-stepper .input.is-invalid {
+  border-color: var(--red);
+  box-shadow: 0 0 0 2px var(--red-soft);
+}

@@ -109,8 +109,8 @@ def _response(data: Any = None, message: str | None = None):
     return json_response(payload)
 
 
-def _failure(message: str, status_code: int = 400):
-    return error_response(message, status_code=status_code)
+def _failure(message: str, status_code: int = 400, data: Any = None):
+    return error_response(message, status_code=status_code, data=data)
 
 
 def _bind(plugin: Any, handler: Handler):
@@ -344,6 +344,22 @@ def _today_entries(items: Any, *fields: str) -> list[dict[str, Any]]:
     return result
 
 
+def _numeric_bounds(field: dict[str, Any]) -> tuple[Any, Any]:
+    """取数字键的上下限：优先 min/max，没有就回退到 slider 的 min/max。
+
+    有 12 个键只有 slider（POLL_INTERVAL、VIDEO_VISION_FPS、IMAGE_GEN_* 等），
+    过去后端只读 min/max，这些键在服务端零校验，能存进 0 甚至负数。
+    """
+    slider = field.get("slider") if isinstance(field.get("slider"), dict) else {}
+    lower = field.get("min")
+    upper = field.get("max")
+    if lower is None:
+        lower = slider.get("min")
+    if upper is None:
+        upper = slider.get("max")
+    return lower, upper
+
+
 def _coerce_config_value(key: str, field: dict[str, Any], value: Any) -> Any:
     field_type = field.get("type", "string")
     if field_type == "bool":
@@ -353,11 +369,21 @@ def _coerce_config_value(key: str, field: dict[str, Any], value: Any) -> Any:
     elif field_type == "int":
         if isinstance(value, bool):
             raise ValueError(f"{key} 必须是整数")
-        result = int(value)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise ValueError(f"{key} 不能留空，必须填整数")
+        try:
+            result = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} 必须是整数") from None
     elif field_type == "float":
         if isinstance(value, bool):
             raise ValueError(f"{key} 必须是数字")
-        result = float(value)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise ValueError(f"{key} 不能留空，必须填数字")
+        try:
+            result = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} 必须是数字") from None
     elif field_type == "list":
         if isinstance(value, str):
             result = [part.strip() for part in re.split(r"[,，\n]", value) if part.strip()]
@@ -365,6 +391,13 @@ def _coerce_config_value(key: str, field: dict[str, Any], value: Any) -> Any:
             result = [str(item).strip() for item in value if str(item).strip()]
         else:
             raise ValueError(f"{key} 必须是列表")
+        pattern = field.get("item_pattern")
+        if pattern:
+            matcher = re.compile(str(pattern))
+            bad = [item for item in result if not matcher.match(item)]
+            if bad:
+                expect = field.get("item_hint") or "规定格式"
+                raise ValueError(f"{key} 有 {len(bad)} 项格式不对（应为 {expect}），例如 {bad[0]}")
     elif field_type in {"string", "text"}:
         result = "" if value is None else str(value)
     else:
@@ -373,10 +406,11 @@ def _coerce_config_value(key: str, field: dict[str, Any], value: Any) -> Any:
     if options and result not in options:
         raise ValueError(f"{key} 的值不在允许范围内")
     if field_type in {"int", "float"}:
-        if field.get("min") is not None and result < field["min"]:
-            raise ValueError(f"{key} 不能小于 {field['min']}")
-        if field.get("max") is not None and result > field["max"]:
-            raise ValueError(f"{key} 不能大于 {field['max']}")
+        lower, upper = _numeric_bounds(field)
+        if lower is not None and result < lower:
+            raise ValueError(f"{key} 不能小于 {lower}")
+        if upper is not None and result > upper:
+            raise ValueError(f"{key} 不能大于 {upper}")
     return result
 
 
@@ -1065,6 +1099,7 @@ async def handle_save_config(plugin: Any):
         schema = _load_schema()
         updates: dict[str, Any] = {}
         skipped: list[str] = []
+        errors: list[dict[str, str]] = []
         for key, value in body.items():
             if key in PROTECTED_CONFIG_KEYS:
                 return _failure(f"{key} 只能通过账号连接页面更新")
@@ -1079,7 +1114,14 @@ async def handle_save_config(plugin: Any):
                 if key == "PROXY_URL":
                     updates[key] = normalize_proxy_url(updates[key])
             except (TypeError, ValueError) as exc:
-                return _failure(str(exc))
+                # 收集而不是就地返回：只报第一处的话，用户不知道还有几项也有问题
+                errors.append({"key": key, "message": str(exc)})
+                continue
+        if errors:
+            message = errors[0]["message"]
+            if len(errors) > 1:
+                message += f"（另有 {len(errors) - 1} 项不合法）"
+            return _failure(message, data={"errors": errors})
         if updates.get("ENABLE_OWNER_RECOMMEND") is True and str(_config_value(plugin, "RECOMMEND_OWNER_DELIVERY", "private_message")).lower() == "off":
             updates.setdefault("RECOMMEND_OWNER_DELIVERY", "private_message")
         for min_key, max_key, label in AUTONOMOUS_RANGE_PAIRS:

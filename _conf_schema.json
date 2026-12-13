@@ -1271,6 +1271,8 @@
   "PROACTIVE_POOL_WEIGHTS": {
     "description": "【主动看视频·来源】各视频池的取用权重",
     "type": "list",
+    "item_pattern": "^.+:\\d+(\\.\\d+)?$",
+    "item_hint": "池名:权重，例如 popular:3",
     "default": [],
     "hint": "形如 popular:3,rcmd:1，值越大留的候选越多；留空表示各池等权。只影响候选量，不改变已配置的池种类。",
     "condition": {
@@ -1634,6 +1636,8 @@
   "SPECIAL_FOLLOW_FIXED_TIMES": {
     "description": "【特别关注】固定触发时间（fixed模式生效）",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM，例如 12:00",
     "default": [
       "12:00",
       "20:00"
@@ -2314,6 +2318,8 @@
   "FIXED_PROACTIVE_WINDOWS": {
     "description": "【固定计划】主动浏览时间段",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}\\s*-\\s*\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM-HH:MM，例如 10:00-11:30",
     "default": [
       "10:00-11:30",
       "19:00-21:00"
@@ -2326,6 +2332,8 @@
   "FIXED_PROACTIVE_TIMES": {
     "description": "【固定计划】主动浏览准确时刻",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM，例如 10:30",
     "default": [
       "10:30",
       "19:30"
@@ -2338,6 +2346,8 @@
   "FIXED_DYNAMIC_TIMES": {
     "description": "【固定计划】发布动态准确时刻",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM，例如 18:30",
     "default": [
       "18:30"
     ],
@@ -2349,6 +2359,8 @@
   "FIXED_DYNAMIC_WATCH_TIMES": {
     "description": "【固定计划】关注动态巡视准确时刻",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM，例如 11:30",
     "default": [
       "11:30",
       "20:30"
@@ -2361,6 +2373,8 @@
   "FIXED_BANGUMI_TIMES": {
     "description": "【固定计划】追番准确时刻",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM，例如 21:00",
     "default": [
       "21:00"
     ],
@@ -2372,6 +2386,8 @@
   "FIXED_SPECIAL_FOLLOW_TIMES": {
     "description": "【固定计划】特别关注巡视准确时刻",
     "type": "list",
+    "item_pattern": "^\\d{1,2}:\\d{2}$",
+    "item_hint": "HH:MM，例如 12:00",
     "default": [
       "12:00",
       "20:00"
