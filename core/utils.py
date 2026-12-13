@@ -136,9 +136,57 @@ class UtilsMixin:
         return data
 
     # ── 外部命令 ──
+    _INTEGRITY_HEAL_INTERVAL = 600
+    """Windows：同一可执行文件的完整性标签自检间隔（秒）。"""
+
+    def _heal_command_integrity(self, path):
+        """ffmpeg/ffprobe 若被降成 Low IL，就恢复成 Medium。
+
+        为什么需要：沙箱把目录打成 Low Mandatory Level 后，目录里的 exe 全部
+        以 Low 完整性运行，写不了普通用户目录。表现是下载能下、合并音视频必失败
+        （`Error opening output files: Permission denied`），而且只改目录权限
+        看不出来。这里在取到路径时顺手修一次，10 分钟内不重复检查。
+
+        只在 Windows 生效；任何异常都静默，绝不打断主流程。
+        """
+        if os.name != "nt" or not path:
+            return
+        try:
+            now = time.time()
+            checked = getattr(self, "_cmd_integrity_checked", None)
+            if checked is None:
+                checked = self._cmd_integrity_checked = {}
+            if now - float(checked.get(path, 0) or 0) < self._INTEGRITY_HEAL_INTERVAL:
+                return
+            checked[path] = now
+            listing = subprocess.run(
+                ["icacls", path],
+                capture_output=True, text=True, timeout=10,
+            )
+            text = f"{listing.stdout or ''}{listing.stderr or ''}"
+            if "Low Mandatory Level" not in text:
+                return
+            fix = subprocess.run(
+                ["icacls", path, "/setintegritylevel", "Medium"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if fix.returncode == 0:
+                logger.warning(
+                    f"[BiliBot] {os.path.basename(path)} 处于 Low 完整性级别"
+                    "（写不了下载目录），已自动恢复为 Medium"
+                )
+            else:
+                logger.warning(
+                    f"[BiliBot] {os.path.basename(path)} 处于 Low 完整性级别且自动恢复失败，"
+                    f"下载后处理可能报 Permission denied：{(fix.stderr or '').strip()[:120]}"
+                )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 完整性标签自检失败（忽略）：{exc}")
+
     def _find_command(self, command_name):
         found = shutil.which(command_name)
         if found:
+            self._heal_command_integrity(found)
             return found
         names = [command_name]
         if os.name == "nt" and not command_name.lower().endswith(".exe"):
@@ -159,6 +207,7 @@ class UtilsMixin:
             for name in names:
                 path = os.path.join(folder, name)
                 if os.path.isfile(path) and os.access(path, os.X_OK):
+                    self._heal_command_integrity(path)
                     return path
         return None
 
