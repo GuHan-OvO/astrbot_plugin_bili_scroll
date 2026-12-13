@@ -121,6 +121,9 @@ class LLMMixin:
         concurrent background jobs cannot create a request burst while
         the provider is recovering.
         """
+        threshold, _ = self._llm_circuit_settings()
+        if threshold <= 0:
+            return "disabled"
 
         should_log = False
         skip_reason = ""

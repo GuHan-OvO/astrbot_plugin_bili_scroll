@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from typing import Any, Callable
 
 from .config import MEMORY_OUTBOX_FILE
@@ -59,6 +60,16 @@ class MemoryOutbox:
             return {"entries": []}
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             return {"entries": []}
+        # 老数据没有稳定身份：按条目补一次 uid 并落盘。flush 之后只按 uid 合并，
+        # 否则重复 key（尤其 key=""）会互相覆盖（见复查 B2B3 R-1）。
+        missing = [
+            item for item in data["entries"]
+            if isinstance(item, dict) and not item.get("uid")
+        ]
+        for item in missing:
+            item["uid"] = uuid.uuid4().hex
+        if missing:
+            self._save(data)
         return data
 
     def _save(self, data: dict) -> None:
@@ -94,6 +105,7 @@ class MemoryOutbox:
             "state": "pending",
             "attempts": 0,
             "last_error": str(error)[:200],
+            "uid": uuid.uuid4().hex,
             "created": _now(),
             "updated": _now(),
         })
@@ -146,7 +158,7 @@ class MemoryOutbox:
             return result
         outcomes: dict[str, tuple[bool, str]] = {}
         for item in targets:
-            key = str(item.get("key") or "")
+            key = str(item.get("uid") or item.get("key") or "")
             result["tried"] += 1
             error = ""
             try:
@@ -159,7 +171,7 @@ class MemoryOutbox:
         # 合并进「投递结束后」的最新磁盘状态：期间新入队的条目不在 outcomes 里，原样保留。
         fresh = self._load()
         for item in fresh["entries"]:
-            key = str(item.get("key") or "")
+            key = str(item.get("uid") or item.get("key") or "")
             if key not in outcomes:
                 continue
             ok, error = outcomes[key]

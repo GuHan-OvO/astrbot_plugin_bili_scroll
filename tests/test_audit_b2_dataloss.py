@@ -68,6 +68,46 @@ class OutboxFlushTests(unittest.TestCase):
             asyncio.run(self.box.flush(sender))
         self.assertEqual(self._entries()["k1"]["state"], "dead_letter")
 
+    def test_重复空key不会互相覆盖(self):
+        # mc_bridge 在缺 rpid/bvid/msg_key 时会产出 key=""，两条空 key 必须各自独立跟踪
+        self.box.enqueue("persona_life", {"content": "第一条"}, key="")
+        self.box.enqueue("persona_life", {"content": "第二条"}, key="")
+        seen = []
+
+        async def sender(kind, payload):
+            seen.append(payload["content"])
+            return payload["content"] == "第二条"
+
+        result = asyncio.run(self.box.flush(sender))
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(result["failed"], 1)
+        states = sorted(item["state"] for item in self.box._load()["entries"])
+        self.assertEqual(states, ["retry", "sent"], "失败的那条被另一条空 key 的 sent 覆盖了")
+
+    def test_旧sent记录不被后续失败改写(self):
+        import json
+
+        path = self.box.path
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"entries": [
+                {"key": "k", "kind": "persona_life", "payload": {"content": "旧的"},
+                 "state": "sent", "attempts": 1, "created": "2026-01-01 00:00:00",
+                 "updated": "2026-01-01 00:00:00"},
+                {"key": "k", "kind": "persona_life", "payload": {"content": "新的"},
+                 "state": "pending", "attempts": 0, "created": "2026-01-01 00:01:00",
+                 "updated": "2026-01-01 00:01:00"},
+            ]}, handle, ensure_ascii=False)
+
+        async def sender(kind, payload):
+            return False
+
+        asyncio.run(self.box.flush(sender))
+        entries = self.box._load()["entries"]
+        old = next(e for e in entries if e["payload"]["content"] == "旧的")
+        new = next(e for e in entries if e["payload"]["content"] == "新的")
+        self.assertEqual(old["state"], "sent", "旧的已发送记录被后续失败改写了")
+        self.assertEqual(new["state"], "retry")
+
     def test_异常也计入失败且留下错误(self):
         self.box.enqueue("persona_life", {"content": "x"}, key="k1")
 
