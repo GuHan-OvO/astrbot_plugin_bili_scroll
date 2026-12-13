@@ -991,6 +991,13 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
         }
         self._save_json(block_file, block_log)
 
+    def _private_sender_blocked(self, mid):
+        """本地黑名单判定。评论走 reply.py、直播走 live_danmaku.py，私信此前只写不读。"""
+        block_log = self._load_json(os.path.join(DATA_DIR, "block_log.json"), {})
+        if not isinstance(block_log, dict):
+            return False
+        return str(mid or "") in block_log
+
     async def _apply_private_reply_result(self, message, result, thread_id=None):
         if not result.get("_protocol_validated") or result.get("decision") != "reply":
             return False
@@ -1297,6 +1304,13 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                 f"[BiliBot] 私信事件运行时去重：{message['msg_key']} ({claim.reason})"
             )
             return True
+        if self._private_sender_blocked(mid) and not self._private_sender_protected(mid):
+            logger.info(f"[BiliBot] 私信发送者在本地黑名单内，不再回复：{username}({mid})")
+            await self.event_runtime.transition(
+                claim.event_key, EventState.IGNORED, "blocked_user"
+            )
+            return True
+
         decision = assess_private_message(content, trusted_domains)
         if decision.should_block:
             if self._private_sender_protected(mid):

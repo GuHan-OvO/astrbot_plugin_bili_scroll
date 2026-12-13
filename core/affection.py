@@ -10,6 +10,9 @@ from .config import (
     USER_PROFILE_FILE,
 )
 
+# 单字关键词（滚/死）只按「独立成词」判定；这几个字符围在两侧不算词内容。
+_EDGE_PUNCT = " \t\r\n，。！？、；：,.!?;:~～…—-"
+
 
 class AffectionMixin:
     """好感度、画像、安全、心情。"""
@@ -96,7 +99,24 @@ class AffectionMixin:
     # ── 安全 ──
     @staticmethod
     def _is_blocked(text):
-        return any(kw in text for kw in BLOCK_KEYWORDS)
+        """恶意关键词判定。
+
+        多字词按子串匹配；单字词（滚/死）必须独立成词——裸子串会把「笑死我了」
+        「滚动的字幕」这类正常评论整条吞掉（见审计 A5-04）。
+        """
+        raw = str(text or "")
+        if not raw:
+            return False
+        for kw in BLOCK_KEYWORDS:
+            if not kw:
+                continue
+            if len(kw) > 1:
+                if kw in raw:
+                    return True
+                continue
+            if raw.strip(_EDGE_PUNCT) == kw:
+                return True
+        return False
 
     async def _block_user(self, mid):
         try:

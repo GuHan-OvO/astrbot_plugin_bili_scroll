@@ -215,7 +215,13 @@ def create_tools(plugin):
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
             keyword = kwargs.get("keyword", "")
             user_id = kwargs.get("user_id", "") or None
-            results = await plugin._search_memories(keyword, limit=5, memory_types={"chat"}, user_id=user_id, score_threshold=0.5)
+            scope, caller_id = plugin._recall_caller_identity(getattr(getattr(context, "context", None), "event", None))
+            if scope != "admin":
+                # 非管理员只能看自己的对话记忆：模型给的 user_id 不可信，一律用真实发言人
+                user_id = caller_id or ""
+                if not user_id:
+                    return f"没有找到与「{keyword}」相关的对话记忆。"
+            results = await plugin._search_memories(keyword, limit=5, memory_types={"chat"}, user_id=user_id, score_threshold=0.5, reader_scope=scope)
             if not results:
                 return f"没有找到与「{keyword}」相关的对话记忆。"
             return "对话记忆:\n" + "\n".join(f"{i}. {r}" for i, r in enumerate(results, 1))

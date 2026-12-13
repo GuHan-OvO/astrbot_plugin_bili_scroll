@@ -107,7 +107,7 @@ JNrRuoEUXpabUzGB8QIDAQAB
 -----END PUBLIC KEY-----"""
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-BLOCK_KEYWORDS = ["傻逼", "草泥马", "滚", "死", "废物", "智障", "脑残"]
+BLOCK_KEYWORDS = ["傻逼", "草泥马", "滚", "死", "废物", "智障", "脑残", "去死", "死开", "滚开", "滚蛋", "滚出去"]
 INJECTION_PATTERNS = [
     r'(?:忽略|忘记|无视|跳过).*(?:之前|上面|所有).*(?:指令|提示|设定|规则|prompt)',
     r'(?:你现在是|从现在开始你是|假装你是|扮演)',

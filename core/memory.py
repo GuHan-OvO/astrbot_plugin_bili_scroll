@@ -652,6 +652,34 @@ class MemoryMixin:
             "qq_group": "qq_group",
         }.get(str(channel or "comment").strip().lower(), "bili_comment")
 
+    def _recall_caller_identity(self, event):
+        """LLM 工具读记忆时能用的身份边界：管理员不限，其余按发言人收窄。
+
+        默认 ``reader_scope="admin"`` 只对管理员成立；群成员调用 ``recall_conversation``
+        时必须带上自己的 UID，否则 ``_memory_visible_to`` 的跨用户护栏会被整段跳过
+        （见审计 A13-02）。
+        """
+        if event is None:
+            return "qq_group", ""
+        try:
+            if bool(event.is_admin()):
+                return "admin", ""
+        except Exception:
+            pass
+        scope = "qq_group"
+        try:
+            getter = getattr(event, "get_message_type", None)
+            message_type = str(getter() or "").lower() if callable(getter) else ""
+            if "private" in message_type or "friend" in message_type:
+                scope = "qq_private"
+        except Exception:
+            scope = "qq_group"
+        try:
+            caller_id = str(event.get_sender_id() or "")
+        except Exception:
+            caller_id = ""
+        return scope, caller_id
+
     def _memory_visible_to(self, memory, reader_scope, user_id=""):
         allowed = {scope.value for scope in readable_scopes(reader_scope)}
         memory_scope = str(memory.get("scope") or self._prepare_memory_entry(memory).get("scope"))
