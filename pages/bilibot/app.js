@@ -758,6 +758,7 @@ function setDraft(key, value) {
   else state.dirtyKeys.add(key);
   updateSaveDock();
   syncConditions();
+  refreshRowUndo();
 }
 
 function toast(title, message = "", type = "success") {
@@ -933,8 +934,13 @@ function updateSaveDock() {
     return;
   }
   const pending = state.isSaving;
+  // 被条件隐藏的脏项：改完再关掉总开关，那几项就从界面上「消失」了，保存条要提一句
+  const hiddenDirty = [...state.dirtyKeys].filter((key) => {
+    const node = content.querySelector(`[data-cond-key="${key}"]`);
+    return Boolean(node) && node.style.display === "none";
+  }).length;
   saveDock.innerHTML = `<div class="save-dock-inner ${pending ? "is-saving" : ""}" aria-live="polite" aria-busy="${pending}">
-    <div class="save-dock-copy"><strong>${pending ? "正在保存并刷新计划" : `${pendingChanges} 项修改待保存`}</strong><span>${pending ? "正在写入配置与日程，请稍候" : "配置与事件环修改会一起写入"}</span></div>
+    <div class="save-dock-copy"><strong>${pending ? "正在保存并刷新计划" : `${pendingChanges} 项修改待保存`}</strong><span>${pending ? "正在写入配置与日程，请稍候" : hiddenDirty ? `配置与事件环修改会一起写入；其中 ${hiddenDirty} 项当前条件不生效` : "配置与事件环修改会一起写入"}</span></div>
     <button class="button soft" data-action="discard" type="button" ${pending ? "disabled" : ""}>放弃</button>
     <button class="button primary" data-action="save" type="button" ${pending ? "disabled" : ""}>${pending ? `<i class="dock-spinner"></i>处理中` : `${icon("save")}保存修改`}</button>
   </div>`;
@@ -968,7 +974,7 @@ async function loadBase() {
   if (!isPreview && bridge?.ready) await bridge.ready();
   const extensionDiscovery = apiGet("extensions").catch(() => []);
   const [schema, config, stats, persona, configGroups] = await Promise.all([
-    apiGet("config/schema"), apiGet("config"), apiGet("stats"), apiGet("persona/state"), apiGet("config/groups"),
+    apiGet("config/schema"), apiGet("config"), apiGet("stats"), apiGet("persona/state"), apiGet("config/groups").catch(() => null),
   ]);
   state.schema = schema || {};
   state.config = config || {};
@@ -976,6 +982,8 @@ async function loadBase() {
   state.stats = stats || {};
   state.persona = persona || {};
   state.configGroups = configGroups && typeof configGroups === "object" ? configGroups : null;
+  // 分组读取失败不该拖垮整页：降级成「其它」，并明确告诉用户
+  if (!state.configGroups) toast("分组信息没读到", "配置项会临时归到「其它」，刷新页面可重试", "error");
   groupLabelCache = null;
   const setExtensions = (extensions) => {
     state.extensions = Array.isArray(extensions) ? extensions.filter((item) => item && item.enabled !== false) : [];
@@ -1278,6 +1286,12 @@ function isSensitive(key) {
   return key === "PROXY_URL" || /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|SESSDATA|JCT)/i.test(key);
 }
 
+// 时间列表统一去重并按时间升序：此前加两条 10:30 会一起保存，顺序也完全按点选顺序
+function normalizeTimes(values) {
+  const unique = [...new Set((Array.isArray(values) ? values : []).map((item) => String(item || "").trim()).filter(Boolean))];
+  return unique.sort((left, right) => left.localeCompare(right));
+}
+
 function renderTimeList(key, value, label) {
   const values = (Array.isArray(value) ? value : []).filter((item) => /^\d{1,2}:\d{2}$/.test(String(item)));
   return `<div class="time-list" data-time-list="${key}">${values.map((item, index) => `<div class="time-row"><input class="input time-input" data-time-index="${index}" type="time" value="${esc(item)}" aria-label="${esc(label)} ${index + 1}" /><button class="time-remove" data-time-remove="${index}" type="button" aria-label="删除 ${esc(item)}">−</button></div>`).join("")}<button class="time-add" data-time-add="${key}" type="button">${icon("clock")}添加时间</button></div>`;
@@ -1365,6 +1379,21 @@ function parseNumericInput(field, raw) {
   return { ok: true, value };
 }
 
+// 单键撤销：改错了不必整页放弃
+function undoSingle(key) {
+  if (Object.prototype.hasOwnProperty.call(state.draft, key)) delete state.draft[key];
+  state.dirtyKeys.delete(key);
+  updateSaveDock();
+  renderCurrentPage();
+  toast("已撤销", `${key} 已恢复为上次保存的值`);
+}
+
+function refreshRowUndo() {
+  document.querySelectorAll("[data-undo-key]").forEach((node) => {
+    node.hidden = !state.dirtyKeys.has(node.dataset.undoKey);
+  });
+}
+
 function setFieldError(key, message) {
   document.querySelectorAll('[data-error-for="' + key + '"]').forEach((node) => {
     node.textContent = message || "";
@@ -1421,7 +1450,7 @@ function renderField(key, options = {}) {
     ? ` data-cond-key="${esc(key)}"`
     : "";
   return `<div class="config-field ${isBool ? "is-switch" : ""} ${options.tile ? "is-tile" : ""}"${conditionAttr}>
-    <div class="field-copy"><label>${esc(options.label || meta.label)}</label>${field.hint ? `<p>${esc(field.hint)}</p>` : options.hint ? `<p>${esc(options.hint)}</p>` : ""}</div>
+    <div class="field-copy"><label>${esc(options.label || meta.label)}<button class="row-undo" data-undo-key="${esc(key)}" type="button" title="撤销这一项" aria-label="撤销这一项" hidden>↺</button></label>${field.hint ? `<p>${esc(field.hint)}</p>` : options.hint ? `<p>${esc(options.hint)}</p>` : ""}</div>
     <div class="field-control">${renderControl(key, field, options.compact)}</div>
     <p class="field-error" data-error-for="${esc(key)}" hidden></p>
   </div>`;
@@ -3074,6 +3103,14 @@ function bindConfigControls(root = content) {
     });
   });
   syncConditions(root);
+  root.querySelectorAll("[data-undo-key]").forEach((node) => {
+    node.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      undoSingle(node.dataset.undoKey);
+    });
+  });
+  refreshRowUndo();
 }
 
 // 条件显隐：schema 的 condition 表示「这些依赖键都等于期望值时，本字段才生效」。
@@ -3620,12 +3657,12 @@ function bindContent() {
   bindStepperControls(content);
   content.querySelectorAll("[data-time-list]").forEach((list) => {
     const key = list.dataset.timeList;
-    const commit = () => setDraft(key, [...list.querySelectorAll("[data-time-index]")].map((node) => node.value).filter(Boolean));
+    const commit = () => setDraft(key, normalizeTimes([...list.querySelectorAll("[data-time-index]")].map((node) => node.value)));
     list.querySelectorAll("[data-time-index]").forEach((node) => node.addEventListener("change", commit));
     list.querySelectorAll("[data-time-remove]").forEach((node) => node.addEventListener("click", () => {
       const values = [...list.querySelectorAll("[data-time-index]")].map((input) => input.value).filter(Boolean);
       values.splice(num(node.dataset.timeRemove), 1);
-      setDraft(key, values);
+      setDraft(key, normalizeTimes(values));
       renderCurrentPage();
     }));
   });
@@ -3633,7 +3670,7 @@ function bindContent() {
     const key = node.dataset.timeAdd;
     const values = Array.isArray(currentValue(key)) ? [...currentValue(key)] : [];
     values.push("12:00");
-    setDraft(key, values);
+    setDraft(key, normalizeTimes(values));
     renderCurrentPage();
   }));
   const search = content.querySelector("#settings-search");

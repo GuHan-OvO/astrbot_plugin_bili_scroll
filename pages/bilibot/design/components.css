@@ -2444,3 +2444,22 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   border-color: var(--red);
   box-shadow: 0 0 0 2px var(--red-soft);
 }
+
+/* 单键撤销按钮：只在字段被改过时显示（app.js 的 refreshRowUndo） */
+.field-copy label .row-undo {
+  margin-left: 6px;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.field-copy label .row-undo:hover {
+  opacity: 1;
+}
+.row-undo[hidden] {
+  display: none;
+}

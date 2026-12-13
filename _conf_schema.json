@@ -60,7 +60,7 @@
     "description": "【账号】主人 QQ 私聊 UMO（跨端推送用）",
     "type": "string",
     "default": "",
-    "hint": "用于当前活动同步和 QQ 推荐分享；在主人 QQ 私聊中执行 /biliUMO 可取得该值。"
+    "hint": "跨端活动同步和 QQ 推荐分享会发到这里。UMO 是 AstrBot 的「会话标识」，格式是「平台:消息类型:会话号」，例如 aiocqhttp:FriendMessage:123456789 —— 不是 QQ 号本身。在主人的 QQ 私聊里发 /biliUMO 会自动填入。"
   },
   "LINK_COMPANION_INJECT_WATCH": {
     "description": "【联动】把看过的视频写进她的记忆",
@@ -952,7 +952,7 @@
     "default": 30,
     "min": 0,
     "max": 500,
-    "hint": "0 = 不限制。"
+    "hint": "每天最多回复多少条评论，默认 30，可填 0–500。填 0 = 完全不设上限；达到限额后当天的回复会被拦下并只记日志。"
   },
   "WRITE_LIMIT_DYNAMIC": {
     "description": "【账号】每天最多发多少条动态",
@@ -960,7 +960,7 @@
     "default": 3,
     "min": 0,
     "max": 50,
-    "hint": "0 = 不限制。"
+    "hint": "每天最多发多少条动态，默认 3，可填 0–50。填 0 = 完全不设上限；达到限额后当天的动态发布会被拦下并只记日志。"
   },
   "WRITE_LIMIT_LIKE": {
     "description": "【账号】每天最多点赞/投币多少次",
@@ -968,7 +968,7 @@
     "default": 50,
     "min": 0,
     "max": 1000,
-    "hint": "0 = 不限制。"
+    "hint": "每天最多点赞和投币共多少次，默认 50，可填 0–1000。填 0 = 完全不设上限；达到限额后当天的点赞与投币会被拦下并只记日志。"
   },
   "PARSE_GATE_ENABLE": {
     "description": "【门禁】按调用方身份限制谁能解析B站链接",
@@ -1527,7 +1527,7 @@
       "B站私信 + QQ 私信",
       "全部通道"
     ],
-    "hint": "private_message=B站私信；comment=评论区@主人；both=B站两种都发；qq_private=QQ私信；bili_private_and_qq=B站私信+QQ；all=全部通道。QQ 使用 OWNER_QQ_UMO。",
+    "hint": "「B站私信分享」发 B站私信；「评论区 @主人」在评论区 @；「B站两种都发」两处都发；「QQ 私信分享」走 QQ；「B站私信 + QQ 私信」两处都发；「全部通道」全发。QQ 通道用的是下面的「主人 QQ 私聊会话」。",
     "condition": {
       "ENABLE_PROACTIVE": true,
       "ENABLE_OWNER_RECOMMEND": true
@@ -2587,10 +2587,10 @@
     "hint": "在主人的 QQ 私聊里发 /biliUMO 会自动填入。格式是「平台:消息类型:会话号」，例如 aiocqhttp:FriendMessage:123456789 —— 不是 QQ 号本身。留空则告警永远不会发送。"
   },
   "ABUSE_ALERT_SCORE_THRESHOLD": {
-    "description": "【恶意告警】触发告警的 score_delta 阈值",
+    "description": "【恶意告警】触发告警的好感度变化阈值",
     "type": "int",
     "default": -3,
-    "hint": "score_delta ≤ 此值时触发告警，-3=不友善以上，-5=仅辱骂"
+    "hint": "好感度变化值（这一条评论扣了多少分）≤ 此值时告警。默认 -3 = 不友善以上，-5 = 只报明显的辱骂。"
   },
   "ENABLE_AUTO_BLOCK": {
     "description": "【拉黑】启用自动拉黑",
@@ -2611,7 +2611,7 @@
     "description": "【拉黑】恶意评论累计次数达标自动拉黑",
     "type": "int",
     "default": 5,
-    "hint": "同一人恶意评论(score_delta≤-3)累计达此次数自动拉黑。0=不按次数拉黑",
+    "hint": "同一个人的好感度变化累计 ≤ -3 的次数达到这个值就自动拉黑。默认 5；填 0 = 不按次数拉黑（仍可按总分自动拉黑）。",
     "condition": {
       "ENABLE_AUTO_BLOCK": true
     }
