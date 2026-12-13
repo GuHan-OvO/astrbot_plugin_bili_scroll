@@ -10,6 +10,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,6 +24,7 @@ import test_write_tools  # noqa: E402,F401  # 装 astrbot.core.agent 桩
 from core.affection import AffectionMixin  # noqa: E402
 from core.memory import MemoryMixin  # noqa: E402
 from core.private_messages import PrivateMessageMixin  # noqa: E402
+from core.runtime import EventState  # noqa: E402
 from core.tools import create_tools  # noqa: E402
 
 
@@ -159,6 +161,49 @@ class PrivateBlocklistTests(unittest.TestCase):
     def test_损坏文件不抛异常(self):
         self.assertFalse(self._Stub(None)._private_sender_blocked("123"))
         self.assertFalse(self._Stub([])._private_sender_blocked("123"))
+
+
+class PrivateBlocklistWiringTests(unittest.TestCase):
+    """A5-03 的接线测试：只测 helper 抓不到「拦截线被删掉」这种回归。"""
+
+    class _Runtime:
+        def __init__(self):
+            self.calls = []
+
+        async def claim(self, event, **kwargs):
+            return types.SimpleNamespace(accepted=True, event_key="k1")
+
+        async def transition(self, key, state, reason):
+            self.calls.append((key, state, reason))
+
+    class _Stub(PrivateMessageMixin):
+        def __init__(self):
+            self.config = {"OWNER_MID": "", "DEDE_USER_ID": ""}
+            self.event_runtime = PrivateBlocklistWiringTests._Runtime()
+
+        def _private_runtime_event(self, message):
+            return object()
+
+        def _private_sender_blocked(self, mid):
+            return True
+
+        def _private_sender_protected(self, mid):
+            return False
+
+    def test_黑名单私信在内容判定前被拦下(self):
+        stub = self._Stub()
+        message = {
+            "sender_uid": "123",
+            "username": "u",
+            "content": "你好",
+            "msg_key": "m1",
+            "retry_count": 0,
+        }
+        with patch("core.private_messages.assess_private_message") as assess:
+            handled = asyncio.run(stub._handle_private_message(message, None))
+        self.assertTrue(handled)
+        assess.assert_not_called()
+        self.assertEqual(stub.event_runtime.calls, [("k1", EventState.IGNORED, "blocked_user")])
 
 
 if __name__ == "__main__":
