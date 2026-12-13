@@ -157,6 +157,15 @@ class VisionClientTests(unittest.TestCase):
         self.assertEqual(float(client.timeout), 120.0)
         asyncio.run(client.close())
 
+    def test_空的Base配置回落到代码默认(self):
+        # A9-01：schema 默认 "" 会把代码里的备用地址遮死，SDK 收到空 base 直接报
+        # httpx.UnsupportedProtocol，视觉分析整条链路失效。
+        plugin = self._plugin()
+        plugin.config["VIDEO_VISION_API_BASE"] = ""
+        client = plugin._get_video_vision_client()
+        self.assertIn("siliconflow.cn", str(client.base_url))
+        asyncio.run(client.close())
+
     def test_没有key时返回None(self):
         plugin = self._plugin()
         plugin.config = {}
