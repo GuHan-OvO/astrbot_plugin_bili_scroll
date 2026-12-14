@@ -345,7 +345,8 @@ def create_tools(plugin):
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
             keyword = kwargs.get("keyword", "")
-            results = await plugin._search_memories(keyword, limit=5, memory_types={"video"}, score_threshold=0.5)
+            scope, _caller_id = plugin._recall_caller_identity(getattr(getattr(context, "context", None), "event", None))
+            results = await plugin._search_memories(keyword, limit=5, memory_types={"video"}, score_threshold=0.5, reader_scope=scope)
             if not results:
                 return f"没有找到与「{keyword}」相关的视频记忆。"
             return "视频记忆:\n" + "\n".join(f"{i}. {r}" for i, r in enumerate(results, 1))
@@ -364,7 +365,8 @@ def create_tools(plugin):
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
             keyword = kwargs.get("keyword", "")
-            results = await plugin._search_memories(keyword, limit=5, memory_types={"dynamic"}, score_threshold=0.5)
+            scope, _caller_id = plugin._recall_caller_identity(getattr(getattr(context, "context", None), "event", None))
+            results = await plugin._search_memories(keyword, limit=5, memory_types={"dynamic"}, score_threshold=0.5, reader_scope=scope)
             if not results:
                 return f"没有找到与「{keyword}」相关的动态记忆。"
             return "动态记忆:\n" + "\n".join(f"{i}. {r}" for i, r in enumerate(results, 1))
