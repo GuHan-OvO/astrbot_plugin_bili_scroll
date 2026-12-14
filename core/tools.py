@@ -38,7 +38,7 @@ def _gate_is_strict(plugin) -> bool:
         return False
 
 
-def _caller_from_event(event):
+def _caller_from_event(event, plugin=None):
     """把宿主事件折成 Caller；拿不到事件时返回 None。
 
     None 在 _authorize_write_tool 里表示「不改既有判定」（不是放行）——只有管理员校验已通过、
@@ -53,6 +53,16 @@ def _caller_from_event(event):
         admin = bool(event.is_admin())
     except Exception:
         admin = False
+    if not admin and plugin is not None:
+        try:
+            ids = plugin.config.get("ADMIN_QQ_IDS", []) or []
+            if isinstance(ids, str):
+                ids = [x.strip() for x in ids.replace("，", ",").split(",") if x.strip()]
+            sender = str(event.get_sender_id() or "")
+            if sender and sender in {str(x).strip() for x in ids}:
+                admin = True
+        except Exception:
+            pass
     try:
         kind = str(event.get_message_type() or "").lower()
     except Exception:
@@ -84,7 +94,7 @@ def _authorize_write_tool(plugin, context, tool_name):
         event = context.context.event
     except AttributeError:
         event = None
-    caller = _caller_from_event(event)
+    caller = _caller_from_event(event, plugin)
     if caller is None:
         return None
     return gate.authorize(spec, caller)
