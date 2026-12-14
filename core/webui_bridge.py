@@ -118,6 +118,7 @@ def _webui_origin_report() -> dict | None:
 
     只记日志不阻断——先用真实流量确认请求头形态，再决定阻断规则。
     """
+    from urllib.parse import urlsplit
     try:
         method = str(getattr(request, "method", "") or "").upper()
     except Exception:
@@ -133,11 +134,15 @@ def _webui_origin_report() -> dict | None:
         path = str(getattr(request, "path", "") or "")
     except Exception:
         return None
-    same_origin = True
-    if origin:
-        same_origin = bool(host) and host in origin
-    elif referer:
-        same_origin = bool(host) and host in referer
+    def _host_of(url: str) -> str:
+        try:
+            return (urlsplit(url).hostname or "").lower()
+        except Exception:
+            return ""
+
+    target_host = _host_of("//" + host) if host else ""
+    source_host = _host_of(origin) or _host_of(referer)
+    same_origin = True if not (origin or referer) else bool(source_host) and source_host == target_host
     return {
         "method": method,
         "path": path,

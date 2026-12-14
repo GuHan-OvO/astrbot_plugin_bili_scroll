@@ -1695,7 +1695,7 @@
     "description": "【特别关注（已废弃，不生效）】触发模式",
     "type": "string",
     "default": "random",
-    "hint": "已废弃：本键不参与任何判定（改了没反应）；真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES。random=每天随机时间 | fixed=固定时间（需配置SPECIAL_FOLLOW_FIXED_TIMES）",
+    "hint": "已废弃：它不参与「特别关注」的触发时间判定（真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES）；但仍计入自主配置指纹（改动会触发当日计划重建）。random=每天随机时间 | fixed=固定时间（需配置SPECIAL_FOLLOW_FIXED_TIMES）",
     "options": [
       "random",
       "fixed"
@@ -1734,7 +1734,7 @@
       "12:00",
       "20:00"
     ],
-    "hint": "已废弃：本键不参与任何判定（改了没反应）；真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES。格式 HH:MM，如 [\"12:00\", \"20:00\"]",
+    "hint": "已废弃：它不参与「特别关注」的触发时间判定（真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES）；但仍计入自主配置指纹（改动会触发当日计划重建）。格式 HH:MM，如 [\"12:00\", \"20:00\"]",
     "condition": {
       "SPECIAL_FOLLOW_ENABLED": true,
       "SPECIAL_FOLLOW_MODE": "fixed"

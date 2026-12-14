@@ -48,5 +48,27 @@ class OriginReportTests(unittest.TestCase):
         self.assertIsNone(bridge._webui_origin_report())
 
 
+class OriginStrictnessTests(unittest.TestCase):
+    def test_相似前缀的域名不算同源(self):
+        bridge.request = _fake_request(origin="http://evil-astrbot.local")
+        self.assertFalse(bridge._webui_origin_report()["same_origin"])
+
+    def test_子域名不算同源(self):
+        bridge.request = _fake_request(origin="http://a.astrbot.local")
+        self.assertFalse(bridge._webui_origin_report()["same_origin"])
+
+    def test_referer查询串里带host不算同源(self):
+        bridge.request = _fake_request(referer="http://evil.example/?ref=astrbot.local")
+        self.assertFalse(bridge._webui_origin_report()["same_origin"])
+
+    def test_Host带端口与Origin同host算同源(self):
+        bridge.request = _fake_request(origin="http://astrbot.local:6185", host="astrbot.local:6185")
+        self.assertTrue(bridge._webui_origin_report()["same_origin"])
+
+    def test_大小写不同算同源(self):
+        bridge.request = _fake_request(origin="http://ASTRBOT.local", host="astrbot.local")
+        self.assertTrue(bridge._webui_origin_report()["same_origin"])
+
+
 if __name__ == "__main__":
     unittest.main()
