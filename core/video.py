@@ -11,6 +11,19 @@ from .safe_logger import logger
 from .network import download_proxy_args, redact_proxy_error
 from .video_inspection import VideoInspectionMixin
 from .config import VIDEO_MEMORY_FILE, TEMP_VIDEO_DIR, EXTERNAL_MEMORY_FILE
+
+WATCH_FAILED_MESSAGE = "看视频时出错了"
+"""聊天侧只发这一句；技术原因进日志和 error_detail，不外泄（见审计 A12-04）。"""
+
+
+def watch_failure(exc) -> dict:
+    """构造一次「看视频失败」的结果：固定文案 + 只供日志/诊断用的细节。"""
+    logger.error(f"[BiliBot] 看视频异常: {exc}")
+    return {
+        "ok": False,
+        "message": WATCH_FAILED_MESSAGE,
+        "error_detail": str(exc)[:200],
+    }
 from .analysis_depth import frame_scale as depth_frame_scale
 from .analysis_depth import frames_per_segment as depth_frames_per_segment
 from .video_prompt import build_segment_prompt, build_static_prefix, segment_span_text
@@ -333,8 +346,7 @@ class VideoMixin(VideoInspectionMixin):
                 "from_cache": from_cache,
             }
         except Exception as exc:
-            logger.error(f"[BiliBot] 看视频异常: {exc}")
-            return {"ok": False, "message": f"看视频时出错了: {exc}"}
+            return watch_failure(exc)
 
     # ── 补充上下文（标签+热评+联网搜索） ──
     async def _enrich_video_context(self, video_info):

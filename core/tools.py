@@ -703,7 +703,8 @@ def create_tools(plugin):
                 )
                 return f"评论成功：{comment_text}" if outcome.success else write_failure("评论发送", outcome, sink)
             except Exception as e:
-                return f"评论出错：{e}"
+                logger.warning(f"[BiliBot] 评论工具异常: {type(e).__name__}: {e}")
+                return "评论出错，稍后再试。"
 
     @dataclass
     class LikeVideoTool(FunctionTool[AstrAgentContext]):
