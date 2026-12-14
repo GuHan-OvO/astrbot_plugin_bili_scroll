@@ -97,7 +97,19 @@ def _authorize_write_tool(plugin, context, tool_name):
     caller = _caller_from_event(event, plugin)
     if caller is None:
         return None
-    return gate.authorize(spec, caller)
+    decision = gate.authorize(spec, caller)
+    if not decision.allowed:
+        # 被安全层拒绝时补一条审计（R9-7：此前全仓没有调用 gate.audit）
+        try:
+            asyncio.get_running_loop().create_task(
+                gate.audit(
+                    kind="tool_denied", caller=caller, tool=tool_name,
+                    decision="denied", detail=decision.reason,
+                )
+            )
+        except Exception:
+            pass
+    return decision
 
 
 def create_tools(plugin):
