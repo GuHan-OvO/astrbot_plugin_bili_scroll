@@ -536,9 +536,48 @@ class LayeredRuntime:
         by_type = {str(row["kind"]): int(row["count"]) for row in rows}
         return {"today_total": sum(by_type.values()), "by_type": by_type}
 
+    # A4-05：事件/动作/审计表原先全库零 DELETE，长跑无界增长。
+    # 双阈值：按天保留 + 按行数封顶（rowid 倒序，四张表通用）。
+    _HISTORY_RETENTION_DAYS = {
+        "events": 30,
+        "event_transitions": 30,
+        "actions": 90,
+        "audit_log": 180,
+    }
+    _HISTORY_MAX_ROWS = {
+        "events": 20000,
+        "event_transitions": 20000,
+        "actions": 5000,
+        "audit_log": 5000,
+    }
+    _HISTORY_TIME_COLUMNS = {
+        "events": "created_at",
+        "event_transitions": "at",
+        "actions": "created_at",
+        "audit_log": "at",
+    }
+
+    def _trim_history(self, conn) -> int:
+        deleted = 0
+        at = now()
+        for table, days in self._HISTORY_RETENTION_DAYS.items():
+            column = self._HISTORY_TIME_COLUMNS[table]
+            cursor = conn.execute(
+                f"DELETE FROM {table} WHERE {column} < ?", (at - days * 86400,)
+            )
+            deleted += cursor.rowcount or 0
+        for table, cap in self._HISTORY_MAX_ROWS.items():
+            cursor = conn.execute(
+                f"DELETE FROM {table} WHERE rowid NOT IN "
+                f"(SELECT rowid FROM {table} ORDER BY rowid DESC LIMIT ?)",
+                (cap,),
+            )
+            deleted += cursor.rowcount or 0
+        return deleted
+
     async def purge_expired(self) -> dict[str, int]:
         if not self.is_open:
-            return {"memories": 0, "profile_facts": 0, "media": 0, "counters": 0}
+            return {"memories": 0, "profile_facts": 0, "media": 0, "counters": 0, "history": 0}
         return {
             "memories": await self.memories.purge_expired(),
             "profile_facts": await self.profiles.purge_expired_facts(),
@@ -546,4 +585,5 @@ class LayeredRuntime:
             "counters": await self.db.execute(
                 "DELETE FROM counters WHERE updated_at<?", (now() - 8 * 86400,)
             ),
+            "history": await self.db.run(self._trim_history),
         }
