@@ -2701,6 +2701,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
 
             if not evaluation:
                 logger.warning("[BiliBot] ⭐ 评价失败，跳过互动")
+                await self._refund_proactive_watch(bvid, "evaluation_failed")
                 watch_log.append({
                     "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid,
                     "title": video.get("title", ""), "up_name": video.get("up_name", ""),
