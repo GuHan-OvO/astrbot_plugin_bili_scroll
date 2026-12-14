@@ -131,6 +131,11 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
             self._tool_provision_task = None
         try:
             await self.layered_runtime.open()
+            try:
+                purged = await self.layered_runtime.purge_expired()
+                logger.info(f"[BiliBot] 启动时清理完成：{purged}")
+            except Exception as exc:
+                logger.warning(f"[BiliBot] 启动时清理失败：{exc}")
             logger.info("[BiliBot] 四层运行服务已连接")
         except Exception as exc:
             # The established JSON/in-memory path remains usable when SQLite cannot
