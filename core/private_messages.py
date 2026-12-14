@@ -1290,6 +1290,28 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
         trusted_domains = self.config.get("PRIVATE_MESSAGE_TRUSTED_DOMAINS", []) or None
         for message in messages:
             try:
+                # 视频分享的处理可能要下载+分析几十秒：放后台任务，别让同一轮其它私信排队（A11-05）
+                if (
+                    message.get("content_type") == "video_share"
+                    and self.config.get("PRIVATE_MESSAGE_AUTO_WATCH_VIDEO", True)
+                ):
+                    task = asyncio.create_task(
+                        self._handle_private_message(message, trusted_domains)
+                    )
+                    tasks = getattr(self, "_private_share_tasks", None)
+                    if tasks is None:
+                        tasks = set()
+                        self._private_share_tasks = tasks
+                    tasks.add(task)
+                    def _on_done(t, _s=tasks):
+                        _s.discard(t)
+                        if t.cancelled():
+                            return
+                        exc = t.exception()
+                        if exc is not None:
+                            logger.warning(f"[BiliBot] 私信视频分享的后台处理异常：{exc}")
+                    task.add_done_callback(_on_done)
+                    continue
                 handled = await self._handle_private_message(message, trusted_domains)
                 if handled is False:
                     raise RuntimeError("消息处理未完成")
