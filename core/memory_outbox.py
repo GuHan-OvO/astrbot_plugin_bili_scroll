@@ -50,6 +50,9 @@ class MemoryOutbox:
 
     def __init__(self, path: str = MEMORY_OUTBOX_FILE):
         self.path = path
+        # R-3-2：uid 落盘失败时，下一次 _load 仍要发出同一个 uid（否则每次 load 都换号，
+        # flush 按 uid 合并的结果就对不上）。缓存键取条目自身的稳定字段。
+        self._uid_cache: dict = {}
 
     # ── 读 ──
     def _load(self) -> dict:
@@ -67,20 +70,38 @@ class MemoryOutbox:
             if isinstance(item, dict) and not item.get("uid")
         ]
         for item in missing:
-            item["uid"] = uuid.uuid4().hex
+            ident = self._uid_ident(item)
+            uid = self._uid_cache.get(ident)
+            if not uid:
+                uid = uuid.uuid4().hex
+            self._uid_cache[ident] = uid
+            item["uid"] = uid
         if missing:
-            self._save(data)
+            if not self._save(data):
+                logger.warning(
+                    f"[BiliBot] outbox 的 uid 落盘失败，暂用内存 uid（共 {len(missing)} 条）"
+                )
         return data
 
-    def _save(self, data: dict) -> None:
+    def _save(self, data: dict) -> bool:
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as handle:
                 json.dump(data, handle, ensure_ascii=False, indent=1)
             os.replace(tmp, self.path)
+            return True
         except OSError as exc:
             logger.debug(f"[BiliBot] 记忆外发件箱写盘失败: {exc}")
+            return False
+
+    def _uid_ident(self, item: dict) -> tuple:
+        """条目的稳定身份（没有 uid 时用来复用内存里的那个 uid）。"""
+        try:
+            payload = json.dumps(item.get("payload") or {}, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError):
+            payload = str(item.get("payload"))
+        return (str(item.get("key") or ""), str(item.get("kind") or ""), payload)
 
     # ── 写 ──
     def enqueue(self, kind: str, payload: dict, *, key: str = "", error: str = "") -> bool:
