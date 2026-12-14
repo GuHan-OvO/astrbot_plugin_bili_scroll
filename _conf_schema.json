@@ -98,6 +98,14 @@
     "default": false,
     "hint": "为真时禁用所有写操作（评论 / 私信 / 动态 / 拉黑等），立即生效。"
   },
+  "SECURITY_ENFORCEMENT_MODE": {
+    "description": "【安全与工具】安全层执行模式",
+    "type": "string",
+    "default": "legacy",
+    "options": ["legacy", "strict"],
+    "labels": ["兼容（等同现状）", "严格（按安全层判定）"],
+    "hint": "legacy：只保留现有的管理员校验，行为与升级前完全一致；strict：按 SECURITY_* 开关与通道策略逐条判定，未开启写开关时写操作一律拒绝。"
+  },
   "OWNER_BILI_NAME": {
     "description": "【账号】主人的B站昵称（用于评论区@推荐）",
     "type": "string",

@@ -115,6 +115,11 @@ class ToolGate:
     def _emergency_stop(self) -> bool:
         return bool(self._get("SECURITY_EMERGENCY_STOP", False))
 
+    def _enforcement_mode(self) -> str:
+        """legacy = 只保留现状的管理员校验；strict = 按安全层逐条判定。"""
+        mode = str(self._get("SECURITY_ENFORCEMENT_MODE", "legacy") or "legacy").strip().lower()
+        return mode if mode in ("legacy", "strict") else "legacy"
+
     # ------------------------------------------------------------ 授权
     def authorize(self, spec: ToolSpec, caller: Caller) -> Decision:
         """判断某调用者能否使用某工具。顺序从最硬的条件开始。"""
@@ -122,6 +127,10 @@ class ToolGate:
             return Decision(False, "全局紧急停止已开启，所有写操作已禁用")
         if caller.is_blocked:
             return Decision(False, "调用者在黑名单中")
+        if self._enforcement_mode() != "strict":
+            # legacy：保持升级前的行为（写/私读的实际准入仍由工具内的管理员校验把关），
+            # 这样接线不会把「发评论 / 私信 / 拉黑」一次性关掉。
+            return Decision(True)
 
         policy = policy_for(caller.scope)
 

@@ -214,6 +214,8 @@ class ToolGateTests(unittest.TestCase):
             "SECURITY_EMERGENCY_STOP": False,
         }
         self.gate = ToolGate(lambda k, d=None: self.settings.get(k, d))
+        # 本文件测的是 strict 语义；legacy 模式由 test_audit_a1301_mode.py 覆盖
+        self.settings["SECURITY_ENFORCEMENT_MODE"] = "strict"
 
         async def noop(**_):
             return ""
