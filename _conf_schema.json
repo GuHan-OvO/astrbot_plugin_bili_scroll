@@ -2332,7 +2332,7 @@
     "default": 80,
     "min": 0,
     "max": 500,
-    "hint": "只限制真实收到评论后最多回复多少，不会要求 Bot 凑满。",
+    "hint": "（注意：本键等于默认值而旧键 *_DAILY_LIMIT 被改过时，实际按旧键执行）只限制真实收到评论后最多回复多少，不会要求 Bot 凑满。",
     "condition": {
       "ENABLE_AUTONOMOUS_DAILY_PLAN": true
     }
@@ -2343,7 +2343,7 @@
     "default": 30,
     "min": 0,
     "max": 200,
-    "hint": "只限制真实收到私信后最多回复多少，不会要求 Bot 凑满。",
+    "hint": "（注意：本键等于默认值而旧键 *_DAILY_LIMIT 被改过时，实际按旧键执行）只限制真实收到私信后最多回复多少，不会要求 Bot 凑满。",
     "condition": {
       "ENABLE_AUTONOMOUS_DAILY_PLAN": true
     }
@@ -2354,7 +2354,7 @@
     "default": 2,
     "min": 0,
     "max": 20,
-    "hint": "只是硬上限；没有具体经历或情绪时可以一条也不发。",
+    "hint": "（注意：本键等于默认值而旧键 *_DAILY_LIMIT 被改过时，实际按旧键执行）只是硬上限；没有具体经历或情绪时可以一条也不发。",
     "condition": {
       "ENABLE_AUTONOMOUS_DAILY_PLAN": true
     }
@@ -2365,7 +2365,7 @@
     "default": 4,
     "min": 0,
     "max": 30,
-    "hint": "仅作为自主日程的第二道轮次硬上限；不与每轮视频数、全天视频数混用。",
+    "hint": "（注意：本键等于默认值而旧键 *_DAILY_LIMIT 被改过时，实际按旧键执行）仅作为自主日程的第二道轮次硬上限；不与每轮视频数、全天视频数混用。",
     "condition": {
       "ENABLE_AUTONOMOUS_DAILY_PLAN": true
     }

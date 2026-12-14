@@ -26,31 +26,25 @@ class BudgetReservation:
         }
 
 
+from .autonomous_limits import AUTONOMOUS_DAILY_LIMITS, autonomous_daily_max
+
+BY_LEGACY_KEY = {
+    legacy_key: max_key
+    for max_key, legacy_key, _default in AUTONOMOUS_DAILY_LIMITS.values()
+}
+
+
 class BehaviorBudget:
     """Build and atomically reserve the budgets that apply to an action."""
 
     def __init__(self, config_getter) -> None:
         self._get = config_getter
 
-    # WebUI 的 *_DAILY_MAX 是当天硬上限。旧的 *_DAILY_LIMIT
-    # 单值键保留兼容：优先读 MAX，缺失或仍为默认值时回退到
-    # LIMIT，避免升级后突然放大限额。
-    _DAILY_MAX_ALIASES = {
-        "AUTONOMOUS_REPLY_DAILY_LIMIT": ("AUTONOMOUS_REPLY_DAILY_MAX", 80),
-        "AUTONOMOUS_PRIVATE_DAILY_LIMIT": ("AUTONOMOUS_PRIVATE_DAILY_MAX", 30),
-        "AUTONOMOUS_DYNAMIC_DAILY_LIMIT": ("AUTONOMOUS_DYNAMIC_DAILY_MAX", 2),
-        "AUTONOMOUS_PROACTIVE_DAILY_LIMIT": ("AUTONOMOUS_PROACTIVE_DAILY_MAX", 4),
-    }
-
     def _int(self, key: str, default: int = 0) -> int:
-        alias = self._DAILY_MAX_ALIASES.get(key)
-        if alias:
-            max_key, schema_default = alias
-            max_value = self._raw_int(max_key, schema_default)
-            legacy_value = self._raw_int(key, default)
-            if max_value != schema_default or legacy_value == default:
-                return max_value
-            return legacy_value
+        # 旧键（*_DAILY_LIMIT）走统一别名规则（A9-05：实现只留 core/autonomous_limits.py 一处）
+        if key in BY_LEGACY_KEY:
+            max_key = BY_LEGACY_KEY[key]
+            return autonomous_daily_max(self._get, max_key, default)
         return self._raw_int(key, default)
 
     def _raw_int(self, key: str, default: int = 0) -> int:

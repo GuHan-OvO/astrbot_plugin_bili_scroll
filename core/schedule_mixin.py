@@ -6,6 +6,7 @@ import random
 import re
 from datetime import datetime, timedelta
 from .safe_logger import logger
+from .autonomous_limits import autonomous_daily_max
 from .config import (
     AUTONOMOUS_PLAN_FILE, BANGUMI_SCHEDULE_FILE, DYNAMIC_SCHEDULE_FILE,
     DYNAMIC_WATCH_SCHEDULE_FILE, SCHEDULE_FILE, SPECIAL_FOLLOW_SCHEDULE_FILE,
@@ -27,29 +28,10 @@ class ScheduleMixin:
     }
 
     def _autonomous_limit_range(self, kind):
-        """Return ``(0, hard maximum)`` for an autonomous safety budget.
-
-        The old ``*_DAILY_LIMIT`` keys remain readable for existing installs.
-        If a user has customized an old key and the new max key is still at its
-        schema default, the old value is treated as the migrated maximum.  Old
-        lower-bound keys are deliberately ignored: no behaviour is performed to
-        fill a quota.
-        """
-        min_key, max_key, legacy_key, default_max = self._AUTONOMOUS_LIMITS[kind]
-        maximum = self.config.get(max_key, None)
-        legacy = self.config.get(legacy_key, default_max)
-        try:
-            legacy = int(legacy) if legacy is not None else int(default_max)
-        except (TypeError, ValueError):
-            legacy = int(default_max)
-        try:
-            maximum = int(maximum) if maximum is not None else legacy
-        except (TypeError, ValueError):
-            maximum = legacy
-        if maximum == int(default_max) and legacy != int(default_max):
-            maximum = legacy
-        maximum = max(maximum, 0)
-        return 0, maximum
+        """返回 (0, 日上限)。别名规则统一走 core/autonomous_limits.py（A9-05）。"""
+        _min_key, max_key, _legacy_key, default_max = self._AUTONOMOUS_LIMITS[kind]
+        maximum = autonomous_daily_max(self.config.get, max_key, default_max)
+        return 0, max(maximum, 0)
 
     def _autonomous_limit_max(self, kind):
         return self._autonomous_limit_range(kind)[1]
