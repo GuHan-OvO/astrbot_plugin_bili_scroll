@@ -90,9 +90,28 @@ class UtilsMixin:
             if os.path.exists(path):
                 with open(path, "r", encoding="utf-8") as f:
                     return json.load(f)
-        except Exception:
-            pass
+        except Exception as exc:
+            # 读失败（损坏/被占用/编码不符）先改名留档：否则调用方拿到默认值后
+            # 下一次 _save_json 会把整份历史覆盖掉（见审计 A3-06 / A3-07）。
+            self._quarantine_corrupt_json(path, exc)
         return default
+
+    @staticmethod
+    def _quarantine_corrupt_json(path, exc):
+        """把读不出来的 JSON 原样另存为 ``<name>.corrupt-<时间戳>``。"""
+        try:
+            target = os.fspath(path)
+            if not os.path.exists(target):
+                return
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            backup = f"{target}.corrupt-{stamp}"
+            os.replace(target, backup)
+            logger.warning(
+                f"[BiliBot] {os.path.basename(target)} 读取失败，已另存为 "
+                f"{os.path.basename(backup)}: {type(exc).__name__}"
+            )
+        except Exception:
+            logger.debug(f"[BiliBot] 坏文件留档失败: {path}")
 
     def _save_json(self, path, data):
         # 每次写入使用同目录的唯一临时文件：既保留 os.replace 的原子性，

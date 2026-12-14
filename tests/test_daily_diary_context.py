@@ -3,7 +3,7 @@
 import asyncio
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,13 +25,17 @@ class Probe(WeeklySummaryMixin):
         return self._store.get(path, default)
 
 
+def _day(offset):
+    return (datetime.now() - timedelta(days=offset)).strftime("%Y-%m-%d")
+
+
 def _records():
     return [
-        {"date": "2026-12-05", "summary": "第一天写的"},
-        {"date": "2026-12-06", "summary": "第二天写的\n换行要压平"},
-        {"date": "2026-12-07", "summary": "第三天写的"},
-        {"date": "2026-12-08", "summary": "今天的不能进去"},
-        {"date": "2026-12-07", "summary": "   "},
+        {"date": _day(3), "summary": "第一天写的"},
+        {"date": _day(2), "summary": "第二天写的\n换行要压平"},
+        {"date": _day(1), "summary": "第三天写的"},
+        {"date": _day(0), "summary": "今天的不能进去"},
+        {"date": _day(1), "summary": "   "},
     ]
 
 
@@ -39,10 +43,10 @@ class RecentDiaryContextTests(unittest.TestCase):
     def test_排除今天并取最近几条(self):
         probe = Probe(store={DAILY_SUMMARY_FILE: _records()})
         text = probe._recent_daily_diary_context(limit=2)
-        self.assertIn("2026-12-07", text)
-        self.assertIn("2026-12-06", text)
+        self.assertIn(_day(1), text)
+        self.assertIn(_day(2), text)
         self.assertNotIn("今天的不能进去", text)
-        self.assertNotIn("2026-12-05", text, "limit=2 时只留最近两条")
+        self.assertNotIn(_day(3), text, "limit=2 时只留最近两条")
 
     def test_默认取三条(self):
         probe = Probe(store={DAILY_SUMMARY_FILE: _records()})
@@ -57,14 +61,14 @@ class RecentDiaryContextTests(unittest.TestCase):
     def test_空数据返回空串(self):
         self.assertEqual(Probe()._recent_daily_diary_context(), "")
         self.assertEqual(
-            Probe(store={DAILY_SUMMARY_FILE: [{"date": "2026-12-08", "summary": "只有今天"}]})
+            Probe(store={DAILY_SUMMARY_FILE: [{"date": _day(0), "summary": "只有今天"}]})
             ._recent_daily_diary_context(),
             "",
         )
 
     def test_摘要被截断(self):
         long = "字" * 500
-        probe = Probe(store={DAILY_SUMMARY_FILE: [{"date": "2026-12-06", "summary": long}]})
+        probe = Probe(store={DAILY_SUMMARY_FILE: [{"date": _day(2), "summary": long}]})
         text = probe._recent_daily_diary_context()
         self.assertLess(len(text), 200)
 

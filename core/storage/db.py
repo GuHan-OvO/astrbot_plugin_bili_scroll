@@ -104,8 +104,17 @@ class Database:
 
     def _execute_sync(self, sql: str, params: Sequence[Any]) -> int:
         conn = self._require()
-        cur = conn.execute(sql, params)
-        conn.commit()
+        try:
+            cur = conn.execute(sql, params)
+            conn.commit()
+        except Exception:
+            # 失败不回滚会留下未结束的事务，之后 run()/transaction() 全部抛
+            # "cannot start a transaction within a transaction"（见审计 A13-07）。
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         return cur.lastrowid if cur.lastrowid else cur.rowcount
 
     async def execute_many(self, sql: str, seq: Iterable[Sequence[Any]]) -> None:
@@ -114,8 +123,15 @@ class Database:
 
     def _execute_many_sync(self, sql: str, rows: list[Sequence[Any]]) -> None:
         conn = self._require()
-        conn.executemany(sql, rows)
-        conn.commit()
+        try:
+            conn.executemany(sql, rows)
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
 
     async def fetch_all(
         self, sql: str, params: Sequence[Any] = ()

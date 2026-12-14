@@ -3,8 +3,12 @@
 import asyncio
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
+
+# 素材窗口按「今天」算，写死日期会在隔天全红
+_TODAY = datetime.now().strftime("%Y-%m-%d")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -82,7 +86,7 @@ class CollectTests(unittest.TestCase):
 
     def test_看视频记录成素材(self):
         probe = self._probe(watch=[{
-            "time": "2026-12-08 14:17", "bvid": "BV1", "title": "我观鸟",
+            "time": f"{_TODAY} 14:17", "bvid": "BV1", "title": "我观鸟",
             "score": 8.6, "tname": "动物圈", "mood": "好笑", "review": "游隼那句太好笑",
         }])
         items = collect_diary_materials(probe)
@@ -93,15 +97,15 @@ class CollectTests(unittest.TestCase):
         self.assertIn("8.6", items[0]["text"])
 
     def test_评价失败的记录单列一档(self):
-        probe = self._probe(watch=[{"time": "2026-12-08 14:20", "bvid": "BV2", "title": "乌龟", "score": 0}])
+        probe = self._probe(watch=[{"time": f"{_TODAY} 14:20", "bvid": "BV2", "title": "乌龟", "score": 0}])
         items = collect_diary_materials(probe)
         self.assertEqual(items[0]["kind"], "watch_raw")
         self.assertIn("没形成评价", items[0]["text"])
 
     def test_评论是未确认可见_私信是收进来的(self):
         probe = self._probe(reply=[
-            {"time": "2026-12-08 10:00", "username": "小明", "content": "这视频真好", "reply": "确实", "rpid": "1"},
-            {"time": "2026-12-08 11:00", "username": "主人", "content": "在吗", "reply": "在的", "channel": "private"},
+            {"time": f"{_TODAY} 10:00", "username": "小明", "content": "这视频真好", "reply": "确实", "rpid": "1"},
+            {"time": f"{_TODAY} 11:00", "username": "主人", "content": "在吗", "reply": "在的", "channel": "private"},
         ])
         items = collect_diary_materials(probe)
         tiers = {item["kind"]: item["tier"] for item in items}
@@ -109,12 +113,12 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(tiers["dm"], TIER_INBOUND)
 
     def test_动态进素材且标未确认(self):
-        probe = self._probe(dynamic=[{"time": "2026-12-08 20:00", "text": "白板上的扇形翅膀"}])
+        probe = self._probe(dynamic=[{"time": f"{_TODAY} 20:00", "text": "白板上的扇形翅膀"}])
         items = collect_diary_materials(probe)
         self.assertEqual(items[0]["tier"], TIER_OWN_UNVERIFIED)
 
     def test_素材不足时列表就是短(self):
-        probe = self._probe(watch=[{"time": "2026-12-08 14:17", "title": "只有一条", "score": 7}])
+        probe = self._probe(watch=[{"time": f"{_TODAY} 14:17", "title": "只有一条", "score": 7}])
         self.assertLess(len(collect_diary_materials(probe)), MIN_MATERIALS)
 
 
