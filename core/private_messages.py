@@ -55,7 +55,14 @@ _ADULT_DOMAIN_MARKERS = (
 )
 
 
+# A11-05：私信里的视频分享观看加超时上限（秒）。不设上限时一次卡死的下载会
+# 把整条私信处理链占住；超时按失败处理，后续回复逻辑与原来一致。
+_SHARE_WATCH_TIMEOUT_SECONDS = 180
+
+
 @dataclass(frozen=True)
+
+
 class PrivateSafetyDecision:
     should_block: bool
     reason: str = ""
@@ -1438,9 +1445,16 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
         ):
             video_id = self._private_shared_video_id(content)
             if video_id:
-                watch_result = await self._watch_video_and_save_memory(
-                    video_id, memory_source="private_share"
-                )
+                try:
+                    watch_result = await asyncio.wait_for(
+                        self._watch_video_and_save_memory(
+                            video_id, memory_source="private_share"
+                        ),
+                        timeout=_SHARE_WATCH_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning("[BiliBot] 私信视频分享的观看超时，先按失败处理")
+                    watch_result = {"ok": False, "message": "观看超时"}
                 if watch_result.get("ok"):
                     reply_content += (
                         "\n\n【你已经实际看完该视频，必须基于以下观看结果回复，"
