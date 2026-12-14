@@ -35,11 +35,10 @@ from .storage import (
 )
 
 
-# 目录里列了、但**没有**管理员守卫的唯一工具：它只把视频送进当前会话，
-# 不改 B 站 账号状态（评论/私信/点赞/投币/关注才是写）。
-# 注意 bili_watch_videos **不在这里**——它会经 _run_proactive 真点赞/投币/
-# 评论/私信/关注（review10 证据：proactive.py:2234/2254/2265/2277/2356/2387/2431）。
-_GUARDLESS_WRITE_TOOLS = {"bili_parse_video"}
+# 说明：_WRITE_TOOLS 里的 bili_parse_video 有意不加管理员守卫（只把视频送进当前会话、
+# 不改 B 站状态），豁免名单只活在 tests/test_audit_a1301_write_guard.py 里，生产侧不留第二个集合。
+
+
 
 _WRITE_TOOLS = {
     "bili_action",

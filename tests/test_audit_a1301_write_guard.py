@@ -12,7 +12,10 @@ from test_autonomous_ranges import _install_astrbot_stub  # noqa: E402
 
 _install_astrbot_stub()
 
-from core.layered_runtime import _GUARDLESS_WRITE_TOOLS, _WRITE_TOOLS  # noqa: E402
+from core.layered_runtime import _WRITE_TOOLS  # noqa: E402
+
+# 豁免集只活在测试里（R10-2：生产侧曾有一个从未被引用的同名常量）
+GUARDLESS_WRITE_TOOLS = {"bili_parse_video"}
 
 TREE = ast.parse((ROOT / "core" / "tools.py").read_text(encoding="utf-8"))
 
@@ -49,7 +52,7 @@ class WriteToolGuardTests(unittest.TestCase):
     def test_除豁免项外每个写工具首句都是守卫(self):
         classes = _tool_classes()
         bad = []
-        for name in sorted(_WRITE_TOOLS - _GUARDLESS_WRITE_TOOLS):
+        for name in sorted(_WRITE_TOOLS - GUARDLESS_WRITE_TOOLS):
             node = classes.get(name)
             if node is None:
                 bad.append(f"{name}(找不到工具类)")
@@ -59,8 +62,8 @@ class WriteToolGuardTests(unittest.TestCase):
         self.assertEqual(bad, [], f"这些写工具首句不是守卫：{bad}")
 
     def test_豁免集只剩parse(self):
-        self.assertEqual(_GUARDLESS_WRITE_TOOLS, {"bili_parse_video"})
-        self.assertTrue(_GUARDLESS_WRITE_TOOLS <= _WRITE_TOOLS)
+        self.assertEqual(GUARDLESS_WRITE_TOOLS, {"bili_parse_video"})
+        self.assertTrue(GUARDLESS_WRITE_TOOLS <= _WRITE_TOOLS)
 
     def test_会真写B站的工具首句必须是守卫(self):
         classes = _tool_classes()
