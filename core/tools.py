@@ -26,6 +26,48 @@ WATCH_PENDING_MESSAGE = (
 )
 
 
+def _caller_from_event(event):
+    """把宿主事件折成 Caller；拿不到事件时返回 None（调用方按拒绝处理）。"""
+    if event is None:
+        return None
+    from .security.identity import Caller, Role
+    from .security.scopes import Scope
+
+    try:
+        admin = bool(event.is_admin())
+    except Exception:
+        admin = False
+    try:
+        kind = str(event.get_message_type() or "").lower()
+    except Exception:
+        kind = ""
+    scope = Scope.QQ_GROUP if "group" in kind else Scope.QQ_PRIVATE
+    try:
+        actor = str(event.get_sender_id() or "")
+    except Exception:
+        actor = ""
+    return Caller(actor_id=actor, role=Role.ADMIN if admin else Role.STRANGER, scope=scope)
+
+
+def _authorize_write_tool(plugin, context, tool_name):
+    """按调用者问一次 ToolGate。拿不到 gate / spec / caller 时返回 None（保持既有判定）。"""
+    layered = getattr(plugin, "layered_runtime", None)
+    gate = getattr(layered, "tool_gate", None)
+    if gate is None or not tool_name:
+        return None
+    spec = gate.get(tool_name)
+    if spec is None:
+        return None
+    try:
+        event = context.context.event
+    except AttributeError:
+        event = None
+    caller = _caller_from_event(event)
+    if caller is None:
+        return None
+    return gate.authorize(spec, caller)
+
+
 def create_tools(plugin):
     """创建所有工具实例，通过闭包捕获 plugin 引用。"""
 
@@ -131,7 +173,7 @@ def create_tools(plugin):
                 hint = reason
         return f"{action_label}失败：{hint}" if hint else f"{action_label}失败（详情见日志）。"
 
-    def _write_permission_denied(context) -> str | None:
+    def _write_permission_denied(context, tool_name: str = "") -> str | None:
         """写操作调用者校验：返回 None 放行，否则返回给模型的拒绝文案。
 
         策略由 ``BILI_WRITE_TOOL_PERMISSION`` 决定：
@@ -154,6 +196,10 @@ def create_tools(plugin):
         if event is not None:
             try:
                 if bool(event.is_admin()):
+                    decision = _authorize_write_tool(plugin, context, tool_name)
+                    if decision is not None and not decision.allowed:
+                        # legacy 下 authorize 恒放行，只有 strict 会走到这里
+                        return decision.reason or "这个操作没有被安全层允许。"
                     return None
             except Exception:
                 pass
@@ -645,7 +691,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             given_text = str(kwargs.get("text", "") or "").strip()
@@ -685,7 +731,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             try:
@@ -719,7 +765,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             aid, error = await plugin._resolve_video_aid(kwargs.get("oid", ""))
@@ -749,7 +795,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             aid, error = await plugin._resolve_video_aid(kwargs.get("oid", ""))
@@ -783,7 +829,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             aid, error = await plugin._resolve_video_aid(kwargs.get("oid", ""))
@@ -1030,7 +1076,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             uid = str(kwargs.get("uid", "")).strip()
@@ -1168,7 +1214,7 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
-            denied = _write_permission_denied(context)
+            denied = _write_permission_denied(context, self.name)
             if denied:
                 return denied
             action = str(kwargs.get("action", "") or "").strip().lower()
