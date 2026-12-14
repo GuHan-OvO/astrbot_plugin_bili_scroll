@@ -106,6 +106,42 @@
     "labels": ["兼容（等同现状）", "严格（按安全层判定）"],
     "hint": "legacy：只保留现有的管理员校验，行为与升级前完全一致；strict：按 SECURITY_* 开关与通道策略逐条判定，未开启写开关时写操作一律拒绝。"
   },
+  "PERSONA_ENERGY_DECAY_PER_HOUR": {
+    "description": "【人设·精力】每小时恢复的精力",
+    "type": "float",
+    "default": 5.0,
+    "hint": "角色的人设精力每小时回复多少点。"
+  },
+  "PERSONA_ENERGY_COST_REPLY": {
+    "description": "【人设·精力】每次回复消耗的精力",
+    "type": "float",
+    "default": 2.0,
+    "hint": "每回复一条扣多少精力。"
+  },
+  "PERSONA_SLEEP_START": {
+    "description": "【人设·作息】人设睡眠开始时间",
+    "type": "string",
+    "default": "23:00",
+    "hint": "格式 HH:MM。到点后不再主动发消息。"
+  },
+  "PERSONA_SLEEP_END": {
+    "description": "【人设·作息】人设睡眠结束时间",
+    "type": "string",
+    "default": "07:00",
+    "hint": "格式 HH:MM。"
+  },
+  "PERSONA_TOKEN_BUDGET_DAILY": {
+    "description": "【人设·预算】人设每日 token 预算",
+    "type": "int",
+    "default": 20000,
+    "hint": "人设引擎每天可用 token 上限。"
+  },
+  "PERSONA_PROACTIVE_ENABLED": {
+    "description": "【人设·主动性】允许人设模块主动发起",
+    "type": "bool",
+    "default": true,
+    "hint": "关掉后人设引擎不再主动搭话。"
+  },
   "OWNER_BILI_NAME": {
     "description": "【账号】主人的B站昵称（用于评论区@推荐）",
     "type": "string",
@@ -1656,10 +1692,10 @@
     "hint": "开启后，会按独立时间表巡视特别关注UP主的最新视频"
   },
   "SPECIAL_FOLLOW_MODE": {
-    "description": "【特别关注】触发模式",
+    "description": "【特别关注】（已废弃，不生效）】触发模式",
     "type": "string",
     "default": "random",
-    "hint": "random=每天随机时间 | fixed=固定时间（需配置SPECIAL_FOLLOW_FIXED_TIMES）",
+    "hint": "已废弃：本键不参与任何判定（改了没反应）；真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES。random=每天随机时间 | fixed=固定时间（需配置SPECIAL_FOLLOW_FIXED_TIMES）",
     "options": [
       "random",
       "fixed"
@@ -1690,7 +1726,7 @@
     }
   },
   "SPECIAL_FOLLOW_FIXED_TIMES": {
-    "description": "【特别关注】固定触发时间（fixed模式生效）",
+    "description": "【特别关注】（已废弃，不生效）】固定触发时间（fixed模式生效）",
     "type": "list",
     "item_pattern": "^\\d{1,2}:\\d{2}$",
     "item_hint": "HH:MM，例如 12:00",
@@ -1698,7 +1734,7 @@
       "12:00",
       "20:00"
     ],
-    "hint": "格式 HH:MM，如 [\"12:00\", \"20:00\"]",
+    "hint": "已废弃：本键不参与任何判定（改了没反应）；真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES。格式 HH:MM，如 [\"12:00\", \"20:00\"]",
     "condition": {
       "SPECIAL_FOLLOW_ENABLED": true,
       "SPECIAL_FOLLOW_MODE": "fixed"
