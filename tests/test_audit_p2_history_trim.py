@@ -54,17 +54,15 @@ class HistoryTrimTests(unittest.TestCase):
         self.assertEqual(self._count("actions"), 0)
 
     def test_行数上限生效(self):
-        original = self.rt._HISTORY_MAX_ROWS["audit_log"]
+        # R12-5：先复制到实例属性再改，别动类级共享字典
+        self.rt._HISTORY_MAX_ROWS = dict(self.rt._HISTORY_MAX_ROWS)
         self.rt._HISTORY_MAX_ROWS["audit_log"] = 3
-        try:
-            for i in range(10):
-                asyncio.run(self.rt.db.execute(
-                    "INSERT INTO audit_log (kind, at) VALUES (?,?)", (f"k{i}", time.time())
-                ))
-            asyncio.run(self.rt.purge_expired())
-            self.assertEqual(self._count("audit_log"), 3)
-        finally:
-            self.rt._HISTORY_MAX_ROWS["audit_log"] = original
+        for i in range(10):
+            asyncio.run(self.rt.db.execute(
+                "INSERT INTO audit_log (kind, at) VALUES (?,?)", (f"k{i}", time.time())
+            ))
+        asyncio.run(self.rt.purge_expired())
+        self.assertEqual(self._count("audit_log"), 3)
 
     def test_没有数据时不报错(self):
         result = asyncio.run(self.rt.purge_expired())
