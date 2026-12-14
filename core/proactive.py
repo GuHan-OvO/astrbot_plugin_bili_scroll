@@ -634,30 +634,36 @@ class ProactiveMixin:
         return item
 
     @staticmethod
-    def _proactive_source_quotas(total):
-        """平均分配收藏夹、关注、搜索、视频池配额，余数按此优先级补给。"""
-        order = ("fav", "follow", "search", "pool")
+    def _proactive_source_quotas(total, sources=("fav", "follow", "search", "pool")):
+        """按「可用的来源」平均分配配额，余数按传入顺序补给。
+
+        sources 必须只含真正能取到视频的来源：未配置收藏夹时若仍把它算一槽，
+        默认 3 个/轮会变成 fav/follow/search 各 1、视频池 0（见审计 A6-02）。
+        """
+        order = tuple(sources) or ("fav", "follow", "search", "pool")
         total = max(0, int(total or 0))
         base, remainder = divmod(total, len(order))
-        return {
+        quotas = {
             source: base + (1 if remainder > index else 0)
             for index, source in enumerate(order)
         }
+        # 恒返回四键：调用点（日志/候选判定）按固定键取值，少一个来源就 KeyError
+        return {key: 0 for key in ("fav", "follow", "search", "pool")} | quotas
 
     @classmethod
-    def _proactive_batch_source_quotas(cls, batch_count, existing_counts=None):
+    def _proactive_batch_source_quotas(cls, batch_count, existing_counts=None, sources=None):
         """结合当天已看来源，为当前批次补齐日内均衡配额。"""
-        order = ("fav", "follow", "search", "pool")
+        order = tuple(sources or ("fav", "follow", "search", "pool"))
         counts = {
             source: max(0, int((existing_counts or {}).get(source, 0) or 0))
             for source in order
         }
-        batch_quotas = {source: 0 for source in order}
+        batch_quotas = {key: 0 for key in ("fav", "follow", "search", "pool")}
         for _ in range(max(0, int(batch_count or 0))):
-            desired = cls._proactive_source_quotas(sum(counts.values()) + 1)
+            desired = cls._proactive_source_quotas(sum(counts.values()) + 1, order)
             selected_source = next(
                 (source for source in order if counts[source] < desired[source]),
-                "follow",
+                "follow" if "follow" in order else order[0],
             )
             counts[selected_source] += 1
             batch_quotas[selected_source] += 1
@@ -1961,9 +1967,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             source = self._proactive_log_source(entry.get("source"))
             if source:
                 today_source_counts[source] += 1
+        available_sources = ["fav", "follow", "search", "pool"]
+        if not self._parse_fav_folders(self.config.get("PROACTIVE_FAV_FOLDERS", [])):
+            # 没配收藏夹时该来源永远取不到视频，不能占掉一个配额槽
+            available_sources.remove("fav")
         source_quotas = self._proactive_batch_source_quotas(
             daily_watch,
             today_source_counts,
+            available_sources,
         )
         logger.info(
             "[BiliBot] 🧭 今日已看来源=%s/%s/%s/%s | 本轮配额：收藏夹=%s 关注=%s 搜索=%s 视频池=%s",
@@ -1971,7 +1982,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             today_source_counts["follow"],
             today_source_counts["search"],
             today_source_counts["pool"],
-            source_quotas["fav"],
+            source_quotas.get("fav", 0),
             source_quotas["follow"],
             source_quotas["search"],
             source_quotas["pool"],
@@ -2030,7 +2041,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         # 搜索候选：轮到搜索或其他来源不足时，结合观看证据与探索方向选词。
         need_search_candidates = (
             source_quotas["search"] > 0
-            or len(fav_candidates) < source_quotas["fav"]
+            or len(fav_candidates) < source_quotas.get("fav", 0)
             or len(follow_candidates) < source_quotas["follow"]
             or len(pool_candidates) < source_quotas["pool"]
         )
