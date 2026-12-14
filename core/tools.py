@@ -26,6 +26,18 @@ WATCH_PENDING_MESSAGE = (
 )
 
 
+def _gate_is_strict(plugin) -> bool:
+    """安全层是否处于 strict 模式：strict 下 BILI_WRITE_TOOL_PERMISSION 的 anyone/follow_host 不能跳过闸门（R9-5）。"""
+    gate = getattr(getattr(plugin, "layered_runtime", None), "tool_gate", None)
+    checker = getattr(gate, "_enforcement_mode", None)
+    if not callable(checker):
+        return False
+    try:
+        return checker() == "strict"
+    except Exception:
+        return False
+
+
 def _caller_from_event(event):
     """把宿主事件折成 Caller；拿不到事件时返回 None（调用方按拒绝处理）。"""
     if event is None:
@@ -193,7 +205,7 @@ def create_tools(plugin):
         mode = str(
             plugin.config.get("BILI_WRITE_TOOL_PERMISSION", "admin_only") or ""
         ).strip().lower()
-        if mode in ("anyone", "follow_host"):
+        if mode in ("anyone", "follow_host") and not _gate_is_strict(plugin):
             return None
         try:
             event = context.context.event
