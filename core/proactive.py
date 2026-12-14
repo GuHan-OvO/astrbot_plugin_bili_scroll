@@ -134,7 +134,7 @@ class ProactiveMixin:
             if await refund(f"proactive_watch:{bvid}", reason):
                 logger.info(f"[BiliBot] ♻️ 观看未完成，已退回当天额度：{bvid}（{reason}）")
         except Exception as exc:
-            logger.debug(f"[BiliBot] 退回额度失败 {bvid}: {exc}")
+            logger.warning(f"[BiliBot] 退回额度失败 {bvid}: {exc}")
 
     def _proactive_score_threshold(self, key, default):
         """Read an administrator-controlled action threshold in the 0-10 range."""
@@ -2154,7 +2154,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 } if vi else {"bvid": bvid}),
             }
             analysis_info["_depth_source"] = "proactive"
-            video_description = await self._analyze_video_with_vision(analysis_info)
+            try:
+                video_description = await self._analyze_video_with_vision(analysis_info)
+            except Exception as exc:  # 分析失败不该吃掉当天额度（A6-03）
+                logger.warning(f"[BiliBot] 分析视频失败，退回当天额度：{bvid}（{exc}）")
+                await self._refund_proactive_watch(bvid, "analysis_failed")
+                continue
             logger.info(f"[BiliBot] 📝 分析：{video_description[:60]}...")
             # 分析完成即算“看过”；即使后续评价或互动失败，也不能在旧流水
             # 超过 200 条后被再次当成新视频下载分析。
@@ -2691,7 +2696,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             }
             analysis_info["_depth_source"] = "proactive"
 
-            video_description = await self._analyze_video_with_vision(analysis_info)
+            try:
+                video_description = await self._analyze_video_with_vision(analysis_info)
+            except Exception as exc:  # 分析失败不该吃掉当天额度（A6-03）
+                logger.warning(f"[BiliBot] 分析视频失败，退回当天额度：{bvid}（{exc}）")
+                await self._refund_proactive_watch(bvid, "analysis_failed")
+                continue
             logger.info(f"[BiliBot] ⭐ 分析：{video_description[:60]}...")
             if analysis_info.get("analysis_basis") != "metadata":
                 await self._mark_video_seen(

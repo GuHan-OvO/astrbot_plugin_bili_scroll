@@ -17,6 +17,7 @@ from .adapter.events import EventAdapter, EventState as StoredEventState
 from .adapter.events import InboundEvent as StoredInboundEvent
 from .behavior_budget import BehaviorBudget
 from .persona import PersonaEngine
+from .safe_logger import logger
 from .runtime import ActionRequest, ActionState, EventState, InboundEvent
 from .security import (
     CapabilityStore,
@@ -415,6 +416,7 @@ class LayeredRuntime:
         budget 并退掉，同时把动作标成 failed。
         """
         if not self.is_open:
+            logger.warning(f"[BiliBot] 运行时未打开，退款未执行：{key}（{reason}）")
             return False
 
         def _refund(conn):
