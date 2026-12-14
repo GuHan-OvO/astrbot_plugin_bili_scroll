@@ -115,7 +115,11 @@ class Database:
             except Exception:
                 pass
             raise
-        return cur.lastrowid if cur.lastrowid else cur.rowcount
+        # DELETE/UPDATE 的 lastrowid 是上一次插入留下的旧值，不能当「删了多少行」(R12-6)
+        head = (sql.lstrip().split(None, 1) or [""])[0].upper()
+        if head in ("INSERT", "REPLACE"):
+            return cur.lastrowid if cur.lastrowid else cur.rowcount
+        return cur.rowcount
 
     async def execute_many(self, sql: str, seq: Iterable[Sequence[Any]]) -> None:
         async with self._lock:
