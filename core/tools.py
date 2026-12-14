@@ -39,7 +39,11 @@ def _gate_is_strict(plugin) -> bool:
 
 
 def _caller_from_event(event):
-    """把宿主事件折成 Caller；拿不到事件时返回 None（调用方按拒绝处理）。"""
+    """把宿主事件折成 Caller；拿不到事件时返回 None。
+
+    None 在 _authorize_write_tool 里表示「不改既有判定」（不是放行）——只有管理员校验已通过、
+    且事件确实存在时才会走到那一层，所以 None 分支实际不可达（R9-3 记录）。
+    """
     if event is None:
         return None
     from .security.identity import Caller, Role
