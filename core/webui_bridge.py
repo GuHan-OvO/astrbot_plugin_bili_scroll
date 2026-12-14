@@ -113,8 +113,72 @@ def _failure(message: str, status_code: int = 400, data: Any = None):
     return error_response(message, status_code=status_code, data=data)
 
 
+def _webui_origin_report() -> dict | None:
+    """A8-02 观察版：把写请求的来源头整理成一条记录；读不到就返回 None。
+
+    只记日志不阻断——先用真实流量确认请求头形态，再决定阻断规则。
+    """
+    try:
+        method = str(getattr(request, "method", "") or "").upper()
+    except Exception:
+        return None
+    if method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    try:
+        headers = getattr(request, "headers", None) or {}
+        origin = str(headers.get("Origin") or "")
+        referer = str(headers.get("Referer") or "")
+        site = str(headers.get("Sec-Fetch-Site") or "")
+        host = str(headers.get("Host") or "")
+        path = str(getattr(request, "path", "") or "")
+    except Exception:
+        return None
+    same_origin = True
+    if origin:
+        same_origin = bool(host) and host in origin
+    elif referer:
+        same_origin = bool(host) and host in referer
+    return {
+        "method": method,
+        "path": path,
+        "origin": origin,
+        "referer": referer,
+        "site": site,
+        "host": host,
+        "same_origin": same_origin,
+    }
+
+
+def _log_webui_origin() -> None:
+    report = _webui_origin_report()
+    if report is None:
+        return
+    logger.info(
+        "[BiliBot] WebUI 写请求来源：{method} {path} 同源={same} Origin={origin} "
+        "Referer={referer} Sec-Fetch-Site={site}".format(
+            same=report["same_origin"],
+            method=report["method"],
+            path=report["path"],
+            origin=report["origin"] or "-",
+            referer=report["referer"] or "-",
+            site=report["site"] or "-",
+        )
+    )
+    if not report["same_origin"]:
+        logger.warning(
+            "[BiliBot] WebUI 跨源写请求（A8-02 观察中，暂不阻断）：{method} {path} "
+            "Origin={origin} Host={host}".format(
+                method=report["method"],
+                path=report["path"],
+                origin=report["origin"] or report["referer"] or "-",
+                host=report["host"] or "-",
+            )
+        )
+
+
 def _bind(plugin: Any, handler: Handler):
     async def bound_handler():
+        _log_webui_origin()
         return await handler(plugin)
 
     bound_handler.__name__ = f"bilibot_{handler.__name__}"

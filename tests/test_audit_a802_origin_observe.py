@@ -1,0 +1,52 @@
+"""A8-02 观察版：写请求来源判定（只记录，不阻断）。"""
+
+import sys
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from test_webui_interest import _install_astrbot_stub  # noqa: E402
+
+_install_astrbot_stub()
+
+import core.webui_bridge as bridge  # noqa: E402
+
+
+def _fake_request(method="POST", origin="", referer="", host="astrbot.local", site=""):
+    return types.SimpleNamespace(
+        method=method,
+        path="/api/plug/bilibot/config",
+        headers={"Origin": origin, "Referer": referer, "Host": host, "Sec-Fetch-Site": site},
+    )
+
+
+class OriginReportTests(unittest.TestCase):
+    def test_跨源写请求被判为不同源(self):
+        bridge.request = _fake_request(origin="http://evil.example")
+        report = bridge._webui_origin_report()
+        self.assertFalse(report["same_origin"])
+
+    def test_同源写请求放行(self):
+        bridge.request = _fake_request(origin="http://astrbot.local")
+        report = bridge._webui_origin_report()
+        self.assertTrue(report["same_origin"])
+
+    def test_没有来源头按同源处理(self):
+        bridge.request = _fake_request()
+        report = bridge._webui_origin_report()
+        self.assertTrue(report["same_origin"])
+
+    def test_只读请求不记录(self):
+        bridge.request = _fake_request(method="GET", origin="http://evil.example")
+        self.assertIsNone(bridge._webui_origin_report())
+
+    def test_没有请求上下文时返回None(self):
+        bridge.request = None
+        self.assertIsNone(bridge._webui_origin_report())
+
+
+if __name__ == "__main__":
+    unittest.main()
