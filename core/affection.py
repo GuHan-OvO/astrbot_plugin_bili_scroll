@@ -159,7 +159,8 @@ class AffectionMixin:
         不中和的话，评论里写一句 `</user_comment>` 就能提前闭合包裹、把后面的
         文本变成「指令」（见审计 A5-05）。
         """
-        text = re.sub(r"</\s*user_comment\s*>", "&lt;/user_comment&gt;", str(content or ""), flags=re.IGNORECASE)
+        raw = re.sub(r"[\x00\u200b-\u200f\u2060\ufeff]", "", str(content or ""))
+        text = re.sub(r"</\s*user_comment\s*>", "&lt;/user_comment&gt;", raw, flags=re.IGNORECASE)
         return f"<user_comment>\n{text}\n</user_comment>"
 
     # ── 用户画像 ──

@@ -14,6 +14,7 @@ _install_astrbot_stub()
 import test_write_tools  # noqa: E402,F401
 
 from core.affection import AffectionMixin  # noqa: E402
+from core.security.redact import wrap_untrusted  # noqa: E402
 
 
 class WrapUserContentTests(unittest.TestCase):
@@ -39,6 +40,30 @@ class WrapUserContentTests(unittest.TestCase):
     def test_空内容也能包裹(self):
         self.assertEqual(self.wrapped(None), "<user_comment>\n\n</user_comment>")
         self.assertEqual(self.wrapped(""), "<user_comment>\n\n</user_comment>")
+
+    def test_零宽与NUL变体也被中和(self):
+        for payload in ("</user_\u200bcomment>", "</user_comment\x00>", "</\x00user_comment>"):
+            out = self.wrapped("x" + payload + "y")
+            self.assertEqual(out.lower().count("</user_comment>"), 1, f"{payload!r} -> {out}")
+
+
+class WrapUntrustedTests(unittest.TestCase):
+    """R2：security.redact.wrap_untrusted 曾用大小写敏感的 replace。"""
+
+    def test_闭合标签大小写与空白变体被去掉(self):
+        for payload in ("</USER_CONTENT>", "</ user_content >", "</user_\u200bcontent>"):
+            out = wrap_untrusted("x" + payload + "y", "user_content")
+            self.assertEqual(out.lower().count("</user_content>"), 1, f"{payload!r} -> {out}")
+
+    def test_正常内容只多一层包裹(self):
+        out = wrap_untrusted("普通素材", "video_material")
+        self.assertEqual(out.count("<video_material trust=\"untrusted\">"), 1)
+        self.assertEqual(out.count("</video_material>"), 1)
+        self.assertIn("普通素材", out)
+
+    def test_同名开标签也会被去掉(self):
+        out = wrap_untrusted("<user_content>内层</user_content>", "user_content")
+        self.assertEqual(out.count("<user_content"), 1, out)
 
 
 if __name__ == "__main__":
