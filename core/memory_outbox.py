@@ -134,9 +134,12 @@ class MemoryOutbox:
         return [item for item in self._load()["entries"] if item.get("state") in PENDING_STATES]
 
     def mark(self, key: str, state: str, error: str = "") -> None:
+        """按 uid 标记（与 flush 的合并口径一致）；老数据没有 uid 时退回 key（R-3-3）。"""
+        target = str(key or "")
         data = self._load()
         for item in data["entries"]:
-            if str(item.get("key") or "") != str(key or ""):
+            ident = str(item.get("uid") or item.get("key") or "")
+            if ident != target and str(item.get("key") or "") != target:
                 continue
             item["state"] = state
             item["updated"] = _now()
