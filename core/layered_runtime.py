@@ -401,6 +401,37 @@ class LayeredRuntime:
 
         return await self.db.run(_reserve)
 
+    async def refund_action_budget(self, key: str, reason: str = "not_executed") -> bool:
+        """把一次「只预约、没真正执行」的动作退回预算（A6-03）。
+
+        `_reserve_proactive_watch` 用 ``lambda: True`` 让动作立即成功，预约就此落账；
+        之后观看失败时没有回退路径，当天额度被白吃。这里按 key 读回该动作的
+        budget 并退掉，同时把动作标成 failed。
+        """
+        if not self.is_open:
+            return False
+
+        def _refund(conn):
+            at = now()
+            row = conn.execute(
+                "SELECT budget FROM actions WHERE key=?", (key,)
+            ).fetchone()
+            if row is None:
+                return False
+            try:
+                reservations = json.loads(row["budget"] or "[]")
+            except (TypeError, ValueError):
+                reservations = []
+            self.behavior_budget.refund_in_transaction(conn, reservations, at)
+            conn.execute(
+                "UPDATE actions SET state='failed',budget='[]',detail=?,"
+                "updated_at=?,finished_at=? WHERE key=?",
+                (str(reason)[:200], at, at, key),
+            )
+            return True
+
+        return await self.db.run(_refund)
+
     async def on_action_started(self, request: ActionRequest) -> None:
         if not self.is_open:
             return

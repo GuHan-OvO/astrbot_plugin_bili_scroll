@@ -124,6 +124,18 @@ class ProactiveMixin:
             metadata={"source": source, "reservation_only": True},
         )
 
+    async def _refund_proactive_watch(self, bvid, reason):
+        """观看没走完时退回当天额度（A6-03）。"""
+        layered = getattr(self, "layered_runtime", None)
+        refund = getattr(layered, "refund_action_budget", None)
+        if not callable(refund):
+            return
+        try:
+            if await refund(f"proactive_watch:{bvid}", reason):
+                logger.info(f"[BiliBot] ♻️ 观看未完成，已退回当天额度：{bvid}（{reason}）")
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 退回额度失败 {bvid}: {exc}")
+
     def _proactive_score_threshold(self, key, default):
         """Read an administrator-controlled action threshold in the 0-10 range."""
         try:
@@ -2153,6 +2165,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             evaluation = await self._evaluate_video(analysis_info, video_description)
             if not evaluation:
                 logger.warning("[BiliBot] 评价失败，跳过互动")
+                await self._refund_proactive_watch(bvid, "evaluation_failed")
                 watch_log.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid, "title": video.get("title", ""), "up_name": video.get("up_name", ""), "score": 0, "mood": "未知", "comment": "评价失败", "review": "", "actions": [], "pic": (analysis_info.get("pic") or video.get("pic", "")), "tname": analysis_info.get("tname", ""), "source": video.get("_source", ""), "source_detail": video.get("_source_detail", ""), "manual": is_manual})
                 watch_log[-1]["evaluation_status"] = "failed"
                 watch_log[-1]["diagnostic"] = analysis_info.get("_evaluation_diagnostic", {})
