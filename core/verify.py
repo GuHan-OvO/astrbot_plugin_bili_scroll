@@ -650,6 +650,7 @@ async def verify_later(
             plugin, "COMMENT_VERIFY_CONFIRM_DELAY_SECONDS", VERIFY_CONFIRM_DELAY_SECONDS
         )
     started = time.monotonic()
+    cancelled = False
     try:
         await asyncio.sleep(max(0, delay))
         await _throttle_oid(oid)
@@ -672,12 +673,25 @@ async def verify_later(
         _report(entry)
         return second["state"]
     except asyncio.CancelledError:
+        # 宿主关停会取消在飞任务：待办必须留着，让下次启动记 interrupted_by_restart
+        cancelled = True
         raise
     except Exception as exc:  # 复核是旁路，绝不能让异常逃到调用方
         logger.debug(f"[BiliBot] 复核任务异常（oid={oid} rpid={rpid}）：{exc}")
+        _record(plugin, {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "oid": oid,
+            "rpid": rpid,
+            "kind": kind,
+            "has_at": has_at,
+            "phase": "error",
+            "state": STATE_UNVERIFIED,
+            "error": f"verify_error: {exc}"[:200],
+        })
         return STATE_UNVERIFIED
     finally:
-        _forget_pending(plugin, rpid)
+        if not cancelled:
+            _forget_pending(plugin, rpid)
 
 
 def schedule_verify(
