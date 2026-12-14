@@ -70,5 +70,19 @@ class OriginStrictnessTests(unittest.TestCase):
         self.assertTrue(bridge._webui_origin_report()["same_origin"])
 
 
+class OriginOpacityTests(unittest.TestCase):
+    def test_Origin为null时判非同源(self):
+        bridge.request = _fake_request(origin="null", referer="http://astrbot.local/page")
+        self.assertFalse(bridge._webui_origin_report()["same_origin"])
+
+    def test_端口不同判非同源(self):
+        bridge.request = _fake_request(origin="http://astrbot.local:7000", host="astrbot.local:6185")
+        self.assertFalse(bridge._webui_origin_report()["same_origin"])
+
+    def test_端口相同判同源(self):
+        bridge.request = _fake_request(origin="http://astrbot.local:6185", host="astrbot.local:6185")
+        self.assertTrue(bridge._webui_origin_report()["same_origin"])
+
+
 if __name__ == "__main__":
     unittest.main()

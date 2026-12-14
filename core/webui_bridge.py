@@ -134,15 +134,24 @@ def _webui_origin_report() -> dict | None:
         path = str(getattr(request, "path", "") or "")
     except Exception:
         return None
-    def _host_of(url: str) -> str:
+    def _host_port(url: str):
         try:
-            return (urlsplit(url).hostname or "").lower()
+            parts = urlsplit(url)
+            return (parts.hostname or "").lower(), parts.port
         except Exception:
-            return ""
+            return "", None
 
-    target_host = _host_of("//" + host) if host else ""
-    source_host = _host_of(origin) or _host_of(referer)
-    same_origin = True if not (origin or referer) else bool(source_host) and source_host == target_host
+    target_host, target_port = _host_port("//" + host) if host else ("", None)
+    if (origin or "").strip().lower() == "null":
+        # 不透明来源（沙箱 iframe / file:// 等）不能靠 Referer 洗成同源（R13-3）
+        same_origin = False
+    elif origin or referer:
+        source_host, source_port = _host_port(origin) if origin else _host_port(referer)
+        same_origin = bool(source_host) and source_host == target_host and (
+            source_port is None or target_port is None or source_port == target_port
+        )
+    else:
+        same_origin = True
     return {
         "method": method,
         "path": path,
