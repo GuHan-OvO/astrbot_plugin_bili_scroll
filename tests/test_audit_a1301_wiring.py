@@ -68,6 +68,12 @@ class CallerFromEventTests(unittest.TestCase):
         self.assertIs(caller.role, Role.STRANGER)
         self.assertIs(caller.scope, Scope.QQ_PRIVATE)
 
+    def test_读不到消息类型时归到最严通道(self):
+        caller = _caller_from_event(_Event(admin=True, kind=None))
+        self.assertIs(caller.scope, Scope.COMMENT)
+        caller2 = _caller_from_event(_Event(admin=True, kind="OtherMessage"))
+        self.assertIs(caller2.scope, Scope.COMMENT)
+
     def test_没有事件返回None(self):
         self.assertIsNone(_caller_from_event(None))
 

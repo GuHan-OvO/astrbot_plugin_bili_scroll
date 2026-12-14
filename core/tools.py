@@ -41,7 +41,13 @@ def _caller_from_event(event):
         kind = str(event.get_message_type() or "").lower()
     except Exception:
         kind = ""
-    scope = Scope.QQ_GROUP if "group" in kind else Scope.QQ_PRIVATE
+    if "group" in kind:
+        scope = Scope.QQ_GROUP
+    elif "friend" in kind or "private" in kind:
+        scope = Scope.QQ_PRIVATE
+    else:
+        # 读不到消息类型（异常/None/OtherMessage）时归到最严的通道（R9-4）
+        scope = Scope.COMMENT
     try:
         actor = str(event.get_sender_id() or "")
     except Exception:
