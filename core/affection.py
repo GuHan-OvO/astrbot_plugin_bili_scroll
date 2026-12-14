@@ -154,7 +154,13 @@ class AffectionMixin:
 
     @staticmethod
     def _wrap_user_content(content):
-        return f"<user_comment>\n{content}\n</user_comment>"
+        """把用户原文包进 <user_comment>，并中和内容里自带的闭合标签。
+
+        不中和的话，评论里写一句 `</user_comment>` 就能提前闭合包裹、把后面的
+        文本变成「指令」（见审计 A5-05）。
+        """
+        text = re.sub(r"</\s*user_comment\s*>", "&lt;/user_comment&gt;", str(content or ""), flags=re.IGNORECASE)
+        return f"<user_comment>\n{text}\n</user_comment>"
 
     # ── 用户画像 ──
     @staticmethod
