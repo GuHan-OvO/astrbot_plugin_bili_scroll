@@ -12,6 +12,8 @@ from .config import (
 
 # 单字关键词（滚/死）只按「独立成词」判定；这几个字符围在两侧不算词内容。
 _EDGE_PUNCT = " \t\r\n，。！？、；：,.!?;:~～…—-"
+_EDGE_PREFIXES = ("你们", "你", "您", "给我", "都", "快", "请", "就")
+_EDGE_SUFFIXES = ("吧", "啊", "了")
 
 
 class AffectionMixin:
@@ -114,8 +116,15 @@ class AffectionMixin:
                 if kw in raw:
                     return True
                 continue
-            if raw.strip(_EDGE_PUNCT) == kw:
+            core = raw.strip(_EDGE_PUNCT)
+            if core == kw:
                 return True
+            for prefix in _EDGE_PREFIXES:
+                if core.startswith(prefix) and core[len(prefix):].strip(_EDGE_PUNCT) == kw:
+                    return True
+            for suffix in _EDGE_SUFFIXES:
+                if core.endswith(suffix) and core[:-len(suffix)].strip(_EDGE_PUNCT) == kw:
+                    return True
         return False
 
     async def _block_user(self, mid):
