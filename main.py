@@ -228,6 +228,8 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 if not ok:
                     logger.warning(f"[BiliBot] 直播弹幕监听未启动: {message}")
             self._recover_comment_inspections()
+            from core.verify import recover_interrupted_verifications
+            recover_interrupted_verifications(self)
             logger.info("[BiliBot] 启动")
 
     async def _stop_bot(self):

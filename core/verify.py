@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from datetime import datetime
 
@@ -497,6 +498,77 @@ async def check_visibility(
 # ── 记录 ──
 
 
+# ── 待复核落盘（A2-01：复核覆盖重启前的静默丢失） ──
+
+
+def _pending_file():
+    return os.path.join(os.path.dirname(VERIFY_LOG_FILE), "verify_pending.json")
+
+
+def _remember_pending(plugin, oid, rpid, kind, type_id, root_rpid):
+    try:
+        data = plugin._load_json(_pending_file(), {})
+        if not isinstance(data, dict):
+            data = {}
+        data[str(rpid)] = {
+            "oid": oid,
+            "rpid": rpid,
+            "kind": kind,
+            "type_id": type_id,
+            "root_rpid": root_rpid,
+            "since": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        plugin._save_json(_pending_file(), data)
+    except Exception as exc:
+        logger.debug(f"[BiliBot] 记待复核失败：{exc}")
+
+
+def _forget_pending(plugin, rpid):
+    try:
+        data = plugin._load_json(_pending_file(), {})
+        if not isinstance(data, dict) or str(rpid) not in data:
+            return
+        data.pop(str(rpid), None)
+        plugin._save_json(_pending_file(), data)
+    except Exception as exc:
+        logger.debug(f"[BiliBot] 清待复核失败：{exc}")
+
+
+def recover_interrupted_verifications(plugin) -> int:
+    """把上次进程结束前没跑完的复核记成 interrupted_by_restart 并清空待办。"""
+    try:
+        data = plugin._load_json(_pending_file(), {})
+    except Exception:
+        return 0
+    if not isinstance(data, dict) or not data:
+        return 0
+    count = 0
+    for item in list(data.values()):
+        if not isinstance(item, dict):
+            continue
+        _record(plugin, {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "oid": item.get("oid"),
+            "rpid": item.get("rpid"),
+            "kind": item.get("kind", "comment"),
+            "has_at": False,
+            "phase": "restart",
+            "state": STATE_UNVERIFIED,
+            "error": "interrupted_by_restart",
+            "since": item.get("since", ""),
+        })
+        count += 1
+    try:
+        plugin._save_json(_pending_file(), {})
+    except Exception:
+        pass
+    if count:
+        logger.info(
+            f"[BiliBot] 上次有 {count} 条评论复核在重启前未完成，已记为 interrupted_by_restart"
+        )
+    return count
+
+
 def _entry(oid, rpid, kind, has_at, phase, result, elapsed):
     return {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -604,6 +676,8 @@ async def verify_later(
     except Exception as exc:  # 复核是旁路，绝不能让异常逃到调用方
         logger.debug(f"[BiliBot] 复核任务异常（oid={oid} rpid={rpid}）：{exc}")
         return STATE_UNVERIFIED
+    finally:
+        _forget_pending(plugin, rpid)
 
 
 def schedule_verify(
@@ -636,6 +710,7 @@ def schedule_verify(
         )
     )
     task.add_done_callback(_release_slot)
+    _remember_pending(plugin, oid, rpid_int, kind, type_id, root_rpid)
     return True
 
 
