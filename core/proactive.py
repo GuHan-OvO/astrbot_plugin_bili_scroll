@@ -47,6 +47,12 @@ def _extract_pace_json(raw):
         return None
 
 
+def _analysis_failed(info) -> bool:
+    """分析是否失败：_analyze_video_with_vision 自己吞异常，只在 _media_diagnostics 留痕。"""
+    rows = (info or {}).get("_media_diagnostics") or []
+    return any(isinstance(row, dict) and row.get("stage") == "analysis" for row in rows)
+
+
 class ProactiveMixin:
     """主动刷B站看视频。"""
 
@@ -2154,10 +2160,10 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 } if vi else {"bvid": bvid}),
             }
             analysis_info["_depth_source"] = "proactive"
-            try:
-                video_description = await self._analyze_video_with_vision(analysis_info)
-            except Exception as exc:  # 分析失败不该吃掉当天额度（A6-03）
-                logger.warning(f"[BiliBot] 分析视频失败，退回当天额度：{bvid}（{exc}）")
+            video_description = await self._analyze_video_with_vision(analysis_info)
+            if _analysis_failed(analysis_info):
+                # 该函数自己吞掉异常并返回兜底串，只能用诊断标记判断（复查12）
+                logger.warning(f"[BiliBot] 分析未完成，退回当天额度：{bvid}")
                 await self._refund_proactive_watch(bvid, "analysis_failed")
                 continue
             logger.info(f"[BiliBot] 📝 分析：{video_description[:60]}...")
@@ -2696,10 +2702,10 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             }
             analysis_info["_depth_source"] = "proactive"
 
-            try:
-                video_description = await self._analyze_video_with_vision(analysis_info)
-            except Exception as exc:  # 分析失败不该吃掉当天额度（A6-03）
-                logger.warning(f"[BiliBot] 分析视频失败，退回当天额度：{bvid}（{exc}）")
+            video_description = await self._analyze_video_with_vision(analysis_info)
+            if _analysis_failed(analysis_info):
+                # 该函数自己吞掉异常并返回兜底串，只能用诊断标记判断（复查12）
+                logger.warning(f"[BiliBot] 分析未完成，退回当天额度：{bvid}")
                 await self._refund_proactive_watch(bvid, "analysis_failed")
                 continue
             logger.info(f"[BiliBot] ⭐ 分析：{video_description[:60]}...")

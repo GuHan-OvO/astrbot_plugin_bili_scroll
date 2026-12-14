@@ -1692,7 +1692,7 @@
     "hint": "开启后，会按独立时间表巡视特别关注UP主的最新视频"
   },
   "SPECIAL_FOLLOW_MODE": {
-    "description": "【特别关注】（已废弃，不生效）】触发模式",
+    "description": "【特别关注（已废弃，不生效）】触发模式",
     "type": "string",
     "default": "random",
     "hint": "已废弃：本键不参与任何判定（改了没反应）；真正生效的是 FIXED_SPECIAL_FOLLOW_TIMES。random=每天随机时间 | fixed=固定时间（需配置SPECIAL_FOLLOW_FIXED_TIMES）",
@@ -1726,7 +1726,7 @@
     }
   },
   "SPECIAL_FOLLOW_FIXED_TIMES": {
-    "description": "【特别关注】（已废弃，不生效）】固定触发时间（fixed模式生效）",
+    "description": "【特别关注（已废弃，不生效）】固定触发时间（fixed模式生效）",
     "type": "list",
     "item_pattern": "^\\d{1,2}:\\d{2}$",
     "item_hint": "HH:MM，例如 12:00",

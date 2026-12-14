@@ -1,6 +1,5 @@
-"""A6-03 余项：主动看视频的分析调用若抛异常，必须退当天额度而不是吃掉。"""
+"""A6-03 余项：分析失败必须退当天额度（行为断言，不是 AST 锁）。"""
 
-import ast
 import sys
 import unittest
 from pathlib import Path
@@ -12,55 +11,32 @@ from test_autonomous_ranges import _install_astrbot_stub  # noqa: E402
 
 _install_astrbot_stub()
 
-TREE = ast.parse((ROOT / "core" / "proactive.py").read_text(encoding="utf-8"))
+from core.proactive import _analysis_failed  # noqa: E402
 
-CALLS = ("_analyze_video_with_vision",)
-
-
-def _try_blocks():
-    for node in ast.walk(TREE):
-        if isinstance(node, ast.Try) and node.handlers:
-            yield node
+SOURCE = (ROOT / "core" / "proactive.py").read_text(encoding="utf-8")
 
 
-def _calls_analysis(node):
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Call) and getattr(sub.func, "attr", "") in CALLS:
-            return sub
-    return None
+class AnalysisFailedDetectionTests(unittest.TestCase):
+    def test_有analysis诊断就算失败(self):
+        info = {"_media_diagnostics": [{"stage": "analysis", "reason": "boom"}]}
+        self.assertTrue(_analysis_failed(info))
 
+    def test_只有下载失败不算分析失败(self):
+        info = {"_media_diagnostics": [{"stage": "download", "reason": "404"}]}
+        self.assertFalse(_analysis_failed(info))
 
-def _handler_calls_refund(handler):
-    for sub in ast.walk(handler):
-        if isinstance(sub, ast.Call) and getattr(sub.func, "attr", "") == "_refund_proactive_watch":
-            return sub
-    return None
+    def test_没有诊断信息不算失败(self):
+        self.assertFalse(_analysis_failed({}))
+        self.assertFalse(_analysis_failed(None))
 
+    def test_诊断里有脏数据也不抛(self):
+        info = {"_media_diagnostics": [None, "x", {"stage": "analysis"}]}
+        self.assertTrue(_analysis_failed(info))
 
-class AnalysisFailureRefundTests(unittest.TestCase):
-    def test_两处分析调用都被try包住且异常退额度(self):
-        guarded = []
-        for block in _try_blocks():
-            for stmt in block.body:
-                if _calls_analysis(stmt) is not None and len(block.handlers) > 0:
-                    refund = _handler_calls_refund(block.handlers[0])
-                    if refund is not None:
-                        guarded.append(block)
-                    break
-        self.assertEqual(len(guarded), 2, f"只有 {len(guarded)} 处分析调用带退款守卫")
-
-    def test_退款原因写着analysis_failed(self):
-        reasons = []
-        for block in _try_blocks():
-            for stmt in block.body:
-                if _calls_analysis(stmt) is not None and block.handlers:
-                    refund = _handler_calls_refund(block.handlers[0])
-                    if refund is not None and len(refund.args) >= 2:
-                        arg = refund.args[1]
-                        if isinstance(arg, ast.Constant):
-                            reasons.append(arg.value)
-                    break
-        self.assertEqual(reasons.count("analysis_failed"), 2, reasons)
+    def test_两处调用点都用了这个判定并退款(self):
+        # 结构上锁：必须出现两次「_analysis_failed( → 退款」，否则说明有人把守卫删了
+        self.assertGreaterEqual(SOURCE.count("if _analysis_failed(analysis_info):"), 2)
+        self.assertEqual(SOURCE.count('_refund_proactive_watch(bvid, "analysis_failed")'), 2)
 
 
 if __name__ == "__main__":
