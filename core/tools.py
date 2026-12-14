@@ -604,6 +604,9 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+            denied = _write_permission_denied(context, self.name)  # watch_and_share_video_private 是写工具
+            if denied:
+                return denied
             if not plugin.config.get("BILI_PRIVATE_SHARE_TOOL_ENABLED", False):
                 return "⚠️ 看完后私信给主人功能未开启，请管理员先在插件配置中开启。"
             receiver_mid = str(
