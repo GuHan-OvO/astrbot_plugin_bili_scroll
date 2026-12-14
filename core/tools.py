@@ -929,6 +929,9 @@ def create_tools(plugin):
         })
 
         async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+            denied = _write_permission_denied(context, self.name)
+            if denied:
+                return denied
             return await plugin._tool_bili_watch_videos_result()
 
     @dataclass

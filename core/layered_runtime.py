@@ -34,10 +34,11 @@ from .storage import (
 )
 
 
-# 目录里列了、但**没有**管理员守卫的工具：它们只把视频文件送进当前会话，
-# 不改变 B 站 账号状态（发评论/私信/拉黑才是写）。加守卫会让非管理员的
-# 「解析分享链接」「看视频」直接失效（实测 3 条既有测试变红），故显式豁免。
-_GUARDLESS_WRITE_TOOLS = {"bili_parse_video", "bili_watch_videos"}
+# 目录里列了、但**没有**管理员守卫的唯一工具：它只把视频送进当前会话，
+# 不改 B 站 账号状态（评论/私信/点赞/投币/关注才是写）。
+# 注意 bili_watch_videos **不在这里**——它会经 _run_proactive 真点赞/投币/
+# 评论/私信/关注（review10 证据：proactive.py:2234/2254/2265/2277/2356/2387/2431）。
+_GUARDLESS_WRITE_TOOLS = {"bili_parse_video"}
 
 _WRITE_TOOLS = {
     "bili_action",
