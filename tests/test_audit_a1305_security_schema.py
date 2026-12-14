@@ -44,6 +44,7 @@ class SecuritySchemaTests(unittest.TestCase):
     def test_没有落进其它组(self):
         groups = build_groups(self.schema)
         for key in EXPECTED:
+            self.assertIn(key, groups["of_key"], f"{key} 不在任何分组里")
             self.assertNotEqual(groups["of_key"].get(key), "other", key)
 
     def test_安全键归入安全与工具组_身份键归入账号组(self):

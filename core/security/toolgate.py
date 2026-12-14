@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Iterable
 
+from ..safe_logger import logger
 from .identity import Caller, Role
 from .scopes import Scope, policy_for
 
@@ -117,8 +118,17 @@ class ToolGate:
 
     def _enforcement_mode(self) -> str:
         """legacy = 只保留现状的管理员校验；strict = 按安全层逐条判定。"""
-        mode = str(self._get("SECURITY_ENFORCEMENT_MODE", "legacy") or "legacy").strip().lower()
-        return mode if mode in ("legacy", "strict") else "legacy"
+        raw = self._get("SECURITY_ENFORCEMENT_MODE", "legacy")
+        mode = str(raw or "legacy").strip().lower()
+        if mode in ("legacy", "strict"):
+            return mode
+        # 降级方向是「放宽」，必须留痕；只记一次，避免刷日志
+        if not getattr(self, "_mode_warned", False):
+            self._mode_warned = True
+            logger.warning(
+                f"[BiliBot] SECURITY_ENFORCEMENT_MODE 取值非法（{raw!r}），按 legacy 处理"
+            )
+        return "legacy"
 
     # ------------------------------------------------------------ 授权
     def authorize(self, spec: ToolSpec, caller: Caller) -> Decision:

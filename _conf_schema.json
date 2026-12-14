@@ -60,7 +60,7 @@
     "description": "【账号】受信任的 QQ 名单",
     "type": "list",
     "default": [],
-    "hint": "填 QQ 号。名单内的会话被视为受信通道（可放宽记忆读取范围）。"
+    "hint": "接线后生效。填 QQ 号。名单内的会话被视为受信通道（可放宽记忆读取范围）。"
   },
   "TRUSTED_BILI_UIDS": {
     "description": "【账号】受信任的 B 站 UID 名单",
@@ -72,31 +72,31 @@
     "description": "【安全与工具】永久屏蔽的 UID",
     "type": "list",
     "default": [],
-    "hint": "填 UID（B 站或 QQ）。命中的调用者一律拒绝工具调用与自动回复。"
+    "hint": "接线后生效。填 UID（B 站或 QQ）。命中的调用者一律拒绝工具调用与自动回复。"
   },
   "SECURITY_ENABLE_WRITE_TOOLS": {
     "description": "【安全与工具】允许 LLM 工具执行 B 站写操作",
     "type": "bool",
     "default": false,
-    "hint": "默认关。关着时写操作一律拒绝；开与不开都还要通过调用者身份校验（默认只认管理员）。"
+    "hint": "默认关。接线后生效：关着时写操作一律拒绝；开与不开都还要通过调用者身份校验（默认只认管理员）。"
   },
   "SECURITY_ENABLE_PRIVATE_READ_TOOLS": {
     "description": "【安全与工具】允许读取私密记忆域",
     "type": "bool",
     "default": false,
-    "hint": "默认关。开启后受信通道可读取私信 / 跨平台记忆域。"
+    "hint": "接线后生效。默认关。开启后受信通道可读取私信 / 跨平台记忆域。"
   },
   "SECURITY_EXTERNAL_TOOL_ALLOWLIST": {
     "description": "【安全与工具】允许外部 / 扩展工具使用的清单",
     "type": "list",
     "default": [],
-    "hint": "留空表示不额外放行任何外部工具；填入工具名才允许扩展调用。"
+    "hint": "接线后生效。留空表示不额外放行任何外部工具；填入工具名才允许扩展调用。"
   },
   "SECURITY_EMERGENCY_STOP": {
     "description": "【安全与工具】全局紧急停止",
     "type": "bool",
     "default": false,
-    "hint": "为真时禁用所有写操作（评论 / 私信 / 动态 / 拉黑等），立即生效。"
+    "hint": "接线后生效。为真时禁用所有写操作（评论 / 私信 / 动态 / 拉黑等）。"
   },
   "SECURITY_ENFORCEMENT_MODE": {
     "description": "【安全与工具】安全层执行模式",
