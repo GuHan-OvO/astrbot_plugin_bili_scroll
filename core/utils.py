@@ -105,6 +105,11 @@ class UtilsMixin:
                 return
             stamp = time.strftime("%Y%m%d_%H%M%S")
             backup = f"{target}.corrupt-{stamp}"
+            index = 1
+            while os.path.exists(backup):
+                # 同一秒内第二次坏读：不能 os.replace 顶掉上一份证据
+                backup = f"{target}.corrupt-{stamp}-{index}"
+                index += 1
             os.replace(target, backup)
             logger.warning(
                 f"[BiliBot] {os.path.basename(target)} 读取失败，已另存为 "

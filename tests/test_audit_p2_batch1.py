@@ -43,6 +43,20 @@ class LoadJsonQuarantineTests(unittest.TestCase):
         with io.open(os.path.join(self.dir, leftovers[0]), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), '{"broken": ')
 
+    def test_同一秒两次坏读不互相覆盖(self):
+        path = os.path.join(self.dir, "twice.json")
+        for payload in ('{"first":1', '{"second":2'):
+            with io.open(path, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            self.plugin._load_json(path, {})
+        backups = sorted(self._corrupts())
+        self.assertEqual(len(backups), 2, "两次坏读应留下两份留档")
+        contents = sorted(
+            io.open(os.path.join(self.dir, name), encoding="utf-8").read()
+            for name in backups
+        )
+        self.assertEqual(contents, ['{"first":1', '{"second":2'])
+
     def test_文件不存在不产生corrupt(self):
         path = os.path.join(self.dir, "missing.json")
         self.assertEqual(self.plugin._load_json(path, {}), {})
