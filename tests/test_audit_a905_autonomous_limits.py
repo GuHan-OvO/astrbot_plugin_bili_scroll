@@ -48,3 +48,9 @@ class DailyMaxAliasTests(unittest.TestCase):
         self.assertIn("autonomous_daily_max", sm)
         # 旧的表不该再各写一份
         self.assertNotIn("_DAILY_MAX_ALIASES", bb)
+
+
+class DailyMaxClampTests(unittest.TestCase):
+    def test_负值被钳到0_不会让预算恒为exhausted(self):
+        cfg = _Cfg({"AUTONOMOUS_REPLY_DAILY_MAX": -1})
+        self.assertEqual(autonomous_daily_max(cfg.get, "AUTONOMOUS_REPLY_DAILY_MAX", 80), 0)

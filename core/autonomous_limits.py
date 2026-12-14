@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """自主日程日上限：新键 ``*_DAILY_MAX`` 与旧键 ``*_DAILY_LIMIT`` 的兼容规则（A9-05）。
 
-规则（三处实现曾各写一份，此处收口）：
+规则（behavior_budget 与 schedule_mixin 两处曾各写一份，此处收口；webui 的读写侧兼容仍留原处）：
 新键优先；仅当新键等于 schema 默认值、且旧键不等于默认值时，才用旧键的值
 （升级后新键还没被人改过时，不至于因为默认值把用户原来调小的限额放大）。
 """
@@ -20,10 +20,11 @@ BY_MAX_KEY = {
 
 
 def _to_int(value, default):
+    """转 int 并钳到 >= 0（旧 _raw_int 就是这么做的：负值会让预算恒为 exhausted）。"""
     try:
-        return int(value)
+        return max(0, int(value))
     except (TypeError, ValueError):
-        return int(default)
+        return max(0, int(default))
 
 
 def autonomous_daily_max(getter, max_key, default=None):
