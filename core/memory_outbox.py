@@ -69,8 +69,12 @@ class MemoryOutbox:
             item for item in data["entries"]
             if isinstance(item, dict) and not item.get("uid")
         ]
+        seen: dict = {}
         for item in missing:
-            ident = self._uid_ident(item)
+            base = self._uid_ident(item)
+            # 同形条目（key/kind/payload 全同）用出现序号区分，避免共用同一个 uid（R13-5）
+            seen[base] = seen.get(base, 0) + 1
+            ident = (base, seen[base])
             uid = self._uid_cache.get(ident)
             if not uid:
                 uid = uuid.uuid4().hex
@@ -155,7 +159,10 @@ class MemoryOutbox:
         return [item for item in self._load()["entries"] if item.get("state") in PENDING_STATES]
 
     def mark(self, key: str, state: str, error: str = "") -> None:
-        """按 uid 标记（与 flush 的合并口径一致）；老数据没有 uid 时退回 key（R-3-3）。"""
+        """按 uid 标记（与 flush 的合并口径一致）；老数据（或按旧 key 调用）退回 key（R-3-3）。
+
+        R13-4 观察过「有 uid 时 key 回退仍生效」，但 _load 会给老条目补 uid，关掉回退反而让
+        旧 key 调用失效，故保留原语义。"""
         target = str(key or "")
         data = self._load()
         for item in data["entries"]:
