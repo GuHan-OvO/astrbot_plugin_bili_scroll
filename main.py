@@ -224,7 +224,7 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                         f"[BiliBot] 私信监听将在 {startup_delay} 秒启动，"
                         "避免重载后立即重试接口"
                     )
-            from core.verify import recover_interrupted_verifications
+            from .core.verify import recover_interrupted_verifications
             recover_interrupted_verifications(self)
             self._running = True
             self._task = asyncio.create_task(
