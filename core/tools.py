@@ -441,17 +441,28 @@ def create_tools(plugin):
             event = getattr(getattr(context, "context", None), "event", None)
             if event is None:
                 return "当前工具调用没有关联聊天事件，无法直接发送解析结果。"
-            # 只读用户自己发的部分：引用正文里出现链接不构成解析意图。
-            # 模型确实要解析被引用的视频时，必须显式把链接/BV 传进 target。
+            # 只认用户自己发的部分：引用正文里出现链接不构成解析意图（T204）；
+            # 模型自己传进来的 target 也不再采信（它可能来自引用内容或上一轮分享的上下文）。
             own_text = plugin._collect_share_text(
                 event, include_reply=False, include_raw=False
             )
-            recent_markers = {"recent", "上面那个", "上一个", "上一条", "那个"}
-            if target and target.strip().lower() not in recent_markers:
-                text = f"{target}\n{own_text}" if own_text else target
-            else:
-                # 「上面那个」指向本会话最近分享过的视频，而不是引用里的内容。
-                text = own_text or plugin._get_pending_bili_share_text(event)
+            # 只认用户自己发的文字里有没有B站链接：模型传进来的 target 如果在用户自己的话里
+            # 找不到（多半来自引用内容或上一轮分享的 BV），就不能当解析意图。
+            try:
+                own_has_target = bool(await plugin._extract_bili_share_target(own_text))
+            except Exception:
+                own_has_target = False
+            recent_words = ("上面那个", "上一个", "上一条", "刚才那个", "最近那个")
+            wants_recent = any(w in own_text for w in recent_words)
+            if not own_has_target and not wants_recent:
+                logger.info(
+                    "[BiliBot] LLM 想解析B站视频，但用户自己的话里没有链接也没说「上面那个」，已跳过（多半只是引用）"
+                )
+                return (
+                    "用户这条消息看起来只是在引用或评论别人的视频，没有要求解析；不要解析被引用的视频。"
+                    "若用户确实要解析，请让他直接发链接，或说「解析上面那个」。"
+                )
+            text = own_text or plugin._get_pending_bili_share_text(event)
             target = text
 
             sent_count = 0
