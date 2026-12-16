@@ -1362,6 +1362,9 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                     # 叠加本插件的 8 档格式回退，一次失败能拖到 7 分半。压到 2 次。
                     "--retries", "2", "--fragment-retries", "2",
                     "--no-playlist", "--merge-output-format", "mp4",
+                    # B站 CDN 的 IPv6 地址经常 SYN 无响应（实测 120 秒连不上，--force-ipv4 4.7 秒下完），
+                    # 不强制 IPv4 的话每一档格式都会等满超时再换下一档。
+                    "--force-ipv4",
                     "--recode-video", "mp4",
                     "--cookies", cookie_file,
                     "--add-header", "Referer: https://www.bilibili.com",

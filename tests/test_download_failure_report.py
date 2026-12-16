@@ -92,5 +92,24 @@ class DownloadFailureReportTests(unittest.TestCase):
         self.assertEqual(args[args.index("--fragment-retries") + 1], "2")
 
 
+    def test_yt_dlp_强制走IPv4(self):
+        # 2026-12-16 实测：B站 CDN 的 IPv6 地址 SYN 无响应（120 秒连不上），
+        # 不强制 IPv4 时 8 档格式每档都等满超时才换下一档 → 永远发不出视频。
+        probe = VideoProbe({})
+        seen = []
+
+        async def fake_run_process(*args, **kwargs):
+            seen.append(list(args))
+            return 1, "", FORMAT_MISSING
+
+        probe._run_process = fake_run_process
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("core.video.TEMP_VIDEO_DIR", temp_dir):
+                with patch.object(video_module, "set_call_diagnostic"):
+                    asyncio.run(probe._download_video("BV1TEST12345", max_height=360))
+        self.assertTrue(seen, "应当调用 yt-dlp")
+        self.assertIn("--force-ipv4", seen[0], "下载必须强制 IPv4")
+
+
 if __name__ == "__main__":
     unittest.main()
