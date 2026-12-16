@@ -902,7 +902,9 @@ class ShareMixin:
             text = self._collect_share_text(event, include_reply=True)
         else:
             # 默认只读用户自己发的部分：引用里的链接不算解析意图。
-            text = self._collect_share_text(event)
+            # 只用用户自己发的文字（message_str + 非引用组件），不看 raw_message 转储：
+            # raw 是整条 OneBot 事件转储，适配器可能把被引用的内容塞进去，链接会被当正文解析。
+            text = self._collect_share_text(event, include_raw=False)
         if not text.strip() and trigger_mode in ("manual", "llm"):
             text = self._get_pending_bili_share_text(event)
         if not text.strip():
@@ -913,6 +915,10 @@ class ShareMixin:
         if trigger_mode == "auto" and target:
             # 自动解析关闭时也记录目标，之后可用 /bili解析 或 LLM 解析“上面那个”。
             self._remember_pending_bili_share(event, text)
+            logger.info(
+                f"[BiliBot] 自动解析命中 {target.get('bvid') or target.get('aid') or target.get('url')}，"
+                f"取文本来源: {text[:200]!r}"
+            )
         if not self.config.get(trigger_key, True):
             if show_errors:
                 yield event.plain_result(
