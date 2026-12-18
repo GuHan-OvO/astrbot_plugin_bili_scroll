@@ -417,9 +417,12 @@ def create_tools(plugin):
         name: str = "bili_parse_video"
         description: str = (
             "Parse a Bilibili video link, short link, or BV ID and directly send the parse card "
-            "and optional original video to the current chat. Use when the user explicitly asks "
-            "to parse or send a Bilibili video. Do not call it merely because a quoted message "
-            "contains a Bilibili link; the user's current message must show parse intent."
+            "and optional original video to the current chat. Use when the user wants to see, "
+            "send or parse a Bilibili video — including when they quote a message that carries "
+            "a Bilibili link and say '看看这个' / '看下这个' / '发我' / '发出来' "
+            "(then pass the quoted link or BV as target). Do not call it merely because a quoted "
+            "message contains a Bilibili link without a request from the user. When the user wants "
+            "the video itself shown or sent, use this tool, NOT watch_video."
         )
         parameters: dict = Field(default_factory=lambda: {
             "type": "object",
@@ -441,28 +444,36 @@ def create_tools(plugin):
             event = getattr(getattr(context, "context", None), "event", None)
             if event is None:
                 return "当前工具调用没有关联聊天事件，无法直接发送解析结果。"
-            # 只认用户自己发的部分：引用正文里出现链接不构成解析意图（T204）；
-            # 模型自己传进来的 target 也不再采信（它可能来自引用内容或上一轮分享的上下文）。
+            # 默认只认用户自己发的部分：引用正文里的链接不构成解析意图（T204）。
+            # 但用户明说「看看这个 / 看下这个 / 发我 / 发出来」时，要的就是视频本身，
+            # 这时被引用消息里的链接就是目标（T284）。
             own_text = plugin._collect_share_text(
                 event, include_reply=False, include_raw=False
             )
-            # 只认用户自己发的文字里有没有B站链接：模型传进来的 target 如果在用户自己的话里
-            # 找不到（多半来自引用内容或上一轮分享的 BV），就不能当解析意图。
             try:
                 own_has_target = bool(await plugin._extract_bili_share_target(own_text))
             except Exception:
                 own_has_target = False
             recent_words = ("上面那个", "上一个", "上一条", "刚才那个", "最近那个")
             wants_recent = any(w in own_text for w in recent_words)
-            if not own_has_target and not wants_recent:
+            view_words = ("看看这个", "看下这个", "看这个视频", "发我", "发出来", "发一下", "放出来", "发过来")
+            wants_view = any(w in own_text for w in view_words)
+            if not own_has_target and not wants_recent and not wants_view:
                 logger.info(
-                    "[BiliBot] LLM 想解析B站视频，但用户自己的话里没有链接也没说「上面那个」，已跳过（多半只是引用）"
+                    "[BiliBot] LLM 想解析B站视频，但用户自己的话里没有链接、也没说要看看/发出来，已跳过（多半只是引用）"
                 )
                 return (
                     "用户这条消息看起来只是在引用或评论别人的视频，没有要求解析；不要解析被引用的视频。"
-                    "若用户确实要解析，请让他直接发链接，或说「解析上面那个」。"
+                    "若用户确实要解析，请让他直接发链接，或说「解析上面那个」/「看看这个」。"
                 )
-            text = own_text or plugin._get_pending_bili_share_text(event)
+            marker = target.strip().lower()
+            if own_has_target:
+                text = own_text
+            elif marker and marker != "recent" and marker not in recent_words:
+                # 用户明说要看看/发出来：这时可以用模型传的引用链接作为目标
+                text = (own_text + chr(10) + target).strip()
+            else:
+                text = own_text or plugin._get_pending_bili_share_text(event)
             target = text
 
             sent_count = 0
@@ -613,7 +624,7 @@ def create_tools(plugin):
     @dataclass
     class WatchVideoTool(FunctionTool[AstrAgentContext]):
         name: str = "watch_video"
-        description: str = "Read watched video memories first; analyze and save a new Bilibili video once. Rewatch only on an explicit administrator request. Can then use interaction tools."
+        description: str = "Read watched video memories first; analyze and save a new Bilibili video once. Rewatch only on an explicit administrator request. Can then use interaction tools. Use only when the user wants you to watch / summarize / talk about the content; if they ask to show or send the video itself (e.g. '看看这个', '发出来', '发我'), use bili_parse_video."
         parameters: dict = Field(default_factory=lambda: {
             "type": "object",
             "properties": {

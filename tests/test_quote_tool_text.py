@@ -89,12 +89,20 @@ class ParseToolQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(plugin.handled, "引用/上下文里的 BV 不该触发解析")
         self.assertIn("引用", str(result))
 
-    async def test_没给目标也不解析引用(self):
+    async def test_说看看这个时引用链接可作目标(self):
+        # T284：用户明说要看看/发出来时，引用消息里的链接就是目标
         plugin = _PluginProbe(own_text="看看这个")
         tool = self._tool(plugin)
-        result = await tool.call(_ctx(_event("看看这个")))
-        self.assertFalse(plugin.handled)
-        self.assertIn("引用", str(result))
+        await tool.call(_ctx(_event("看看这个")), target=f"https://www.bilibili.com/video/{QUOTED_BV}")
+        self.assertTrue(plugin.handled, "「看看这个」是明确想看视频，应放行")
+        self.assertIn(QUOTED_BV, str(plugin.handled[0].get("text_override") or ""))
+
+    async def test_说看这个但没给目标时也放行(self):
+        plugin = _PluginProbe(own_text="看看这个")
+        tool = self._tool(plugin)
+        await tool.call(_ctx(_event("看看这个")))
+        self.assertTrue(plugin.handled, "「看看这个」即使没传 target 也应放行（走待解析缓存）")
+        self.assertEqual(plugin.handled[0].get("trigger_mode"), "llm")
 
     async def test_用户自己发了链接就解析(self):
         own = f"帮我解析 https://www.bilibili.com/video/{OWN_BV}"
