@@ -2099,7 +2099,6 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .qr-status .status-dot {
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
-  animation: statusPulse 2.4s var(--ease-in-out) infinite;
 }
 
 

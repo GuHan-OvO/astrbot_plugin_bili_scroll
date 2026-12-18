@@ -183,7 +183,6 @@ pre {
   width: 200vmax;
   height: 200vmax;
   margin: -100vmax 0 0 -100vmax;
-  will-change: transform;
   pointer-events: none;
   background:
     radial-gradient(34% 30% at 36% 32%, var(--flow-blue) 0%,
@@ -220,7 +219,6 @@ pre {
   position: absolute;
   border-radius: 50%;
   pointer-events: none;
-  will-change: transform;
   opacity: 0.9;
 }
 

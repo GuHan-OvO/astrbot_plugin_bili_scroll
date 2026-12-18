@@ -166,11 +166,11 @@ html[data-mode="extension"] [data-light]::before {
   transform: perspective(var(--depth-perspective)) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
     translate3d(0, var(--tilt-lift, 0px), 0);
   transition: transform var(--t3) var(--ease-glide), box-shadow var(--t3) var(--ease-enter);
-  will-change: transform;
 }
 
 [data-tilt]:hover {
   --tilt-lift: -4px;
+  will-change: transform;
   /* 抬升阴影要带上玻璃的内缘与镜面，否则 hover 时玻璃感会「掉」成实心卡 */
   box-shadow: var(--glass-hi-line), var(--glass-hi-band), var(--glass-edge), var(--shadow-3);
 }
@@ -597,7 +597,6 @@ html[data-vt-dir] ::view-transition-new(vt-layer-0) {
 /* 页头视差：标题、副标题、操作区按不同速度上移并在滚动中淡出 */
 .page-head > div:first-child {
   transform: translate3d(0, calc(var(--scroll-y, 0px) * -0.045), 0);
-  will-change: transform;
 }
 
 .page-title {
@@ -1352,16 +1351,6 @@ html[data-vt-dir] ::view-transition-new(vt-layer-0) {
 .content[data-page="history"],
 .content[data-page="selftest"] {
   --page-tint: color-mix(in srgb, var(--violet) 6%, transparent);
-}
-
-/* 扩展工作室：网格底噪随指针轻微偏移，做出「在工作台前」的错觉 */
-html[data-mode="extension"] .creator-grid-noise {
-  transform: translate3d(
-    calc(var(--mx-raw, 0) * 0.6px),
-    calc(var(--my-raw, 0) * 0.6px),
-    0
-  );
-  transition: transform 400ms var(--ease-glide);
 }
 
 /* ============================================================================

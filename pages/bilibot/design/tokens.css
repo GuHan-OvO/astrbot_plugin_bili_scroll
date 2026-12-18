@@ -184,7 +184,7 @@ html[data-theme="light"] {
   --line-input: rgba(0, 0, 0, 0.24);
 
   --accent: #0076a8;
-  --accent-hover: #0088bd;
+  --accent-hover: #007daf; /* 白字 4.61:1；原 #0088bd 只有 4.00:1 */
   --accent-press: #005d85;
   --accent-soft: rgba(0, 118, 168, 0.09);
   --accent-soft-strong: rgba(0, 118, 168, 0.16);
@@ -259,7 +259,8 @@ html[data-theme="dark"] {
   --text-secondary: #b3b3b9;
   /* 原 #7c7c82 在 #1a1a1d 上只有 4.19:1；提到 #9a9aa1 后约 5.7:1。 */
   --text-tertiary: #9a9aa1;
-  --text-on-accent: #ffffff;
+  /* 深色强调填充 #2ca4d8 配白字仅 2.83:1；换深墨后默认 6.50:1、hover 7.99:1、press 4.85:1。 */
+  --text-on-accent: #04161f;
 
   --line: rgba(255, 255, 255, 0.11);
   --line-strong: rgba(255, 255, 255, 0.19);
@@ -336,6 +337,8 @@ html[data-mode="extension"] {
   --text-secondary: #9aa4bb;
   /* 8-10px 的标签在这个主题里大量使用 tertiary；#6f7c96 只有 4.34:1，提到 #8b99b4。 */
   --text-tertiary: #8b99b4;
+  /* 工作室强调填充 #6f8dff 同样用深墨文字（默认 6.08:1、hover 7.70:1、press 5.10:1）。 */
+  --text-on-accent: #04161f;
 
   --line: rgba(255, 255, 255, 0.09);
   --line-strong: rgba(255, 255, 255, 0.17);
@@ -343,7 +346,7 @@ html[data-mode="extension"] {
 
   --accent: #6f8dff;
   --accent-hover: #8ba3ff;
-  --accent-press: #4f6ef0;
+  --accent-press: #627ff0;
   --accent-soft: rgba(111, 141, 255, 0.16);
   --accent-soft-strong: rgba(111, 141, 255, 0.28);
   --accent-ring: rgba(111, 141, 255, 0.42);

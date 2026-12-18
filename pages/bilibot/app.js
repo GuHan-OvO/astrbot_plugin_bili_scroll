@@ -1690,7 +1690,7 @@ function renderExtensionComponent(component) {
 function renderExtensionPage(schema) {
   const extension = activeExtension();
   if (!schema || schema.schema !== "bilibot-schema-v1" || !Array.isArray(schema.components)) return renderCreatorError("扩展返回了不兼容的 Page Schema");
-  return `<div class="creator-stage"><div class="creator-grid-noise" aria-hidden="true"></div><header class="creator-stage-head"><span>${esc(schema.kicker || `BILIBOT / ${extension?.short_name || "EXTENSION"}`)}</span><div><i></i><b>LIVE WORKSPACE</b></div></header>${schema.components.map(renderExtensionComponent).join("")}<footer class="creator-stage-footer"><span>BILIBOT EXTENSION API 01</span><p>${esc(extension?.short_name || extension?.name || "扩展")} 仅通过安全数据 Schema 与 Host 能力接口运行</p></footer></div>`;
+  return `<div class="creator-stage"><header class="creator-stage-head"><span>${esc(schema.kicker || `BILIBOT / ${extension?.short_name || "EXTENSION"}`)}</span><div><i></i><b>LIVE WORKSPACE</b></div></header>${schema.components.map(renderExtensionComponent).join("")}<footer class="creator-stage-footer"><span>BILIBOT EXTENSION API 01</span><p>${esc(extension?.short_name || extension?.name || "扩展")} 仅通过安全数据 Schema 与 Host 能力接口运行</p></footer></div>`;
 }
 
 function renderCreatorError(message) {
@@ -3219,10 +3219,6 @@ function applyPointerLight() {
     node.style.setProperty("--ry", `${(((px - 50) / 50) * 3).toFixed(2)}deg`);
   }
 
-  if (document.documentElement.dataset.mode === "extension") {
-    document.documentElement.style.setProperty("--mx-raw", String(event.clientX));
-    document.documentElement.style.setProperty("--my-raw", String(event.clientY));
-  }
 }
 
 function settleTilt(event) {
