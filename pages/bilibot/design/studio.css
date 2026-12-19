@@ -60,7 +60,7 @@ html[data-mode="extension"] body {
 
 .creator-brand-type > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -77,7 +77,7 @@ html[data-mode="extension"] body {
 
 .creator-brand-type small {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--accent);
 }
@@ -106,21 +106,21 @@ html[data-mode="extension"] body {
   flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
   line-height: 1.35;
 }
 
 .creator-live-signal b {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-secondary);
 }
 
 .creator-live-signal em {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   font-style: normal;
   color: var(--text-tertiary);
 }
@@ -128,7 +128,7 @@ html[data-mode="extension"] body {
 .creator-nav-label {
   padding: var(--sp-2) var(--sp-3) 0;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -171,7 +171,7 @@ html[data-mode="extension"] body {
   flex: none;
   margin-top: 1px;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -214,7 +214,7 @@ html[data-mode="extension"] body {
 
 .creator-sidebar-foot span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -249,7 +249,7 @@ html[data-mode="extension"] body {
   padding-bottom: var(--sp-3);
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -289,7 +289,7 @@ html[data-mode="extension"] body {
   padding-top: var(--sp-4);
   border-top: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--text-tertiary);
 }
@@ -311,7 +311,7 @@ html[data-mode="extension"] body {
   padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: var(--fw-medium);
   color: var(--text-secondary);
   white-space: nowrap;
@@ -374,7 +374,7 @@ html[data-mode="extension"] body {
   padding: 1px 7px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -406,7 +406,7 @@ html[data-mode="extension"] body {
 .creator-action:hover {
   border-color: var(--accent-ring);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   transform: translateY(-1px);
 }
 
@@ -441,7 +441,7 @@ html[data-mode="extension"] body {
 
 .creator-loading span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -482,7 +482,7 @@ html[data-mode="extension"] body {
 .creator-error > span:first-child,
 .creator-error > .gicon {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -522,7 +522,7 @@ html[data-mode="extension"] body {
   padding: var(--sp-1) var(--sp-3);
   border-radius: var(--r-pill);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
   transition: background-color var(--dur-fast) var(--ease-out);
 }
@@ -561,7 +561,7 @@ html[data-mode="extension"] body {
 
 .creator-overline {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.18em;
   color: var(--accent);
 }
@@ -606,7 +606,7 @@ html[data-mode="extension"] body {
 
 .creator-metric-strip span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -650,15 +650,6 @@ html[data-mode="extension"] body {
   background: var(--accent);
 }
 
-.creator-orbit span {
-  position: absolute;
-  bottom: 8%;
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.16em;
-  color: var(--text-tertiary);
-}
-
 .creator-orbit.orbit-b {
   inset: 14%;
   animation-duration: 19s;
@@ -698,7 +689,7 @@ html[data-mode="extension"] body {
 
 .creator-core span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.18em;
   color: var(--accent);
 }
@@ -711,7 +702,7 @@ html[data-mode="extension"] body {
 
 .creator-core small {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--text-tertiary);
 }
@@ -738,8 +729,11 @@ html[data-mode="extension"] body {
 .creator-signal-card span,
 .creator-signal-card small {
   font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.1em;
+  font-size: 11px;
+  /* 这行是承载信息的正文（信号详情），不是装饰标签：0.1em 的字距会把中文/长串
+     拉丁读成「字一个个蹦出来」，检测器也按正文加字距判了 wide-tracking。
+     正文不加字距；需要标签感的地方（kicker）另由 --tracking-label 控制。 */
+  letter-spacing: 0;
   color: var(--text-tertiary);
 }
 
@@ -773,7 +767,7 @@ html[data-mode="extension"] body {
 
 .creator-pipeline article > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -792,7 +786,7 @@ html[data-mode="extension"] body {
 
 .creator-pipeline small {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   color: var(--text-tertiary);
   opacity: 0.7;
 }
@@ -854,7 +848,7 @@ html[data-mode="extension"] body {
 
 .creator-section-head span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -920,13 +914,13 @@ html[data-mode="extension"] body {
 
 .creator-card-index {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
 .creator-source {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -970,7 +964,7 @@ html[data-mode="extension"] body {
   gap: var(--sp-1) var(--sp-3);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -989,8 +983,8 @@ html[data-mode="extension"] body {
   padding: 4px 10px;
   border-radius: var(--r-pill);
   background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10px;
+  color: var(--accent-ink);
+  font-size: 11px;
   font-weight: var(--fw-medium);
   transition: background-color var(--dur-fast) var(--ease-out), gap var(--dur-fast) var(--ease-out);
 }
@@ -1044,7 +1038,7 @@ html[data-mode="extension"] body {
 
 .creator-project-head > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -1059,7 +1053,7 @@ html[data-mode="extension"] body {
   align-items: baseline;
   justify-content: space-between;
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--text-tertiary);
 }
@@ -1100,7 +1094,7 @@ html[data-mode="extension"] body {
 
 .creator-project-card > footer small {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1111,7 +1105,7 @@ html[data-mode="extension"] body {
   height: 26px;
   border-radius: 50%;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out);
 }
 
@@ -1154,7 +1148,7 @@ html[data-mode="extension"] body {
 
 .creator-page-intro span:not(.creator-page-number) {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -1193,7 +1187,7 @@ html[data-mode="extension"] body {
   display: block;
   margin-bottom: var(--sp-3);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -1217,19 +1211,19 @@ html[data-mode="extension"] body {
 
 .creator-studio-map article > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
 .creator-studio-map strong {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: var(--fw-medium);
   color: var(--text-secondary);
 }
 
 .creator-studio-map small {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   color: var(--text-tertiary);
   opacity: 0.75;
 }
@@ -1240,7 +1234,7 @@ html[data-mode="extension"] body {
 }
 
 .creator-studio-map article.is-done strong {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .creator-studio-columns {
@@ -1261,7 +1255,7 @@ html[data-mode="extension"] body {
 
 .creator-studio-columns header span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -1302,7 +1296,7 @@ html[data-mode="extension"] body {
   height: 26px;
   border-radius: var(--r-xs);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .creator-studio-project > span .gicon {
@@ -1327,7 +1321,7 @@ html[data-mode="extension"] body {
 
 .creator-studio-project small {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1349,7 +1343,7 @@ html[data-mode="extension"] body {
   padding: 3px 9px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-secondary);
   transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
@@ -1378,7 +1372,7 @@ html[data-mode="extension"] body {
 
 .creator-run > div > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1443,7 +1437,7 @@ html[data-mode="extension"] body {
 .creator-echo-visual span {
   position: relative;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -1457,7 +1451,7 @@ html[data-mode="extension"] body {
 .creator-echo-visual em {
   position: relative;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   font-style: normal;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
@@ -1469,7 +1463,7 @@ html[data-mode="extension"] body {
 
 .creator-insights-copy > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--text-tertiary);
 }
@@ -1501,7 +1495,7 @@ html[data-mode="extension"] body {
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1524,7 +1518,7 @@ html[data-mode="extension"] body {
   padding: 4px 11px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-secondary);
   transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
@@ -1554,7 +1548,7 @@ html[data-mode="extension"] body {
 
 .creator-insight-ledger span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -1590,7 +1584,7 @@ html[data-mode="extension"] body {
 
 .creator-submission-row > div:first-child > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -1602,7 +1596,7 @@ html[data-mode="extension"] body {
 }
 
 .creator-submission-row small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1624,13 +1618,13 @@ html[data-mode="extension"] body {
 
 .creator-rule-placeholder b {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
 
 .creator-rule-placeholder span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1683,7 +1677,7 @@ html[data-mode="extension"] body {
 
 .creator-host-primary span:not(.creator-host-pulse) {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -1695,14 +1689,14 @@ html[data-mode="extension"] body {
 }
 
 .creator-host-primary p {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
 .creator-host-primary > strong {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--green);
 }
@@ -1722,7 +1716,7 @@ html[data-mode="extension"] body {
 
 .creator-host-facts span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -1736,7 +1730,7 @@ html[data-mode="extension"] body {
 }
 
 .creator-host-facts small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1783,7 +1777,7 @@ html[data-mode="extension"] body {
 
 .creator-connector-card > div:first-child > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -1800,7 +1794,7 @@ html[data-mode="extension"] body {
 
 .creator-connector-card > footer b {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--accent);
 }
@@ -1811,7 +1805,7 @@ html[data-mode="extension"] body {
 
 .creator-connector-card > footer span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1837,7 +1831,7 @@ html[data-mode="extension"] body {
 
 .creator-timeline-project header > div > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -1882,7 +1876,7 @@ html[data-mode="extension"] body {
 }
 
 .creator-stage-rail span {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
   white-space: nowrap;
 }
@@ -1936,14 +1930,14 @@ html[data-mode="extension"] body {
 .creator-opportunity-grid article > header > span,
 .creator-proposal-grid article > header > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
 
 .creator-opportunity-grid article > header > b {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--accent);
 }
 
@@ -1952,7 +1946,7 @@ html[data-mode="extension"] body {
   gap: var(--sp-3);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1973,7 +1967,7 @@ html[data-mode="extension"] body {
 
 .creator-opportunity-grid article > footer > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1983,7 +1977,7 @@ html[data-mode="extension"] body {
   padding: 3px 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 
@@ -2017,7 +2011,7 @@ html[data-mode="extension"] body {
 
 .creator-confidence span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--text-tertiary);
 }
@@ -2040,7 +2034,7 @@ html[data-mode="extension"] body {
   height: 34px;
   border-radius: var(--r-sm);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .creator-asset-grid article > div:last-child {
@@ -2049,14 +2043,14 @@ html[data-mode="extension"] body {
 
 .creator-asset-grid article > div:last-child > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--text-tertiary);
 }
 
 .creator-asset-grid p {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   -webkit-line-clamp: 1;
 }
 
@@ -2083,7 +2077,7 @@ html[data-mode="extension"] body {
 
 .creator-workspace-total span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -2106,7 +2100,7 @@ html[data-mode="extension"] body {
 
 .creator-workspace-buckets span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -2132,7 +2126,7 @@ html[data-mode="extension"] body {
 }
 
 .creator-workspace-buckets small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -2157,7 +2151,7 @@ html[data-mode="extension"] body {
 
 .creator-cleanup-panel header span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
@@ -2171,7 +2165,7 @@ html[data-mode="extension"] body {
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
   padding: 4px 11px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 
@@ -2190,7 +2184,7 @@ html[data-mode="extension"] body {
   gap: var(--sp-2);
   padding: 4px var(--sp-2);
   border-radius: var(--r-xs);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 
@@ -2208,7 +2202,7 @@ html[data-mode="extension"] body {
 
 .creator-cleanup-list small {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2230,27 +2224,30 @@ html[data-mode="extension"] body {
   gap: var(--sp-2);
 }
 
+/* 审批卡过去用「左侧 3px 色条」表状态。色条贴在 16px 圆角上本身边缘就脏，
+   而且这根竖条是检测器点名的 AI 味签名（side-tab）；状态在卡内已由带文字的
+   状态胶囊表达，色条只是把颜色再说一遍。改为整圈极淡状态色描边：
+   状态仍一眼可辨，不再靠贴在圆角上的竖条。 */
 .creator-approval-list article {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
   padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--line-strong);
   border-radius: var(--r-md);
   background: var(--surface-muted);
 }
 
 .creator-approval-list article.is-pending {
-  border-left-color: var(--orange);
+  border-color: color-mix(in srgb, var(--orange) 34%, var(--line));
 }
 
 .creator-approval-list article.is-approved {
-  border-left-color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 34%, var(--line));
 }
 
 .creator-approval-list article.is-rejected {
-  border-left-color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 34%, var(--line));
 }
 
 .creator-risk {
@@ -2262,14 +2259,14 @@ html[data-mode="extension"] body {
 
 .creator-risk > span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
 }
 
 .creator-approval-list small {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -2294,7 +2291,7 @@ html[data-mode="extension"] body {
 
 .creator-grant-count span {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
 }
@@ -2329,7 +2326,7 @@ html[data-mode="extension"] body {
 }
 
 .creator-policy-grid small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -2381,7 +2378,7 @@ html[data-mode="extension"] body {
 
 .creator-modal > header > span {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   color: var(--accent);
 }

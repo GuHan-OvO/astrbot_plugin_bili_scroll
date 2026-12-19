@@ -177,13 +177,33 @@ html[data-theme="light"] {
   /* 11-12px 的说明文字大量使用 tertiary：原先 #8e8e93 对白底只有 3.26:1，
      不满足 AA 正文 4.5:1；提到 #66666c 后约 5.1:1，浅色下仍保持次要层级。 */
   --text-tertiary: #66666c;
+  /* ── 页头专用墨色（kicker 与副标题） ──────────────────────────────────
+     页头那一屏没有卡片托底，文字是直接压在流动的环境光斑上的。色斑最浓处
+     实测能到 #b0caf0（L≈0.58），比 --bg 的 #f5f5f7 暗得多：
+       --text-tertiary  #66666c 在它上面只有 3.44:1
+       --text-secondary #5f5f64 在它上面只有 4.05:1
+     都不满足 AA。这两个值就是按「最坏环境光」反解出来的：kicker #535358
+     得 4.57:1，副标题 #4d4d52 得 5.14:1，同时仍比 --text 浅，层级不塌。
+     不改 --text-secondary / --text-tertiary 本身：卡片里有 --surface 托底，
+     那两个值在那里是 6.3 / 5.7:1，压下去反而丢掉次要层级的区分度。 */
+  --text-kicker: #535358;
+  --text-subtitle: #4d4d52;
   --text-on-accent: #ffffff;
 
   --line: rgba(0, 0, 0, 0.1);
   --line-strong: rgba(0, 0, 0, 0.18);
   --line-input: rgba(0, 0, 0, 0.24);
 
+  /* ── 语义色文字档（×-ink）────────────────────────────────────────────
+     布局里大量「语义色文字压自己那层 soft tint」（状态胶囊、事件状态、能力依赖、
+     记忆标签…）。主色值同时要当背景/圆点/边框用（那些不需要文字对比度），所以
+     不动主色，另给每个语义色一档压深到「压 tint ≥4.5:1」的文字色。
+     实测（tint 叠在页面底 #f5f5f7 上取最坏）：accent 4.12→4.55、green 3.65→5.47、
+     orange 3.85→4.9、red 4.24→4.56、pink 4.45→4.55；violet 4.64 与 cyan 4.62
+     本就达标，ink 与主色同值。深色/工作室主题下 tint 是深底，主色本身够用，
+     ink 一律等于主色。 */
   --accent: #0076a8;
+  --accent-ink: #006f9d;
   --accent-hover: #007daf; /* 白字 4.61:1；原 #0088bd 只有 4.00:1 */
   --accent-press: #005d85;
   --accent-soft: rgba(0, 118, 168, 0.09);
@@ -194,16 +214,22 @@ html[data-theme="light"] {
 
   --green: #1f8a3d;
   --green-soft: rgba(52, 199, 89, 0.14);
+  --green-ink: #166b2c;
   --orange: #b35c00;
   --orange-soft: rgba(255, 149, 0, 0.16);
+  --orange-ink: #9a4f00;
   --red: #c9302c;
   --red-soft: rgba(255, 59, 48, 0.11);
+  --red-ink: #c02e2a;
   --violet: #5f4dd6;
   --violet-soft: rgba(94, 92, 230, 0.13);
+  --violet-ink: #5f4dd6;
   --pink: #c3244f;
   --pink-soft: rgba(255, 45, 85, 0.12);
+  --pink-ink: #c0244e;
   --cyan: #00708f;
   --cyan-soft: rgba(50, 173, 230, 0.14);
+  --cyan-ink: #00708f;
 
   --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 1px rgba(16, 24, 40, 0.03);
   --shadow-2: 0 12px 30px -14px rgba(16, 24, 40, 0.22), 0 2px 6px rgba(16, 24, 40, 0.05);
@@ -259,6 +285,12 @@ html[data-theme="dark"] {
   --text-secondary: #b3b3b9;
   /* 原 #7c7c82 在 #1a1a1d 上只有 4.19:1；提到 #9a9aa1 后约 5.7:1。 */
   --text-tertiary: #9a9aa1;
+  /* 页头专用墨色，道理同浅色那两档但方向相反：深色页头压在环境光斑的
+     亮部上（实测最亮到 #234466，L≈0.055），--text-tertiary #9a9aa1 在那里
+     只有 3.64:1。kicker 提到 #b0b0b6 得 4.66:1，副标题 --text-secondary
+     本身就有 5.01:1，直接沿用。 */
+  --text-kicker: #b0b0b6;
+  --text-subtitle: #b3b3b9;
   /* 深色强调填充 #2ca4d8 配白字仅 2.83:1；换深墨后默认 6.50:1、hover 7.99:1、press 4.85:1。 */
   --text-on-accent: #04161f;
 
@@ -276,8 +308,11 @@ html[data-theme="dark"] {
 
   --green: #30d158;
   --green-soft: rgba(48, 209, 88, 0.16);
+  /* 深色主题的 tint 是深底，--green 本身已有 8.6:1，无需另压 */
+  --green-ink: #30d158;
   --orange: #ff9f0a;
   --orange-soft: rgba(255, 159, 10, 0.16);
+  --orange-ink: #ff9f0a;
   --red: #ff453a;
   --red-soft: rgba(255, 69, 58, 0.16);
   --violet: #a29bff;
@@ -301,6 +336,12 @@ html[data-theme="dark"] {
   --scroll-thumb: rgba(255, 255, 255, 0.2);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.34);
   --backdrop: rgba(0, 0, 0, 0.56);
+  /* 语义色文字档：本主题下 tint 是深底/已达标，×-ink 与主色同值 */
+  --accent-ink: #2ca4d8;
+  --red-ink: #ff453a;
+  --violet-ink: #a29bff;
+  --pink-ink: #ff6482;
+  --cyan-ink: #64d2ff;
 }
 
 /* ============================================================================
@@ -353,8 +394,11 @@ html[data-mode="extension"] {
 
   --green: #4ade9b;
   --green-soft: rgba(74, 222, 155, 0.16);
+  /* 工作室主题在 #070a12 上，--green 已有 11.5:1 */
+  --green-ink: #4ade9b;
   --orange: #ffbe5c;
   --orange-soft: rgba(255, 190, 92, 0.16);
+  --orange-ink: #ffbe5c;
   --red: #ff7a7a;
   --red-soft: rgba(255, 122, 122, 0.16);
   --violet: #b18cff;
@@ -378,6 +422,123 @@ html[data-mode="extension"] {
   --scroll-thumb: rgba(255, 255, 255, 0.16);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.28);
   --backdrop: rgba(2, 4, 8, 0.66);
+  /* 语义色文字档：本主题下 tint 是深底/已达标，×-ink 与主色同值 */
+  --accent-ink: #6f8dff;
+  --red-ink: #ff7a7a;
+  --violet-ink: #b18cff;
+  --pink-ink: #ff8fb8;
+  --cyan-ink: #6ee7f9;
+}
+
+/* ============================================================================
+ * 扩展工作区 · 浅色世界
+ *
+ * 为什么需要这一块：`html[data-mode="extension"]` 与 `html[data-theme="dark"]`
+ * 同为「属性选择器 + 元素」，特异性都是 (0,1,1)，而扩展那段写在后面，于是扩展
+ * 模式下切浅色时所有令牌都还是深色的——主题按钮只剩图标翻转，界面纹丝不动。
+ * 这里给扩展补一整套浅色令牌：特异性 (0,2,1) 必定压过上面两段，
+ * 深浅两个世界都完整成立，也不需要改 app.js 去禁用那个按钮。
+ *
+ * 取色思路：扩展的深色世界偏冷（#070a12 带蓝），浅色也不能退回宿主那套中性灰
+ * （#f5f5f7），否则两个工作模式看起来像同一个产品。所以底与面都带一点蓝紫
+ * （#eef1f7 / #f5f7fb），强调色用同一支蓝紫系但压深到 #4150c9，语义色
+ * （绿/橙/红/紫/粉/青）全部改为「白底上也读得清」的深档。
+ *
+ * 命名沿用宿主：所有 ×-ink 都是「压在 tint 底色上的文字色」。浅色世界下
+ * tint 本身已经足够浅，主色压深后直接可用，所以 ink = 主色。
+ *
+ * 对比度全部按 WCAG 2.1 实测过（底 = #ffffff / #f5f7fb / #eef1f7 三层）：
+ *   正文与标签最低 #525b6d 6.03:1；强调填充上的白字最低 6.53:1；
+ *   语义色压在各自 soft tint 上最低 5.02:1。
+ * ========================================================================== */
+
+html[data-mode="extension"][data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #eef1f7;
+  --bg-deep: #e2e6f0;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-muted: #f5f7fb;
+  --surface-sunken: #e7eaf3;
+  --surface-glass: rgba(255, 255, 255, 0.74);
+  --surface-glass-strong: rgba(255, 255, 255, 0.88);
+
+  /* ── 液态玻璃材质（扩展浅色） ──────────────────────────────────────
+     沿用宿主浅色的标定思路：白底上不能靠亮度压暗，只能靠极淡暗边定形。
+     blur 取 16px 与扩展深色一致，保证深浅切换时玻璃的「厚度」手感不变；
+     填充比宿主浅色（0.58）略高，因为扩展页卡片底下是纯白面，透出来的
+     只有环境光斑，给太少就完全看不出玻璃。 */
+  --glass-fill: rgba(255, 255, 255, 0.62);
+  --glass-fill-strong: rgba(255, 255, 255, 0.72);
+  --glass-blur: 16px;
+  --glass-sat: 1.2;
+  --glass-luma: 1;
+  --glass-border: rgba(20, 26, 45, 0.08);
+  --glass-hi-line: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --glass-hi-band: inset 0 10px 18px -16px rgba(255, 255, 255, 0.6);
+  --glass-inner: inset 0 8px 5px -3px rgba(20, 26, 45, 0.05);
+  --glass-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+
+  --text: #161b26;
+  --text-strong: #000000;
+  /* 扩展浅色沿用宿主的层级：secondary 与 tertiary 只差一档，
+     两者都要在**流动环境光斑**上仍然 ≥4.5:1，所以都比宿主浅色更暗。 */
+  --text-secondary: #464f61;
+  --text-tertiary: #525b6d;
+  /* 强调填充 #4150c9 上白字 6.53:1，直接用白墨（深色世界那套 #04161f 在白底上不成立）。 */
+  --text-on-accent: #ffffff;
+
+  --line: rgba(20, 26, 45, 0.12);
+  --line-strong: rgba(20, 26, 45, 0.2);
+  --line-input: rgba(20, 26, 45, 0.28);
+
+  --accent: #4150c9;
+  --accent-hover: #3846b4;
+  --accent-press: #2c3899;
+  --accent-soft: rgba(65, 80, 201, 0.1);
+  --accent-soft-strong: rgba(65, 80, 201, 0.18);
+  --accent-ring: rgba(65, 80, 201, 0.34);
+  --brand: #d1235c;
+
+  --green: #12663a;
+  --green-soft: rgba(18, 102, 58, 0.14);
+  --green-ink: #12663a;
+  --orange: #8a4a00;
+  --orange-soft: rgba(138, 74, 0, 0.16);
+  --orange-ink: #8a4a00;
+  --red: #b0241e;
+  --red-soft: rgba(176, 36, 30, 0.11);
+  --violet: #5741c4;
+  --violet-soft: rgba(87, 65, 196, 0.13);
+  --pink: #a72251;
+  --pink-soft: rgba(167, 34, 81, 0.12);
+  --cyan: #0f6178;
+  --cyan-soft: rgba(15, 97, 120, 0.14);
+
+  /* 浅色下阴影要浅而散：深色世界那套 0.5/0.9 的不透明度会把白面压成灰块 */
+  --shadow-1: 0 1px 2px rgba(20, 26, 45, 0.07), 0 1px 1px rgba(20, 26, 45, 0.04);
+  --shadow-2: 0 14px 34px -18px rgba(20, 26, 45, 0.26), 0 2px 8px rgba(20, 26, 45, 0.06);
+  --shadow-3: 0 30px 70px -26px rgba(20, 26, 45, 0.32), 0 8px 22px -14px rgba(20, 26, 45, 0.18);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  /* 环境光在三色斑上：浅色底用 normal 混合（screen 在白底上等于没效果），
+     强度贴着宿主浅色档走，否则色斑在近白底上几乎不可见。 */
+  --flow-a1: 0.24;
+  --flow-a2: 0.19;
+  --flow-a3: 0.17;
+  --ambient-grain: 0.028;
+  --ambient-base: #eef1f7;
+
+  --scroll-thumb: rgba(20, 26, 45, 0.2);
+  --scroll-thumb-hover: rgba(20, 26, 45, 0.32);
+  --backdrop: rgba(20, 26, 45, 0.36);
+  /* 语义色文字档：本主题下 tint 是深底/已达标，×-ink 与主色同值 */
+  --accent-ink: #4150c9;
+  --red-ink: #b0241e;
+  --violet-ink: #5741c4;
+  --pink-ink: #a72251;
+  --cyan-ink: #0f6178;
 }
 
 /* ============================================================================
@@ -407,9 +568,14 @@ html[data-flow-palette="mono"] {
  * 低性能模式：去掉每帧重算的模糊与颗粒，动画全部停掉。
  * 视觉上保留玻璃的层次（边框 / 高光 / 内阴影都还在），只砍掉持续合成开销。
  * 放在文件最后，确保它与 html[data-mode="extension"] 同特异性时后者不反超。
+ *
+ * 注意扩展浅色那条（html[data-mode="extension"][data-theme="light"]）是 (0,2,1)，
+ * 单靠「写在后面」赢不了它，所以这里把选择器也提到 (0,2,1) 并列出来。
+ * 两者都是「属性 + 属性」无关顺序，靠的是同一特异性下的先后。
  * ========================================================================== */
 
-html[data-perf="low"] {
+html[data-perf="low"],
+html[data-mode="extension"][data-theme="light"][data-perf="low"] {
   --glass-blur: 0px;
   --glass-sat: 1;
   --glass-luma: 1;

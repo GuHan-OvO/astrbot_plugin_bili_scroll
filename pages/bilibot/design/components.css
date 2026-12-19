@@ -27,7 +27,9 @@
   font-weight: var(--fw-semibold);
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
-  color: var(--text-tertiary);
+  /* 页头没有卡片托底，这行字直接压在流动的环境光斑上，所以用专用墨色而非常规
+     --text-tertiary：后者在色斑最浓处只有 3.44:1（见 tokens.css 的标定注释）。 */
+  color: var(--text-kicker);
 }
 
 .page-title {
@@ -45,8 +47,21 @@
   margin-top: var(--sp-2);
   font-size: var(--fs-sm);
   line-height: var(--lh-sm);
-  color: var(--text-secondary);
+  /* 同上：压在环境光斑上，--text-secondary 在最浓处只有 4.05:1 */
+  color: var(--text-subtitle);
   text-wrap: pretty;
+}
+
+/* 窄屏（≤560px）：kicker 与 h1 之间只有 8px，而页头两级视差速率不同
+   （容器 -0.045×scroll、标题再叠 -0.018×scroll），滚动时标题会往上顶进
+   kicker 的行盒——渲染检测在 390 视口抓到的正是这一处。
+   kicker 只是把 h1 的英文再写一遍（F23），窄屏没有它也不丢信息，直接让位。
+   保留规则而不是删掉：kicker 现在只是宿主页传了空串，扩展页的
+   .creator-overline 是另一套类名不受影响，哪天宿主要回 kicker 这条仍成立。 */
+@media (max-width: 560px) {
+  .eyebrow {
+    display: none;
+  }
 }
 
 .page-actions {
@@ -195,37 +210,37 @@
 .status-pill.green {
   border-color: color-mix(in srgb, var(--green) 26%, transparent);
   background: var(--green-soft);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .status-pill.violet {
   border-color: color-mix(in srgb, var(--violet) 26%, transparent);
   background: var(--violet-soft);
-  color: var(--violet);
+  color: var(--violet-ink);
 }
 
 .status-pill.orange {
   border-color: color-mix(in srgb, var(--orange) 30%, transparent);
   background: var(--orange-soft);
-  color: var(--orange);
+  color: var(--orange-ink);
 }
 
 .status-pill.red {
   border-color: color-mix(in srgb, var(--red) 30%, transparent);
   background: var(--red-soft);
-  color: var(--red);
+  color: var(--red-ink);
 }
 
 .status-pill.pink {
   border-color: color-mix(in srgb, var(--pink) 26%, transparent);
   background: var(--pink-soft);
-  color: var(--pink);
+  color: var(--pink-ink);
 }
 
 .status-pill.blue {
   border-color: color-mix(in srgb, var(--accent) 26%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* ── 卡片 ──────────────────────────────────────────────────────────── */
@@ -279,7 +294,7 @@
   height: 30px;
   border-radius: var(--r-sm);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .section-icon .gicon {
@@ -589,12 +604,12 @@
 
 .monitor-state.ok {
   background: var(--green-soft);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .monitor-state.warn {
   background: var(--orange-soft);
-  color: var(--orange);
+  color: var(--orange-ink);
 }
 
 .monitor-state .gicon {
@@ -906,7 +921,7 @@ input[type="time"].input,
 
 .stepper-actions button:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .stepper-actions button:active {
@@ -996,7 +1011,7 @@ input[type="time"].input,
 
 .time-remove:hover {
   background: var(--red-soft);
-  color: var(--red);
+  color: var(--red-ink);
 }
 
 .time-add {
@@ -1391,7 +1406,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   margin-bottom: var(--sp-4);
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .modal h2 {
@@ -1551,7 +1566,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   height: 34px;
   border-radius: var(--r-sm);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .mode-picker-card > i .gicon {
@@ -1622,7 +1637,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   height: 38px;
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .autonomy-drawer > header > div {
@@ -2222,7 +2237,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .taste-option.is-on {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink);
   opacity: 1;
 }
 
@@ -2308,7 +2323,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   height: 22px;
   border-radius: 50%;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-xs);
 }
 
@@ -2318,7 +2333,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 
 .onboarding-step.is-done .onboarding-index {
   background: var(--green-soft);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .onboarding-footer {

@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" content="#f5f5f7" />
+  <!-- 显式声明图标，消灭 /favicon.ico 的 404：浏览器在没有 <link rel=icon> 时
+       会自己去要根路径的那个文件，而插件页挂在 AstrBot 的 /api/plugin/page/... 下，
+       根路径本来就没有 favicon。这里复用侧栏已有的 logo，不再多一份资源。 -->
+  <link rel="icon" type="image/png" href="./assets/logo.png" />
   <title>我会自己刷B站</title>
 
   <!-- 设计系统：令牌 → 基础 → 外壳 → 组件 → 页面 → 工作室 → 动效 -->

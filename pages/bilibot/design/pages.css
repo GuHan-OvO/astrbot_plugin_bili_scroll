@@ -27,11 +27,15 @@
 .health-hero.is-healthy {
   --health-tint: var(--green-soft);
   --health-ink: var(--green);
+  /* tint 底上的文字色：浅色主题下 #1f8a3d 只有 3.9:1，压到 #166b2c 得 5.9:1 */
+  --health-ink-strong: var(--green-ink);
 }
 
 .health-hero.has-warning {
   --health-tint: var(--orange-soft);
   --health-ink: var(--orange);
+  /* 同理：#b35c00 在橙色 tint 上只有 4.24:1，压到 #9a4f00 得 5.4:1 */
+  --health-ink-strong: var(--orange-ink);
 }
 
 .health-orb {
@@ -56,11 +60,15 @@
   min-width: 0;
 }
 
+/* 这一行压在 .health-hero 的绿色 tint 渐变上（不是纯 --surface），所以不能直接用
+   --green：#1f8a3d 叠在 #e8f5ed 上只有 3.9:1，正文 AA 要 4.5:1。--health-ink-strong
+   是同一色相压深一档的「文字专用」色，深色/工作室主题里它等于 --health-ink
+   （本就 8.6:1 以上），只在浅色主题下沉。 */
 .health-copy span {
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--tracking-label);
-  color: var(--health-ink, var(--accent));
+  color: var(--health-ink-strong, var(--health-ink, var(--accent)));
 }
 
 .health-copy h2 {
@@ -942,22 +950,22 @@
 
 .event-status.done {
   background: var(--green-soft);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .event-status.overdue {
   background: var(--orange-soft);
-  color: var(--orange);
+  color: var(--orange-ink);
 }
 
 .event-status.invalid {
   background: var(--red-soft);
-  color: var(--red);
+  color: var(--red-ink);
 }
 
 .event-status.upcoming {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .empty-event {
@@ -1165,17 +1173,17 @@
   height: 28px;
   border-radius: var(--r-xs);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .plan-status.is-fixed > span {
   background: var(--violet-soft);
-  color: var(--violet);
+  color: var(--violet-ink);
 }
 
 .plan-status.has-error > span {
   background: var(--orange-soft);
-  color: var(--orange);
+  color: var(--orange-ink);
 }
 
 .plan-status > div {
@@ -1375,7 +1383,7 @@
 
 .range-number button:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .range-number input {
@@ -1451,7 +1459,7 @@
 
 .behavior-card.is-enabled .behavior-head > span {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .behavior-head > span .gicon {
@@ -1548,7 +1556,7 @@
 
 .capability-card.is-enabled .capability-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .capability-icon .gicon {
@@ -1575,7 +1583,7 @@
   padding: 1px 6px;
   border-radius: var(--r-pill);
   background: var(--orange-soft);
-  color: var(--orange);
+  color: var(--orange-ink);
   font-size: var(--fs-micro);
   font-style: normal;
 }
@@ -1709,7 +1717,7 @@
   padding: 1px 7px;
   border-radius: var(--r-pill);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
 }
 
@@ -1791,7 +1799,7 @@
   height: 32px;
   border-radius: var(--r-sm);
   background: var(--green-soft);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .policy-status > div {
@@ -1913,7 +1921,7 @@
   height: 36px;
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .tool-picker-copy strong {
@@ -1964,11 +1972,13 @@
   min-width: 0;
 }
 
+/* 这行压在 .account-hero 的 --surface-sunken（#eeeef2）上，不是 tint：
+   --green #1f8a3d 在那里只有 4.26:1，用 ink 档 #166b2c 得 5.72:1。 */
 .account-copy > span {
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--tracking-label);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .account-copy h2 {
@@ -2021,7 +2031,7 @@
   height: 22px;
   border-radius: 50%;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
 }
@@ -2149,7 +2159,7 @@
   height: 22px;
   border-radius: 50%;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
 }
@@ -2245,7 +2255,7 @@
   gap: 5px;
   flex: none;
   font-size: var(--fs-micro);
-  color: var(--green);
+  color: var(--green-ink);
 }
 
 .cache-protection > div {

@@ -19,16 +19,17 @@ const HISTORY_HTML = `
   <div class="page">
     <header class="page-bar">
       <div class="bar-copy">
-        <span class="eyebrow">BILIBOT / HISTORY</span>
         <h1>看过的视频</h1>
         <p class="bar-sub" id="stats" aria-live="polite"></p>
       </div>
       <div class="bar-actions">
+        <button id="filters-toggle" class="btn soft filters-toggle" type="button"
+          aria-expanded="false" aria-controls="filters">筛选</button>
         <button id="reset" class="btn soft" type="button">重置筛选</button>
       </div>
     </header>
 
-    <section class="filters" aria-label="筛选条件">
+    <section class="filters" id="filters" aria-label="筛选条件" data-open="false">
       <label class="field">
         <span>分数</span>
         <div class="range-pair">
@@ -236,15 +237,6 @@ button {
   min-width: 0;
 }
 
-.eyebrow {
-  display: inline-block;
-  margin-bottom: 6px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  color: var(--text-3);
-}
-
 .page-bar h1 {
   font-size: clamp(24px, 3vw, 32px);
   line-height: 1.12;
@@ -278,6 +270,8 @@ button {
 }
 
 /* ── 按钮 ───────────────────────────────────────────────────────────── */
+/* shadow 内拿不到外壳的 .button 类，只能留一份等价定义；凡是宿主有令牌的就引用令牌，
+   这样改尺寸/配色只需改 tokens.css，不需要再回来同步这一份。 */
 
 .btn {
   display: inline-flex;
@@ -285,16 +279,16 @@ button {
   justify-content: center;
   gap: 6px;
   height: 36px;
-  padding: 0 16px;
+  padding: 0 var(--sp-4);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
   transition: background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out),
     box-shadow var(--dur-base) var(--ease-out);
 }
 
@@ -322,7 +316,9 @@ button {
 .btn.primary {
   border-color: transparent;
   background: var(--accent);
-  color: #fff;
+  /* 深色主题的 accent（#2ca4d8）配白字只有 2.83:1；--text-on-accent 在深色/扩展主题里是
+     深墨 #04161f、浅色里是白字，三套主题各自达标。 */
+  color: var(--text-on-accent);
 }
 
 .btn:disabled {
@@ -337,10 +333,10 @@ button {
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 16px;
+  gap: 12px var(--sp-4);
   align-items: flex-end;
-  padding: 16px;
-  margin-bottom: 16px;
+  padding: var(--sp-4);
+  margin-bottom: var(--sp-4);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -449,9 +445,12 @@ select:focus {
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(244px, 1fr));
-  gap: 16px;
+  gap: var(--gap-grid);
 }
 
+/* 这里的 .card 是「可点击的视频卡」，不是外壳的 .card 面板：外壳那套有 padding 与
+   .card + .card 的纵向间距，直接用会把缩略图撑出内边距。所以保留自己的排版，
+   只让颜色 / 圆角 / 阴影 / 间距全部走宿主令牌，改主题时不用回来同步。 */
 .card {
   display: flex;
   flex-direction: column;
@@ -520,6 +519,8 @@ select:focus {
   padding: 2px 7px;
   border-radius: var(--r-pill);
   background: rgba(0, 0, 0, 0.55);
+  /* 这里必须留在黑影上的白字：底色是压了 55% 黑的封面图，不跟主题走。
+     深色主题里 --text-on-accent 是深墨，压在这种暗底上反而看不出来。 */
   color: #fff;
   font-size: 11px;
   font-weight: 650;
@@ -528,12 +529,17 @@ select:focus {
   backdrop-filter: blur(6px);
 }
 
+/* 下面三档把底色换成主题色，文字就跟着 --text-on-accent 走：
+   深色主题的 --green 是亮色（#30d158），压白字只有 1.9:1；浅色主题该令牌就是白色，
+   所以浅色观感不变，只是深色/扩展主题下变成深墨字。 */
 .score.good {
   background: color-mix(in srgb, var(--green) 88%, transparent);
+  color: var(--text-on-accent);
 }
 
 .score.mid {
   background: color-mix(in srgb, var(--orange) 88%, transparent);
+  color: var(--text-on-accent);
 }
 
 .score.low {
@@ -542,6 +548,7 @@ select:focus {
 
 .score.failed {
   background: color-mix(in srgb, var(--red) 88%, transparent);
+  color: var(--text-on-accent);
 }
 
 .body {
@@ -591,7 +598,7 @@ select:focus {
   padding: 1px 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
@@ -605,7 +612,9 @@ select:focus {
   margin: 6px 0 0;
   padding-left: 18px;
   font-size: 12px;
-  color: var(--muted, #8a8a93);
+  /* 原先写 var(--muted, #8a8a93)：宿主没有 --muted，兜底值在浅色底上只有 3.3:1。
+     --text-tertiary 是三套主题各自校准过的次要文字色，直接用宿主令牌。 */
+  color: var(--text-3);
 }
 
 .detail-failures li {
@@ -614,7 +623,7 @@ select:focus {
 }
 
 .tag.mute {
-  color: var(--muted, #8a8a93);
+  color: var(--text-3);
   border-color: var(--line);
   background: transparent;
 }
@@ -638,9 +647,14 @@ select:focus {
   transform: translateX(-50%);
   padding: 8px 16px;
   border-radius: var(--r-pill);
-  background: var(--panel, #1b1b1f);
+  /* 原先写 var(--panel, #1b1b1f)：宿主没有 --panel，那段兜底值是深色主题专用色，
+     浅色主题下会变成一块深色浮条、且字色继承 --text（近黑）→ 几乎看不见。
+     改用 surface-raised + --text，两套主题都成立。 */
+  background: var(--surface-raised);
   border: 1px solid var(--line);
+  color: var(--text);
   font-size: 12px;
+  box-shadow: var(--shadow-2);
   z-index: 50;
 }
 
@@ -899,6 +913,11 @@ select:focus {
 
 /* ── 响应式与无障碍 ─────────────────────────────────────────────────── */
 
+/* 「筛选（N）」开关只在窄屏出现：宽屏下五个控件一行放得下，没必要藏 */
+.filters-toggle {
+  display: none;
+}
+
 @media (max-width: 640px) {
   .grid {
     grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
@@ -913,9 +932,29 @@ select:focus {
     font-size: 12.5px;
   }
 
+  /* 窄屏五个筛选控件铺开会占掉大半屏，默认收进面板；点「筛选（N）」再展开。
+     data-open 挂在 .filters 上，默认为 false，宽屏不读这个属性。 */
+  .filters-toggle {
+    display: inline-flex;
+  }
+
+  /* 有筛选在生效时给按钮上强调色：面板收起后，这是「列表已经是被筛过的」唯一线索 */
+  .filters-toggle[data-active="true"] {
+    border-color: transparent;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
   .filters {
+    display: none;
     gap: 10px 12px;
     padding: 12px;
+  }
+
+  .filters[data-open="true"] {
+    display: flex;
+    /* 展开时从页头下方推下来，用与卡片一致的入场动画说明「它是刚出现的」 */
+    animation: cardIn var(--dur-base) var(--ease-out) both;
   }
 
   .drawer {
@@ -934,6 +973,20 @@ select:focus {
   .drawer-close {
     width: 44px;
     height: 44px;
+  }
+
+  /* 卡片上的「重试」是一个内联 chip，默认只有 18px 高；触屏点击必须撑到 44px。
+     用 min-height 而不是固定 height，多行文案时不会被裁掉。 */
+  .tag.retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 12px;
+  }
+
+  .drawer-link {
+    min-height: 44px;
   }
 }
 
@@ -976,6 +1029,8 @@ export function mountHistory(host) {
     prev: shadow.querySelector("#prev"),
     next: shadow.querySelector("#next"),
     reset: shadow.querySelector("#reset"),
+    filters: shadow.querySelector("#filters"),
+    filtersToggle: shadow.querySelector("#filters-toggle"),
     drawer: shadow.querySelector("#drawer"),
     backdrop: shadow.querySelector("#drawer-backdrop"),
     minScore: shadow.querySelector("#min-score"),
@@ -1218,14 +1273,31 @@ export function mountHistory(host) {
   }
 
   function hasFilters() {
-    return Boolean(
-      el.minScore.value.trim() ||
-      el.maxScore.value.trim() ||
-      el.mood.value ||
-      el.source.value ||
-      el.state.value ||
-      el.q.value.trim()
-    );
+    return activeFilterCount() > 0;
+  }
+
+  /* 已生效的筛选条数：窄屏把筛选收进面板后，按钮上的数字是「现在有没有在筛」的唯一线索。
+     分数区间算一条（上下限是同一个条件），其余每个控件各算一条。 */
+  function activeFilterCount() {
+    let count = 0;
+    if (el.minScore.value.trim() || el.maxScore.value.trim()) count += 1;
+    if (el.mood.value) count += 1;
+    if (el.source.value) count += 1;
+    if (el.state.value) count += 1;
+    if (el.q.value.trim()) count += 1;
+    return count;
+  }
+
+  function syncFilterToggle() {
+    const count = activeFilterCount();
+    el.filtersToggle.textContent = count ? `筛选（${count}）` : "筛选";
+    // 有筛选在生效时给按钮一个明确的「它在起作用」提示，窄屏收起状态也不至于看不出
+    el.filtersToggle.dataset.active = count ? "true" : "false";
+  }
+
+  function setFiltersOpen(open) {
+    el.filters.dataset.open = open ? "true" : "false";
+    el.filtersToggle.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
   function render() {
@@ -1249,6 +1321,7 @@ export function mountHistory(host) {
     el.count.textContent = state.total
       ? `第 ${state.offset + 1}–${Math.min(state.offset + PAGE_SIZE, state.total)} 条，共 ${state.total} 条`
       : "";
+    syncFilterToggle();
   }
 
   async function load() {
@@ -1446,11 +1519,14 @@ export function mountHistory(host) {
     el.state.value = "";
     el.q.value = "";
     state.offset = 0;
+    syncFilterToggle();
     load();
   }
 
   let searchTimer = 0;
   el.q.addEventListener("input", () => {
+    // 按钮上的筛选条数立刻跟上，不用等 300ms 防抖 + 一次请求回来
+    syncFilterToggle();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.offset = 0;
@@ -1463,6 +1539,7 @@ export function mountHistory(host) {
   let scoreTimer = 0;
   for (const control of [el.minScore, el.maxScore]) {
     control.addEventListener("input", () => {
+      syncFilterToggle();
       clearTimeout(scoreTimer);
       scoreTimer = setTimeout(() => {
         state.offset = 0;
@@ -1474,6 +1551,7 @@ export function mountHistory(host) {
 
   for (const control of [el.mood, el.source, el.state]) {
     control.addEventListener("change", () => {
+      syncFilterToggle();
       state.offset = 0;
       state.firstLoad = false;
       load();
@@ -1495,6 +1573,16 @@ export function mountHistory(host) {
   });
 
   el.reset.addEventListener("click", resetFilters);
+
+  // 窄屏的「筛选（N）」开关：宽屏 CSS 直接隐藏这个按钮，面板默认展开（不受 data-open 影响）。
+  el.filtersToggle.addEventListener("click", () => {
+    setFiltersOpen(el.filters.dataset.open !== "true");
+  });
+
+  // 面板在窄屏默认收起，所以首次渲染要把按钮文案与 aria-expanded 对齐一次。
+  setFiltersOpen(false);
+  syncFilterToggle();
+
   el.backdrop.addEventListener("click", closeDrawer);
 
   // Escape 关抽屉，Tab 循环约束在抽屉内（aria-modal 不能只写在属性上）。

@@ -494,13 +494,30 @@
 
   .sidebar.is-rail .brand-copy,
   .sidebar.is-rail .sidebar-state div,
-  .sidebar.is-rail .nav-item > span,
   .sidebar.is-rail .nav-badge,
   .sidebar.is-rail .sidebar-foot p,
   .sidebar.is-rail .mode-entry-cluster {
     display: none;
   }
 
+  /* rail 把导航收成图标条，但名称不能跟着一起消失：display:none 会把
+     <span>运行总览</span> 从无障碍树里摘掉，读屏用户只剩一排说不出名字的图标。
+     这里改用 sr-only（视觉隐藏、仍在无障碍树里），鼠标悬停照旧有 title。 */
+  .sidebar.is-rail .nav-item > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* 分组标题视觉上退化成一条短横线；color: transparent 只是看不见，
+     文字仍在无障碍树里，所以分组名对读屏依然可读。 */
   .sidebar.is-rail .nav-label {
     height: 10px;
     padding: 0;
@@ -665,6 +682,14 @@
   margin: 0 auto;
   padding: var(--content-pad-y) var(--content-pad-x) var(--sp-9);
   outline: none;
+}
+
+/* 保存条是 fixed 定位、离底 20px，内容区原本只留 --sp-9(56px) 的尾巴，
+   最底部那一行会被它压住约 20px。保存条出现时（.is-visible）给内容区补
+   一段等高的底部留白，滚到最底也还能完整看到最后一行。
+   用 :has() 而不是改动脚本：可见性本来就只由这个 class 表达。 */
+.app-shell:has(.save-dock.is-visible) .content {
+  padding-bottom: calc(var(--sp-9) + 76px);
 }
 
 /* 页面容器是被脚本聚焦的（切换后复位焦点），不该出现焦点环 */

@@ -306,6 +306,46 @@ const PAGE_KEYS = {
   account: ["OWNER_MID", "OWNER_NAME", "OWNER_BILI_NAME"],
 };
 
+// 配置项 → 它出现在哪个功能页（F6）。
+//
+// 同一个键在多个页面都能改，是这套面板的既有事实（总览讲配额、自主与作息管上限、
+// 全部配置什么都有）。这里不去动页面结构，只补一层「真源在哪」的提示：
+// 「全部配置」页在每个分组标题下写出「这些项也能在 X 页改」，让人知道改哪边是
+// 常规入口、改哪边是兜底。首个可编辑入口即真源——按页面优先级排，功能页在前，
+// 基础设置/全部配置这种兜底页在后。
+const CONFIG_PAGE_ORDER = ["overview", "autonomy", "interaction", "memory", "security", "account", "models", "basics", "allconfig"];
+
+const NAV_PAGE_TITLES = Object.fromEntries(NAV_ITEMS.map(([id, , title]) => [id, title]));
+
+function pagesEditingKey(key) {
+  const pages = [];
+  for (const [page, keys] of Object.entries(PAGE_KEYS)) {
+    if (keys.includes(key)) pages.push(page);
+  }
+  return pages.sort((a, b) => CONFIG_PAGE_ORDER.indexOf(a) - CONFIG_PAGE_ORDER.indexOf(b));
+}
+
+// 分组标题下的一行提示：只列「除全部配置之外」的功能页，避免说「也能在全部配置改」这种废话。
+function pageHintFor(keys) {
+  const found = new Map();
+  for (const key of keys) {
+    for (const page of pagesEditingKey(key)) {
+      if (page === "allconfig") continue;
+      found.set(page, (found.get(page) || 0) + 1);
+    }
+  }
+  if (!found.size) return "";
+  const parts = [...found.entries()]
+    .sort((a, b) => CONFIG_PAGE_ORDER.indexOf(a[0]) - CONFIG_PAGE_ORDER.indexOf(b[0]))
+    .map(([page, count]) => `${NAV_PAGE_TITLES[page] || page}（${count} 项）`);
+  return `<small class="settings-page-hint">也能在 ${esc(parts.join("、"))} 改</small>`;
+}
+
+// 某一项的真源页面（用于全局搜索的高亮提示）。
+function canonicalPageForKey(key) {
+  return pagesEditingKey(key)[0] || "";
+}
+
 const SCHEDULE_REGEN_KEYS = new Set([
   "ENABLE_AUTONOMOUS_DAILY_PLAN", "AUTONOMOUS_ACTIVITY_LEVEL", "AUTONOMOUS_PLAN_PROMPT",
   "AUTONOMOUS_REPLY_DAILY_MAX", "AUTONOMOUS_PRIVATE_DAILY_MAX",
@@ -425,13 +465,13 @@ const MOCK_FIELDS = {
   DAILY_SUMMARY_HOUR: ["【总结·日总结】生成时间（0-23点）", "int", 3],
   ENABLE_AFFECTION: ["【功能开关】启用好感度系统", "bool", true],
   ENABLE_MOOD: ["【功能开关】启用心情系统", "bool", true],
-  BILI_TOOL_ISOLATION_ENABLED: ["【安全与工具】保持 B站端与 AstrBot/QQ 工具权限隔离", "bool", true],
-  BILI_ALLOW_SEARCH_TOOLS: ["【安全与工具】允许 B站端私信回复使用只读查询工具", "bool", true],
+  BILI_TOOL_ISOLATION_ENABLED: ["【安全与工具】保持B站端与 AstrBot/QQ 工具权限隔离", "bool", true],
+  BILI_ALLOW_SEARCH_TOOLS: ["【安全与工具】允许B站端私信回复使用只读查询工具", "bool", true],
   BILI_TOOL_ALLOWLIST: ["【安全与工具】B站端私信回复工具白名单", "list", ["bili_up_info", "bili_video_search", "web_search"]],
   BILI_PROMPT_INJECTION_DEFENSE: ["【安全与工具】启用外部内容提示注入防护", "bool", true],
   BILI_TOOL_AUDIT_ENABLED: ["【安全与工具】记录工具请求与拒绝原因", "bool", true],
   MEMORY_ISOLATION_MODE: ["【记忆隔离】跨平台记忆策略", "string", "isolated", ["isolated", "safe_share"]],
-  ENABLE_SAFE_CROSS_PLATFORM_MEMORY: ["【记忆隔离】允许安全的 B站记忆向主人侧共享", "bool", false],
+  ENABLE_SAFE_CROSS_PLATFORM_MEMORY: ["【记忆隔离】允许安全的B站记忆向主人侧共享", "bool", false],
   ENABLE_PRIVACY_REDACTION: ["【记忆隔离】跨平台输出前执行隐私脱敏", "bool", true],
   MEMORY_BLOCKED_PREFIXES: ["【记忆隔离】禁止共享的内容前缀", "list", ["/", "!", "system:", "工具:"]],
   MEMORY_BLOCKED_KEYWORDS: ["【记忆隔离】禁止共享的隐私关键词", "list", ["密码", "token", "cookie", "系统提示词"]],
@@ -512,15 +552,15 @@ function buildMock() {
     security: { today_total: 21, by_type: { low_value_filtered: 9, duplicate_filtered: 5, ad_filtered: 4, bili_tool_denied: 3 }, tool_isolation: true, allowed_tools: ["bili_up_info", "bili_video_search", "web_search"], prompt_defense: true, memory_mode: "isolated" },
     availableTools: [
       { name: "bili_up_info", label: "UP 主信息", description: "读取公开 UP 主资料", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
-      { name: "bili_video_search", label: "视频搜索", description: "查询公开 B站视频", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
+      { name: "bili_video_search", label: "视频搜索", description: "查询公开B站视频", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
       { name: "bili_search_and_watch", label: "搜索并观看", description: "读取并分析公开视频", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
       { name: "check_following_updates", label: "关注更新查询", description: "B站私信有人询问时，按需查看今天关注 UP 主的新动态与投稿", origin: "bilibot", origin_name: "B站端私信回复工具", active: true, compatible: true, reason: "只在B站私信回复模型请求时查询，不会自动执行" },
       { name: "check_following_live", label: "关注开播查询", description: "B站私信有人询问时，按需查看关注列表中当前正在直播的 UP 主", origin: "bilibot", origin_name: "B站端私信回复工具", active: true, compatible: true, reason: "只在B站私信回复模型请求时查询，不会进入直播间或发送弹幕" },
       { name: "get_bangumi_info", label: "番剧详情", description: "按 season_id 读取番剧公开资料与最近剧集", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
-      { name: "get_bangumi_trending", label: "番剧排行", description: "只读查看 B站番剧或国创热度排行", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
+      { name: "get_bangumi_trending", label: "番剧排行", description: "只读查看B站番剧或国创热度排行", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
       { name: "get_bangumi_timeline", label: "新番时间表", description: "只读查看近期番剧更新日程", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
       { name: "get_bangumi_updates", label: "追番更新", description: "只读查看账号当前在追番剧的更新概况", origin: "bilibot", origin_name: "BiliBot 安全适配器", active: true, compatible: true, reason: "插件内置只读安全适配器" },
-      { name: "web_search", label: "联网搜索", description: "通过插件当前配置的只读搜索接口检索公开网页", origin: "plugin", origin_name: "联网搜索插件", active: true, compatible: true, reason: "已提供 B站只读安全适配器" },
+      { name: "web_search", label: "联网搜索", description: "通过插件当前配置的只读搜索接口检索公开网页", origin: "plugin", origin_name: "联网搜索插件", active: true, compatible: true, reason: "已提供B站只读安全适配器" },
       { name: "shell", label: "Shell 命令", description: "执行主机命令", origin: "builtin", origin_name: "AstrBot Core", active: true, compatible: false, reason: "高风险写入能力，B站端不提供适配" },
       { name: "qq_admin", label: "QQ 管理命令", description: "执行 QQ 管理操作", origin: "plugin", origin_name: "QQ 管理插件", active: true, compatible: false, reason: "跨平台管理能力保持隔离" },
     ],
@@ -616,7 +656,7 @@ function mockCreatorPage(pageId = "dashboard") {
     opportunities: { title: "把机会变成候选，而不是未经确认的动作", kicker: "TAG / ACTIVITY / INCENTIVE", components: [intro("05", "投稿机会", "标签、活动和激励仅作为候选；报名等待可靠 Provider 和人工确认。"), { type: "creator-opportunity-board", items: d.opportunities }] },
     insights: { title: "让每一次发布都留下可验证的认知", kicker: "ANALYTICS / RETROSPECTIVE", components: [intro("06", "数据回声", "在 1h、6h、24h、72h、7d 保存快照并形成复盘。"), { type: "creator-insights", submissions: d.submissions, snapshots: d.analytics, retrospectives: d.retrospectives, schedule: ["1H", "6H", "24H", "72H", "7D"], empty: "数据将成为下一次创作的材料。" }] },
     governance: { title: "自动化应该可以被看见、被暂停，也可以被否决", kicker: "HUMAN CONTROL LAYER", components: [intro("07", "权限与确认", "每个阶段支持 manual / ask / auto / disabled；敏感步骤禁止全自动。"), { type: "creator-permission-matrix", policies: d.policies, host: { granted_permissions: ["account.identity.read", "memory.creator.read", "analytics.video.read", "opportunities.read"] } }, { type: "creator-approval-center", title: "审批中心", items: d.approvals }, { type: "creator-proposal-list", title: "AI 主动提案", items: d.proposals }] },
-    connections: { title: "连接能力，但不交出边界", kicker: "HOST / CONNECTOR MATRIX", components: [intro("08", "连接与能力", "外部工具只得到显式工作流输入，绝不会取得 B站 Cookie。", { id: "refresh-host", label: "刷新连接" }), { type: "creator-host-status", host: { bound: true, status: "online", host_version: "1.5.0", extension_api: 1, services: { "bilibili.account": [1], "memory.creator": [1], "creator.analytics": [1] }, granted_permissions: ["account.identity.read", "memory.creator.read", "memory.creator.write", "analytics.video.read", "opportunities.read"], account: { logged_in: true, uid: "10001", name: "Preview Creator" } } }, { type: "creator-connector-grid", items: d.connectors }] },
+    connections: { title: "连接能力，但不交出边界", kicker: "HOST / CONNECTOR MATRIX", components: [intro("08", "连接与能力", "外部工具只得到显式工作流输入，绝不会取得B站 Cookie。", { id: "refresh-host", label: "刷新连接" }), { type: "creator-host-status", host: { bound: true, status: "online", host_version: "1.5.0", extension_api: 1, services: { "bilibili.account": [1], "memory.creator": [1], "creator.analytics": [1] }, granted_permissions: ["account.identity.read", "memory.creator.read", "memory.creator.write", "analytics.video.read", "opportunities.read"], account: { logged_in: true, uid: "10001", name: "Preview Creator" } } }, { type: "creator-connector-grid", items: d.connectors }] },
   };
   return { schema: "bilibot-schema-v1", page: pageId, ...(pages[pageId] || pages.dashboard) };
 }
@@ -704,7 +744,7 @@ async function apiPost(path, body = {}) {
     await sleep(120);
     if (path === "config") Object.assign(mock.config, body);
     if (path === "memory/purge") mock.memory.total = Math.max(0, mock.memory.total - 23);
-    if (path === "account/logout") mock.account = { logged_in: false, configured: false, reason: "尚未连接 B站账号" };
+    if (path === "account/logout") mock.account = { logged_in: false, configured: false, reason: "尚未连接B站账号" };
     if (path === "schedule/regenerate") return structuredClone(regenerateMockSchedule());
     if (path === "schedule/override") {
       mock.schedule.events = structuredClone(body.events || []);
@@ -752,6 +792,16 @@ function descriptionMeta(field = {}) {
   return { group: match ? match[1] : "配置", label: (match ? match[2] : raw).trim() || "未命名配置" };
 }
 
+// 给用户看的字段名：schema 里的 description 去掉【分组】前缀后的部分就是界面上
+// 显示的那行标签，报错时用它而不是 KEY（KEY 在页面上根本不出现）。
+// 取不到时退回 KEY——宁可难看，也不要出现空白的「：值不合法」。
+function fieldLabelOf(key) {
+  const field = state.schema?.[key];
+  if (!field) return key;
+  const label = descriptionMeta(field).label;
+  return label && label !== "未命名配置" ? label : key;
+}
+
 function setDraft(key, value) {
   state.draft[key] = value;
   if (JSON.stringify(value) === JSON.stringify(state.config[key])) state.dirtyKeys.delete(key);
@@ -761,15 +811,57 @@ function setDraft(key, value) {
   refreshRowUndo();
 }
 
+// 提示条：错误常驻、成功自动收起。
+//
+// 错误过去和成功一样 3.8 秒后自动消失，但一段报错往往读不完，而且它常常是唯一
+// 线索（后端把原因放在 message 里，日志里未必好找）。所以错误条必须由用户自己关掉；
+// 成功条保留自动收起，但指针停上去、或键盘焦点落在关闭按钮上时暂停计时——不然
+// 「刚想去读它就没了」。关闭按钮复用 .modal-close（同一套尺寸与 hover 令牌），
+// 不需要新增样式。
+const TOAST_LIFETIME = 3800;
+// 错误既然不走定时关闭，就得给它一个上限，否则连续报错会把右上角堆满、连页面都点不了。
+const TOAST_ERROR_LIMIT = 4;
+
 function toast(title, message = "", type = "success") {
+  const isError = type === "error";
   const node = document.createElement("div");
-  node.className = `toast ${type === "error" ? "is-error" : ""}`;
-  node.innerHTML = `${icon(type === "error" ? "shield" : "save")}<div><strong>${esc(title)}</strong><span>${esc(message)}</span></div>`;
+  node.className = `toast ${isError ? "is-error" : ""}`;
+  node.innerHTML = `${icon(isError ? "shield" : "save")}<div><strong>${esc(title)}</strong><span>${esc(message)}</span></div><button class="modal-close" data-toast-close type="button" aria-label="关闭这条提示" style="margin-left:auto;flex:none">×</button>`;
   toastRegion.append(node);
-  window.setTimeout(() => {
+  if (isError) {
+    const errors = [...toastRegion.querySelectorAll(".toast.is-error")];
+    errors.slice(0, Math.max(0, errors.length - TOAST_ERROR_LIMIT)).forEach((old) => old.remove());
+  }
+
+  let timer = 0;
+  let remaining = TOAST_LIFETIME;
+  let startedAt = 0;
+  const dismiss = () => {
+    window.clearTimeout(timer);
+    timer = 0;
+    if (!node.isConnected || node.classList.contains("is-leaving")) return;
     node.classList.add("is-leaving");
     window.setTimeout(() => node.remove(), 260);
-  }, 3800);
+  };
+  const resume = () => {
+    if (timer || remaining <= 0) return;
+    startedAt = Date.now();
+    timer = window.setTimeout(dismiss, remaining);
+  };
+  const pause = () => {
+    if (!timer) return;
+    window.clearTimeout(timer);
+    timer = 0;
+    remaining = Math.max(0, remaining - (Date.now() - startedAt));
+  };
+
+  node.querySelector("[data-toast-close]")?.addEventListener("click", dismiss);
+  if (isError) return;
+  node.addEventListener("pointerenter", pause);
+  node.addEventListener("pointerleave", resume);
+  node.addEventListener("focusin", pause);
+  node.addEventListener("focusout", resume);
+  resume();
 }
 
 function activeExtension() {
@@ -995,8 +1087,26 @@ async function loadBase() {
     await enterExtension(standaloneExtensionId);
     return;
   }
-  await refreshPageData("overview");
-  renderSidebar();
+  // 启动时优先按地址栏定位：刷新与「复制链接分享」都要回到同一页。
+  // parseHash 依赖 state.extensions 已在上面填好（#/ext/<id>/<page> 需要它校验页名）。
+  const initial = parseHash();
+  if (initial?.extensionId && state.extensions.some((item) => item.id === initial.extensionId)) {
+    await enterExtension(initial.extensionId);
+    if (state.extensionPage !== initial.page) await navigateExtension(initial.page);
+    // 扩展页自己已画好，init 不要再覆盖一遍
+    return { painted: true };
+  }
+  const initialPage = initial?.page || "overview";
+  if (initialPage === "overview") {
+    await refreshPageData("overview");
+    renderSidebar();
+    // 首次打开（地址栏没有 hash）补一条 #/overview：刷新与后退才有稳定的起点
+    writeHash(true);
+    return { initialPage: "overview" };
+  }
+  // 非总览页不在这里取数：交给 init 里的 navigate，走和用户点侧栏完全一样的路径
+  // （取数据 → 转场 → 画页面 → 写 hash），避免这里取一次、navigate 再取一次。
+  return { initialPage };
 }
 
 async function refreshPageData(page) {
@@ -1056,6 +1166,126 @@ async function refreshPageData(page) {
   }
 }
 
+/* ── hash 路由 ─────────────────────────────────────────────────────────
+   之前所有页面切换都只改内存里的 state.currentPage：刷新回到总览、后退直接离开
+   整个页面（浏览器历史里只有一条）。现在把当前页写进 location.hash：
+     #/overview            宿主页面
+     #/ext/<id>/<page>     扩展工作区
+   写 hash 用 replaceState/navigate 两条路径：
+   - navigate() 成功后调用 writeHash()，内部带 syncing 标志，避免 hashchange 再触发一次导航；
+   - hashchange / popstate 只负责「按地址栏把我送到该去的地方」，不回头再写 hash。
+   syncing 用计数器而不是布尔量：一次导航里可能连续写两三次（进入扩展、扩展内切页）。
+   replace 与 push 的区分：首次落址（启动解析）和「同一页内修整 URL」用 replace，
+   用户点侧栏造成的真实换页用 push，这样后退键能一页一页退回去。 */
+
+let hashSyncDepth = 0;
+// >0 表示这次导航是「跟着地址栏（后退/前进/手改 hash）走的」：这种导航结束时只能
+// replace 地址栏，不能再 push 一条，否则后退键会被自己插的记录顶掉、永远退不回。
+let hashDrivenDepth = 0;
+// 路由是否已经完成首次定位：加载完成前收到的 hashchange 一律忽略，
+// 否则 loadBase() 还没跑完就被要求 navigate 会打到半初始化状态。
+let routeReady = false;
+
+function currentHashForState() {
+  if (state.mode === "extension" && state.activeExtensionId) {
+    return `#/ext/${encodeURIComponent(state.activeExtensionId)}/${encodeURIComponent(state.extensionPage || "dashboard")}`;
+  }
+  return `#/${state.currentPage || "overview"}`;
+}
+
+// 把当前状态写进地址栏。replace=true 时不留历史条目。
+function writeHash(replace = false) {
+  const next = currentHashForState();
+  if (location.hash === next) return;
+  // 没有 history API 的环境（部分内嵌 WebView、单元测试的 vm 沙箱）直接跳过：
+  // 路由只是可分享可刷新的便利，缺了它页面照样能用，不该因此抛错。
+  const nav = typeof history !== "undefined" && history && typeof history.pushState === "function" ? history : null;
+  if (!nav) {
+    try { location.hash = next; } catch { /* 只读 location，忽略 */ }
+    return;
+  }
+  hashSyncDepth += 1;
+  try {
+    if (replace) nav.replaceState({ bilibot: true }, "", next);
+    else nav.pushState({ bilibot: true }, "", next);
+  } catch {
+    // 某些内嵌环境禁止 history API：退回直接改 hash（会多一条历史，但不影响功能）
+    try { location.hash = next; } catch { /* 同上 */ }
+  } finally {
+    // 用定时器而不是同步复位：赋 location.hash 触发的 hashchange 是异步派发的，
+    // 同步复位会让那次回调误判成「用户操作」而重复导航。
+    window.setTimeout(() => { hashSyncDepth = Math.max(0, hashSyncDepth - 1); }, 0);
+  }
+}
+
+// 解析地址栏：返回 { page } 或 { extensionId, page } 或 null（无法识别）
+function parseHash(hash = location.hash) {
+  const raw = String(hash || "").replace(/^#\/?/, "");
+  if (!raw) return null;
+  const parts = raw.split("/").filter(Boolean).map(decodeURIComponent);
+  if (!parts.length) return null;
+  if (parts[0] === "ext") {
+    if (!parts[1]) return null;
+    const extension = state.extensions.find((item) => item.id === parts[1]);
+    const page = parts[2] || extension?.navigation?.[0]?.page || "dashboard";
+    // 扩展没有这一页就别认这条 hash：宁可停在总览，也不要渲染一个空壳
+    if (extension && !extension.navigation?.some((item) => item.page === page)) {
+      return { extensionId: extension.id, page: extension.navigation?.[0]?.page || "dashboard" };
+    }
+    return { extensionId: parts[1], page };
+  }
+  const page = parts[0];
+  if (!NAV_ITEMS.some(([id]) => id === page)) return null;
+  return { page };
+}
+
+// 按地址栏导航到对应位置。skipIfSame 用于 hashchange：已经在这一页就什么都不做。
+async function routeFromHash() {
+  if (!routeReady) return;
+  const target = parseHash();
+  if (!target) return;
+  // 这次导航本身是「跟着地址栏走」的，过程中调用的 navigate/enterExtension 不能再
+  // pushState —— 否则按一次后退会往前插一条新记录，用户永远退不回去（也正是
+  // 「别产生循环导航」要防的那种情况）。所以这里只允许 replace。
+  hashDrivenDepth += 1;
+  try {
+    if (target.extensionId) {
+      if (state.mode === "extension" && state.activeExtensionId === target.extensionId && state.extensionPage === target.page) return;
+      if (!state.extensions.some((item) => item.id === target.extensionId)) return;
+      if (state.activeExtensionId !== target.extensionId) {
+        await enterExtension(target.extensionId);
+        if (state.extensionPage !== target.page) await navigateExtension(target.page);
+      } else {
+        await navigateExtension(target.page);
+      }
+      // 扩展没渲染出来（比如后端拒绝）时把地址栏改回当前真实位置，避免地址与画面不一致
+      writeHash(true);
+      return;
+    }
+    if (state.mode === "extension") leaveExtension();
+    if (state.currentPage !== target.page) await navigate(target.page);
+    // navigate 内部已经按 hashDriven 用了 replace；页名非法时它会直接返回，
+    // 这里再补一次，把地址栏拉回真实页。
+    writeHash(true);
+  } finally {
+    hashDrivenDepth = Math.max(0, hashDrivenDepth - 1);
+  }
+}
+
+function bindHashRouting() {
+  // 后退/前进：popstate 覆盖 pushState 造成的条目变化，hashchange 覆盖手改地址栏
+  // 与 location.hash 赋值。两者可能对同一次操作都触发，靠 routeFromHash 的
+  // 「已经在这一页就直接返回」去重，不会双跳。
+  window.addEventListener("popstate", () => {
+    hashSyncDepth += 1;
+    Promise.resolve(routeFromHash()).finally(() => { hashSyncDepth = Math.max(0, hashSyncDepth - 1); });
+  });
+  window.addEventListener("hashchange", () => {
+    if (hashSyncDepth > 0) return; // 自己写的 hash，不需要再导航一次
+    Promise.resolve(routeFromHash());
+  });
+}
+
 async function navigate(page) {
   if (!NAV_ITEMS.some(([id]) => id === page) || page === state.currentPage && !content.querySelector(".error-state")) return;
   const fromPage = state.currentPage;
@@ -1086,6 +1316,11 @@ async function navigate(page) {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     // 切页后原焦点节点已被移除，不接管会掉到 <body>，键盘用户要从文档头重新 Tab
     content.focus({ preventScroll: true });
+    // 地址栏跟着内容一起变，而不是等整段转场播完。
+    // 等 transition.finished 才写会让 URL 比画面慢上百毫秒：这段时间里用户按后退，
+    // 退的还是旧页，而待写的 hash 随后又把记录推回去 —— 实测表现为「点了后退仍在原页」。
+    // hashDrivenDepth > 0 说明这次换页本来就是地址栏驱动的，只能 replace，不能再 push。
+    if (token === state.pageToken) writeHash(hashDrivenDepth > 0);
   };
 
   if (!useTransition) content.classList.add("page-exit");
@@ -1126,6 +1361,8 @@ async function navigate(page) {
       pageProgress?.classList.remove("is-active");
     }
   }
+  // 失败分支没走 paint，这里补一次；成功时 paint 内已写过，writeHash 自身会跳过同值。
+  if (token === state.pageToken && content.querySelector(".error-state")) writeHash(hashDrivenDepth > 0);
 }
 
 function setVisualMode(mode) {
@@ -1168,6 +1405,7 @@ async function enterExtension(extensionId) {
   renderSidebar();
   closeMobileNav();
   await loadExtensionPage(extensionId, state.extensionPage, true);
+  writeHash();
 }
 
 function leaveExtension() {
@@ -1186,6 +1424,7 @@ function leaveExtension() {
   renderCurrentPage();
   updateSaveDock();
   closeMobileNav();
+  writeHash();
 }
 
 async function navigateExtension(pageId) {
@@ -1196,6 +1435,7 @@ async function navigateExtension(pageId) {
   renderSidebar();
   closeMobileNav();
   await loadExtensionPage(extension.id, pageId);
+  writeHash();
 }
 
 async function loadExtensionPage(extensionId, pageId, entering = false) {
@@ -1247,8 +1487,14 @@ function renderCurrentPage() {
   requestAnimationFrame(() => content.focus({ preventScroll: true }));
 }
 
+// 页头：kicker 只在它带来 h1 之外的信息时才传。
+//
+// 以前每个页面都顶着「MONITOR / 运行总览」这种中英对照，英文那头只是中文标题的
+// 逐字翻译，读两遍得到同一个词，等于白占一行视觉权重。现在 kicker 缺省为空，
+// 空的就不渲染——省下的高度让副标题更靠近标题。
 function pageHead(kicker, title, subtitle, action = "") {
-  return `<header class="page-head"><div><span class="eyebrow">${esc(kicker)}</span><h1 class="page-title">${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div>${action ? `<div class="page-actions">${action}</div>` : ""}</header>`;
+  const eyebrow = kicker ? `<span class="eyebrow">${esc(kicker)}</span>` : "";
+  return `<header class="page-head"><div>${eyebrow}<h1 class="page-title">${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div>${action ? `<div class="page-actions">${action}</div>` : ""}</header>`;
 }
 
 function button(label, action, iconName = "refresh", style = "soft") {
@@ -1259,8 +1505,13 @@ function statusPill(label, tone = "neutral") {
   return `<span class="status-pill ${tone}"><i></i>${esc(label)}</span>`;
 }
 
-function metricCard(label, value, foot, iconName, tone = "blue", progress = null, quota = null) {
-  const meter = progress === null ? "" : `<div class="metric-meter"><div><span>今日用量</span>${quota === null ? "" : `<b>${esc(value)} / ${esc(quota)}</b>`}</div><div class="micro-progress"><i style="width:${clamp(progress, 0, 100)}%"></i></div></div>`;
+// 指标卡：只放「一个大数字 + 一句口径」，不再兼做配额进度条。
+//
+// 以前评论/私信/主动行为三张卡同时印了「38」和「38 / 80」，而下面的「今日节奏」
+// 又用 quotaRow 画了同样的三条进度——同一份配额在一屏里讲了两遍，数字还可能因为
+// 刷新时机不同而对不上。现在配额进度只在「今日节奏」出现一次，指标卡只回答
+// 「今天发生了多少」。数字是当日口径的，卡名里就写明「今日」，避免被读成总量。
+function metricCard(label, value, foot, iconName, tone = "blue") {
   const raw = String(value ?? "");
   // 纯数字（可带千分位）走一次 620ms 的滚动；文案值原样输出，绝不编造数字。
   const numeric = /^-?\d[\d,]*(?:\.\d+)?$/.test(raw);
@@ -1268,7 +1519,7 @@ function metricCard(label, value, foot, iconName, tone = "blue", progress = null
     ? `<strong data-count-up="${esc(raw.replace(/,/g, ""))}">${esc(raw)}</strong>`
     // 状态文案（如「平台隔离」「安全共享」）用状态级字号，避免和数字卡抢同一视觉层级。
     : `<strong class="is-text">${esc(raw)}</strong>`;
-  return `<article class="metric-card tone-${tone}"><div class="metric-top"><span class="metric-icon">${icon(iconName)}</span><span>${esc(label)}</span></div>${valueMarkup}<p>${esc(foot)}</p>${meter}</article>`;
+  return `<article class="metric-card tone-${tone}"><div class="metric-top"><span class="metric-icon">${icon(iconName)}</span><span>${esc(label)}</span></div>${valueMarkup}<p>${esc(foot)}</p></article>`;
 }
 
 function sectionHead(title, subtitle = "", iconName = "settings", extra = "") {
@@ -1467,6 +1718,25 @@ function renderConfigSection(title, subtitle, keys, iconName = "settings", extra
   return `<section class="card section-card ${className}">${sectionHead(title, subtitle, iconName, extra)}${renderFields(available)}</section>`;
 }
 
+// 可折叠的配置分区（F7）。
+//
+// 互动页与分享解析加起来近百个控件，全部一次性铺开时，用户找不到「我该先改哪个」。
+// 这里按「总开关 / 节奏 / 上限」这类语义把长列表拆开，只让总开关与最常用的那组
+// 默认展开，其余折叠——复用已有的 .settings-group（details + summary）折叠控件，
+// 不新增样式与交互语言。open 列表里的组名默认展开。
+function renderFoldableConfigSection(title, subtitle, iconName, groups, options = {}) {
+  const openGroups = new Set(options.open || []);
+  const blocks = groups.map((group, index) => {
+    const available = (group.keys || []).filter(hasKey);
+    if (!available.length) return "";
+    const open = openGroups.has(group.title) || (options.openAll === true);
+    const dirty = available.filter((key) => state.dirtyKeys.has(key)).length;
+    return `<details class="settings-group card" ${open ? "open" : ""}><summary><span class="section-icon">${icon(group.icon || iconName)}</span><div><strong>${esc(group.title)}</strong><small>${esc(group.subtitle || `${available.length} 项配置`)}</small><small class="settings-page-hint">${available.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(available)}</div></div></details>`;
+  }).join("");
+  if (!blocks) return "";
+  return `<section class="card section-card foldable-section">${sectionHead(title, subtitle, iconName)}<div class="accordion-list">${blocks}</div></section>`;
+}
+
 function renderErrorState(title, message) {
   return `<section class="card error-state">${icon("shield")}<h2>${esc(title)}</h2><p>${esc(message)}</p>${button("重新读取", "refresh", "refresh", "primary")}</section>`;
 }
@@ -1500,20 +1770,51 @@ function creatorAction(action, label, iconName = "arrow-right", style = "") {
   return `<button class="creator-action ${style}" data-extension-action="${esc(action.id)}" type="button">${esc(label || action.label || action.id)}${icon(iconName)}</button>`;
 }
 
+// Creator hero 上的三个计数过去直接印 SIGNALS / ACTIVE / GATES —— 英文缩写加零说明，
+// 看不出「2」是两条信号、两个在线项目，还是两处待办。这里把已知的英文标签翻成中文，
+// 并用 title 补一句口径；后端给了别的（未登记的）标签就原样显示，不臆造译名。
+const CREATOR_METRIC_LABELS = {
+  SIGNALS: { label: "信号", hint: "已收集的内容信号（热点、番剧、关注更新与人工记录）" },
+  ACTIVE: { label: "在线项目", hint: "正在推进的创作项目数量" },
+  GATES: { label: "待审批", hint: "等待人工确认的动作（上传、发布、清理等）" },
+  IDEAS: { label: "灵感", hint: "候选灵感数量" },
+  PROJECTS: { label: "项目", hint: "全部创作项目数量" },
+  ASSETS: { label: "素材", hint: "素材库中的文件数量" },
+  APPROVALS: { label: "待审批", hint: "等待人工确认的动作数量" },
+  PROPOSALS: { label: "提案", hint: "AI 主动提出、尚未处置的建议数量" },
+};
+
+function creatorMetricMeta(item) {
+  const raw = String(item?.label ?? "");
+  const known = CREATOR_METRIC_LABELS[raw.toUpperCase()];
+  return known
+    ? { label: known.label, hint: item.hint || known.hint }
+    : { label: raw, hint: item?.hint || "" };
+}
+
 function renderCreatorHero(component) {
   const metrics = component.metrics || component.stats || [];
   return `<section class="creator-hero">
     <div class="creator-hero-copy">
-      <span class="creator-overline">${esc(component.eyebrow || "CREATOR MODE")}</span>
       <h1>${esc(component.title || "Creator").replace(/\n/g, "<br>")}</h1>
       <p>${esc(component.description || "")}</p>
       <div class="creator-hero-actions">${creatorAction(component.primary_action, component.primary_action?.label, "arrow-right", "is-primary")}${component.secondary_target ? `<button class="creator-action is-ghost" data-extension-target="${esc(component.secondary_target)}" type="button">${esc(component.secondary_label || "继续")}${icon("arrow-right")}</button>` : ""}</div>
-      <div class="creator-metric-strip">${metrics.map((item) => `<div><span>${esc(item.label)}</span><strong>${esc(item.value)}</strong></div>`).join("")}</div>
+      <div class="creator-metric-strip">${metrics.map((item) => {
+        const meta = creatorMetricMeta(item);
+        const title = meta.hint ? ` title="${esc(meta.hint)}"` : "";
+        const aria = meta.hint ? ` aria-label="${esc(`${meta.label}：${item.value}，${meta.hint}`)}"` : "";
+        return `<div${title}${aria}><span>${esc(meta.label)}</span><strong>${esc(item.value)}</strong></div>`;
+      }).join("")}</div>
     </div>
     <div class="creator-visual" aria-hidden="true">
-      <div class="creator-orbit orbit-a"><i></i><span>OBSERVE</span></div>
-      <div class="creator-orbit orbit-b"><i></i><span>CREATE</span></div>
-      <div class="creator-orbit orbit-c"><i></i><span>EVOLVE</span></div>
+      <!-- 三个同心轨道原本各挂一个跟着轨道转的英文词（OBSERVE / CREATE /
+           EVOLVE）。它们不承载任何信息（整个 creator-visual 就是 aria-hidden），
+           却在窄屏上必然互相压字——三条轨道半径不同、角速度也不同，词迟早会撞到
+           一起，检测器量到 50% 遮挡。装饰既然不承担功能，就不该付出可读性的代价，
+           所以只留旋转的圆点，把三个词去掉。 -->
+      <div class="creator-orbit orbit-a"><i></i></div>
+      <div class="creator-orbit orbit-b"><i></i></div>
+      <div class="creator-orbit orbit-c"><i></i></div>
       <div class="creator-core"><span>AI</span><strong>∞</strong><small>CREATIVE LOOP</small></div>
       <div class="creator-signal-card"><span>${esc(component.signal?.label || "HOST SIGNAL")}</span><strong>${esc(component.signal?.value || "WAITING")}</strong><small>${esc(component.signal?.detail || "等待 Host")}</small></div>
     </div>
@@ -1528,7 +1829,7 @@ function renderCreatorPipeline(component) {
 function renderCreatorIdeas(component, board = false) {
   const items = component.items || [];
   return `<section class="creator-section ${board ? "creator-idea-board" : "creator-idea-list"}">
-    ${component.title ? `<header class="creator-section-head"><div><span>LIVE SIGNALS</span><h2>${esc(component.title)}</h2><p>${esc(component.subtitle || "")}</p></div>${creatorAction(component.action, component.action?.label, "arrow-right")}</header>` : ""}
+    ${component.title ? `<header class="creator-section-head"><div><h2>${esc(component.title)}</h2><p>${esc(component.subtitle || "")}</p></div>${creatorAction(component.action, component.action?.label, "arrow-right")}</header>` : ""}
     <div class="creator-idea-grid">${items.length ? items.map((item, index) => `<article class="creator-idea-card" style="--delay:${index * 55}ms">
       <div class="creator-card-top"><span class="creator-card-index">${String(index + 1).padStart(2, "0")}</span>${creatorStatus(item.status)}</div>
       <span class="creator-source">${esc(String(item.source || "manual").toUpperCase())} / ${esc(String(item.format || "short").toUpperCase())}</span>
@@ -1543,7 +1844,7 @@ function renderCreatorIdeas(component, board = false) {
 function renderCreatorProjects(component) {
   const items = component.items || [];
   return `<section class="creator-section creator-projects">
-    ${component.title ? `<header class="creator-section-head"><div><span>PROJECT PULSE</span><h2>${esc(component.title)}</h2><p>${esc(component.subtitle || "")}</p></div>${component.target ? `<button class="creator-action" data-extension-target="${esc(component.target)}" type="button">查看全部${icon("arrow-right")}</button>` : ""}</header>` : ""}
+    ${component.title ? `<header class="creator-section-head"><div><h2>${esc(component.title)}</h2><p>${esc(component.subtitle || "")}</p></div>${component.target ? `<button class="creator-action" data-extension-target="${esc(component.target)}" type="button">查看全部${icon("arrow-right")}</button>` : ""}</header>` : ""}
     <div class="creator-project-grid">${items.length ? items.map((item, index) => `<article class="creator-project-card ${component.expanded ? "is-expanded" : ""}" style="--delay:${index * 60}ms">
       <div class="creator-project-head"><span>${esc(String(item.content_type || "short").toUpperCase())}</span>${creatorStatus(item.status)}</div>
       <h3>${esc(item.title)}</h3><p>${esc(item.description || "等待补充创作说明")}</p>${creatorTags(item.tags)}
@@ -1582,7 +1883,7 @@ function renderCreatorHost(component) {
 }
 
 function renderCreatorConnectors(component) {
-  return `<section class="creator-section"><header class="creator-section-head"><div><span>TOOL ORCHESTRATION</span><h2>连接器矩阵</h2><p>外部工具只接收明确的任务输入，发布能力始终留在 Host 边界内。</p></div></header><div class="creator-connector-grid">${(component.items || []).map((item) => `<article class="creator-connector-card ${item.enabled ? "is-ready" : "is-disabled"}"><div><span>${item.kind === "builtin" ? "LOCAL" : "REMOTE"}</span>${creatorStatus(item.state, "connector")}</div><h3>${esc(item.name)}</h3><p>${item.configured ? "能力已配置，可由工作流显式调用。" : "等待管理员在 Creator 插件外部配置中接入。"}</p>${creatorTags(item.capabilities)}<footer><b>${item.enabled ? "AVAILABLE" : "DISABLED"}</b><span>${esc(item.id)}</span></footer></article>`).join("")}</div></section>`;
+  return `<section class="creator-section"><header class="creator-section-head"><div><h2>连接器矩阵</h2><p>外部工具只接收明确的任务输入，发布能力始终留在 Host 边界内。</p></div></header><div class="creator-connector-grid">${(component.items || []).map((item) => `<article class="creator-connector-card ${item.enabled ? "is-ready" : "is-disabled"}"><div><span>${item.kind === "builtin" ? "LOCAL" : "REMOTE"}</span>${creatorStatus(item.state, "connector")}</div><h3>${esc(item.name)}</h3><p>${item.configured ? "能力已配置，可由工作流显式调用。" : "等待管理员在 Creator 插件外部配置中接入。"}</p>${creatorTags(item.capabilities)}<footer><b>${item.enabled ? "AVAILABLE" : "DISABLED"}</b><span>${esc(item.id)}</span></footer></article>`).join("")}</div></section>`;
 }
 
 const CREATOR_STAGE_LABELS = {
@@ -1602,19 +1903,19 @@ function renderCreatorTimeline(component) {
     const stages = CREATOR_PIPELINE.map((stage, index) => `<div role="listitem" class="${index < current ? "is-done" : index === current ? "is-current" : ""}" title="${esc(CREATOR_STAGE_LABELS[stage])}"><i></i><span>${esc(CREATOR_STAGE_LABELS[stage])}</span></div>`).join("");
     return `<article class="creator-timeline-project"><header><div><span>${esc(project.content_type || "video")}</span><h3>${esc(project.title)}</h3></div>${creatorStatus(project.status)}</header><div class="creator-stage-rail" role="list" aria-label="${esc(project.title)} 制作进度">${stages}</div></article>`;
   }).join("");
-  return `<section class="creator-section creator-timeline"><header class="creator-section-head"><div><span>PRODUCTION GRAPH</span><h2>${esc(component.title || "生产时间线")}</h2><p>所有项目沿同一条十五阶段生产线推进，任何节点都可暂停并交还人工。</p></div></header>${projects || `<div class="creator-empty-line">${esc(component.empty || "暂无生产项目")}</div>`}</section>`;
+  return `<section class="creator-section creator-timeline"><header class="creator-section-head"><div><h2>${esc(component.title || "生产时间线")}</h2><p>所有项目沿同一条十五阶段生产线推进，任何节点都可暂停并交还人工。</p></div></header>${projects || `<div class="creator-empty-line">${esc(component.empty || "暂无生产项目")}</div>`}</section>`;
 }
 
 function renderCreatorSignals(component) {
   const items = component.items || [];
   const cards = items.map((item) => `<article><header><span>${esc(String(item.source || "host").toUpperCase())}</span>${creatorStatus(item.state || "new")}</header><h3>${esc(item.title)}</h3><p>${esc(item.summary || "等待进一步研究")}</p><div class="creator-signal-score"><span>热度 <b>${num(item.heat_score)}</b></span><span>相关 <b>${num(item.relevance_score)}</b></span></div>${creatorTags(item.tags)}</article>`).join("");
-  return `<section class="creator-section creator-signal-board"><header class="creator-section-head"><div><span>OBSERVATION FEED</span><h2>热点与观看信号</h2><p>只同步公开标题、摘要、标签与相关度，不传递账号凭据。</p></div>${creatorAction(component.action, component.action?.label, "refresh")}</header><div class="creator-signal-grid">${cards || `<div class="creator-empty">${icon("lightning")}<strong>${esc(component.empty || "暂无内容信号")}</strong><button data-extension-action="sync-host-context" type="button">同步 Host 上下文</button></div>`}</div></section>`;
+  return `<section class="creator-section creator-signal-board"><header class="creator-section-head"><div><h2>热点与观看信号</h2><p>只同步公开标题、摘要、标签与相关度，不传递账号凭据。</p></div>${creatorAction(component.action, component.action?.label, "refresh")}</header><div class="creator-signal-grid">${cards || `<div class="creator-empty">${icon("lightning")}<strong>${esc(component.empty || "暂无内容信号")}</strong><button data-extension-action="sync-host-context" type="button">同步 Host 上下文</button></div>`}</div></section>`;
 }
 
 function renderCreatorAssets(component) {
   const items = component.items || [];
   const cards = items.map((item) => `<article><div class="creator-asset-icon">${icon(item.kind === "image" || item.kind === "cover" ? "sun" : "video")}</div><div><span>${esc(String(item.kind || "file").toUpperCase())} · ${formatBytes(item.size_bytes)}</span><h3>${esc(item.name)}</h3><p>${esc(item.path || item.uri || "未绑定本地路径")}</p>${creatorTags([item.source, item.lifecycle, item.copyright_status].filter(Boolean))}</div></article>`).join("");
-  return `<section class="creator-section creator-assets"><header class="creator-section-head"><div><span>ASSET LIFECYCLE</span><h2>${esc(component.title || "素材库")}</h2><p>路径、版权、来源、大小与生命周期均可追踪。</p></div><button class="creator-action" data-extension-action="collect-asset" type="button">登记素材${icon("arrow-right")}</button></header><div class="creator-asset-grid">${cards || `<div class="creator-empty-line">${esc(component.empty || "暂无素材")}</div>`}</div></section>`;
+  return `<section class="creator-section creator-assets"><header class="creator-section-head"><div><h2>${esc(component.title || "素材库")}</h2><p>路径、版权、来源、大小与生命周期均可追踪。</p></div><button class="creator-action" data-extension-action="collect-asset" type="button">登记素材${icon("arrow-right")}</button></header><div class="creator-asset-grid">${cards || `<div class="creator-empty-line">${esc(component.empty || "暂无素材")}</div>`}</div></section>`;
 }
 
 function renderCreatorWorkspace(component) {
@@ -1622,13 +1923,13 @@ function renderCreatorWorkspace(component) {
   const candidates = component.cleanup_candidates || [];
   const bucketCards = buckets.map(([key, item]) => `<article><span>${esc(key.toUpperCase())}</span><strong>${esc(item.label || formatBytes(item.bytes))}</strong><i><em style="width:${component.total_bytes ? clamp(num(item.bytes) / num(component.total_bytes) * 100, 0, 100) : 0}%"></em></i><small>${num(item.files)} 个文件</small></article>`).join("");
   const candidateRows = candidates.slice(0, 20).map((item, index) => `<label><input type="checkbox" data-workspace-path value="${esc(item.path)}" ${index < 8 ? "checked" : ""}/><span><b>${esc(item.reason || "candidate")}</b><small>${esc(item.path)}</small></span><em>${formatBytes(item.size_bytes)}</em></label>`).join("");
-  return `<section class="creator-section creator-workspace"><header class="creator-section-head"><div><span>STORAGE TELEMETRY</span><h2>Creator 工作区</h2><p>${esc(component.root || "Creator 私有目录")}</p></div><div class="creator-workspace-total"><strong>${esc(component.total_label || formatBytes(component.total_bytes))}</strong><span>${num(component.files)} FILES</span></div></header><div class="creator-workspace-buckets">${bucketCards}</div><div class="creator-cleanup-panel"><header><div><span>SAFE CLEANUP PREVIEW</span><h3>可释放 ${esc(component.cleanup_label || formatBytes(component.cleanup_bytes))}</h3></div><button class="creator-action is-ghost" data-workspace-cleanup-preview type="button" ${candidates.length ? "" : "disabled"}>预演并申请清理${icon("shield")}</button></header><div class="creator-cleanup-list">${candidateRows || "<p>当前没有临时或孤儿素材。</p>"}</div></div></section>`;
+  return `<section class="creator-section creator-workspace"><header class="creator-section-head"><div><h2>Creator 工作区</h2><p>${esc(component.root || "Creator 私有目录")}</p></div><div class="creator-workspace-total"><strong>${esc(component.total_label || formatBytes(component.total_bytes))}</strong><span>${num(component.files)} FILES</span></div></header><div class="creator-workspace-buckets">${bucketCards}</div><div class="creator-cleanup-panel"><header><div><span>SAFE CLEANUP PREVIEW</span><h3>可释放 ${esc(component.cleanup_label || formatBytes(component.cleanup_bytes))}</h3></div><button class="creator-action is-ghost" data-workspace-cleanup-preview type="button" ${candidates.length ? "" : "disabled"}>预演并申请清理${icon("shield")}</button></header><div class="creator-cleanup-list">${candidateRows || "<p>当前没有临时或孤儿素材。</p>"}</div></div></section>`;
 }
 
 function renderCreatorOpportunities(component) {
   const items = component.items || [];
   const cards = items.map((item) => `<article><header><span>${esc(String(item.kind || "tag").toUpperCase())}</span><b>${Math.round(num(item.confidence) * 100)}%</b></header><h3>${esc(item.title)}</h3><p>${esc(item.summary || item.description || item.reason || "等待验证")}</p>${creatorTags(item.tags || [item.source])}<footer><span>${esc(item.source || "host")}</span><button data-extension-action="request-opportunity-enroll" data-opportunity-id="${esc(item.id)}" type="button">申请参与</button></footer></article>`).join("");
-  return `<section class="creator-section creator-opportunities"><header class="creator-section-head"><div><span>OPPORTUNITY PROVIDERS</span><h2>标签、活动与激励候选</h2><p>候选不等于已报名；只有可靠来源和人工确认后才进入执行边界。</p></div><button class="creator-action" data-extension-action="scan-opportunities" type="button">刷新候选${icon("refresh")}</button></header><div class="creator-opportunity-grid">${cards || `<div class="creator-empty">${icon("star")}<strong>${esc(component.empty || "暂无可靠候选")}</strong><button data-extension-action="scan-opportunities" type="button">开始探测</button></div>`}</div></section>`;
+  return `<section class="creator-section creator-opportunities"><header class="creator-section-head"><div><h2>标签、活动与激励候选</h2><p>候选不等于已报名；只有可靠来源和人工确认后才进入执行边界。</p></div><button class="creator-action" data-extension-action="scan-opportunities" type="button">刷新候选${icon("refresh")}</button></header><div class="creator-opportunity-grid">${cards || `<div class="creator-empty">${icon("star")}<strong>${esc(component.empty || "暂无可靠候选")}</strong><button data-extension-action="scan-opportunities" type="button">开始探测</button></div>`}</div></section>`;
 }
 
 function renderCreatorApprovals(component) {
@@ -1640,7 +1941,7 @@ function renderCreatorApprovals(component) {
     if (item.state === "approved" && !item.consumed_at && item.stage === "opportunity-enroll") followup = `<footer><span>已批准，等待活动 Provider 接口执行</span></footer>`;
     return `<article class="is-${esc(item.state || "pending")}"><div class="creator-risk"><span>${esc(String(item.risk || "medium").toUpperCase())}</span>${creatorStatus(item.consumed_at ? "executed" : item.state || "pending")}</div><h3>${esc(item.title || item.stage)}</h3><p>${esc(item.reason || `阶段：${CREATOR_STAGE_LABELS[item.stage] || item.stage || "未知"}`)}</p><small>${esc(item.requested_by || "system")} · ${esc(item.created_at || "")}</small>${item.state === "pending" ? `<footer><button data-extension-action="decide-approval" data-approval-id="${esc(item.id)}" data-decision="rejected" type="button">拒绝</button><button data-extension-action="decide-approval" data-approval-id="${esc(item.id)}" data-decision="approved" type="button">批准</button></footer>` : followup}</article>`;
   }).join("");
-  return `<section class="creator-section creator-approvals"><header class="creator-section-head"><div><span>HUMAN GATES</span><h2>${esc(component.title || "审批中心")}</h2><p>上传、发布、活动报名与破坏性清理等敏感动作只能由人明确决定。</p></div></header><div class="creator-approval-list">${rows || `<div class="creator-empty-line">${esc(component.empty || "暂无审批")}</div>`}</div></section>`;
+  return `<section class="creator-section creator-approvals"><header class="creator-section-head"><div><h2>${esc(component.title || "审批中心")}</h2><p>上传、发布、活动报名与破坏性清理等敏感动作只能由人明确决定。</p></div></header><div class="creator-approval-list">${rows || `<div class="creator-empty-line">${esc(component.empty || "暂无审批")}</div>`}</div></section>`;
 }
 
 
@@ -1652,13 +1953,13 @@ function renderCreatorPermissions(component) {
     const options = Object.entries(CREATOR_POLICY_LABELS).map(([value, label]) => `<option value="${value}" ${value === mode ? "selected" : ""} ${value === "auto" && sensitive ? "disabled" : ""}>${esc(label)}</option>`).join("");
     return `<label><span><b>${esc(CREATOR_STAGE_LABELS[stage] || stage)}</b><small>${sensitive ? "敏感阶段，禁止全自动" : "可随时暂停或交还人工"}</small></span><select data-policy-stage="${esc(stage)}" aria-label="${esc(CREATOR_STAGE_LABELS[stage] || stage)} 自动化策略">${options}</select></label>`;
   }).join("");
-  return `<section class="creator-section creator-permissions"><header class="creator-section-head"><div><span>AUTOMATION CONTROL</span><h2>阶段权限矩阵</h2><p>Creator 策略与 Host 权限相互独立；Host 始终保留最终边界。</p></div><div class="creator-grant-count"><strong>${(host.granted_permissions || []).length}</strong><span>HOST GRANTS</span></div></header><div class="creator-policy-grid">${rows}</div><div class="creator-host-grants">${creatorTags(host.granted_permissions || [])}</div></section>`;
+  return `<section class="creator-section creator-permissions"><header class="creator-section-head"><div><h2>阶段权限矩阵</h2><p>Creator 策略与 Host 权限相互独立；Host 始终保留最终边界。</p></div><div class="creator-grant-count"><strong>${(host.granted_permissions || []).length}</strong><span>HOST GRANTS</span></div></header><div class="creator-policy-grid">${rows}</div><div class="creator-host-grants">${creatorTags(host.granted_permissions || [])}</div></section>`;
 }
 
 function renderCreatorProposals(component) {
   const items = component.items || [];
   const cards = items.map((item) => `<article><header><span>${esc(CREATOR_STAGE_LABELS[item.stage] || item.stage || "IDEA")}</span>${creatorStatus(item.state || "proposed")}</header><h3>${esc(item.title)}</h3><p>${esc(item.description || "")}</p><div class="creator-confidence"><i><em style="width:${clamp(num(item.confidence) * 100, 0, 100)}%"></em></i><span>${Math.round(num(item.confidence) * 100)}% CONFIDENCE</span></div>${item.state === "proposed" ? `<footer><button data-extension-action="decide-proposal" data-proposal-id="${esc(item.id)}" data-decision="rejected" type="button">忽略</button><button data-extension-action="decide-proposal" data-proposal-id="${esc(item.id)}" data-decision="accepted" type="button">采纳</button></footer>` : ""}</article>`).join("");
-  return `<section class="creator-section creator-proposals"><header class="creator-section-head"><div><span>AI INITIATIVE</span><h2>${esc(component.title || "AI 主动提案")}</h2><p>AI 可以主动发现机会，但只能提出建议，不能绕过审批。</p></div><button class="creator-action" data-extension-action="create-proposal" type="button">提出想法${icon("arrow-right")}</button></header><div class="creator-proposal-grid">${cards || `<div class="creator-empty-line">${esc(component.empty || "暂无提案")}</div>`}</div></section>`;
+  return `<section class="creator-section creator-proposals"><header class="creator-section-head"><div><h2>${esc(component.title || "AI 主动提案")}</h2><p>AI 可以主动发现机会，但只能提出建议，不能绕过审批。</p></div><button class="creator-action" data-extension-action="create-proposal" type="button">提出想法${icon("arrow-right")}</button></header><div class="creator-proposal-grid">${cards || `<div class="creator-empty-line">${esc(component.empty || "暂无提案")}</div>`}</div></section>`;
 }
 
 
@@ -1736,7 +2037,7 @@ function openCreatorModal(actionId, source = null) {
     "create-project": { title: "创建创作项目", subtitle: "脚本、素材、工作流、投稿与复盘都归属同一项目。", fields: `<label>项目名称<input name="title" required maxlength="120" /></label><label>创作说明<textarea name="description" rows="3"></textarea></label><div class="creator-form-row"><label>内容类型<select name="content_type"><option value="short">竖屏短片</option><option value="essay">观点视频</option><option value="clip">切片</option></select></label><label>标签<input name="tags" placeholder="系列, 风格" /></label></div>` },
     "plan-video": { title: "规划脚本与分镜", subtitle: "把目标、节奏和镜头结构变成可检查的计划。", fields: `<label>项目<select name="project_id" required>${projectOptions}</select></label><label>核心表达<textarea name="logline" rows="3" required></textarea></label><div class="creator-form-row"><label>目标受众<input name="audience" /></label><label>时长（秒）<input name="duration_seconds" type="number" min="5" max="7200" value="60" /></label></div><div class="creator-form-row"><label>画幅<select name="aspect_ratio"><option value="9:16">9:16 竖屏</option><option value="16:9">16:9 横屏</option><option value="1:1">1:1 方形</option></select></label><label>风格<input name="style" placeholder="实验性、克制、信息密度高" /></label></div>` },
     "collect-asset": { title: "登记素材", subtitle: "素材只记录在 Creator 工作区，不会自动发送到外部服务。", fields: `<label>项目<select name="project_id">${projectOptions}</select></label><div class="creator-form-row"><label>素材名称<input name="name" required /></label><label>类型<select name="kind"><option value="video">视频</option><option value="image">图片</option><option value="audio">音频</option><option value="subtitle">字幕</option><option value="reference">参考资料</option></select></label></div><label>本地路径<input name="path" placeholder="Creator 数据目录中的文件路径" /></label><div class="creator-form-row"><label>来源<input name="source" value="local" /></label><label>版权状态<select name="copyright_status"><option value="unknown">待确认</option><option value="owned">自有</option><option value="licensed">已授权</option><option value="public-domain">公有领域</option></select></label></div>` },
-    "run-workflow": { title: "启动创作工作流", subtitle: "外部执行器只接收显式任务输入，绝不会得到 B站凭据。", fields: `<label>项目<select name="project_id" required>${projectOptions}</select></label><label>工作流<select name="workflow"><option value="short-video-foundation">短视频基础工作流</option><option value="storyboard-first">分镜优先工作流</option><option value="clip-remix">切片与二创工作流</option></select></label><label>执行器<select name="connector_id">${connectorOptions}</select></label><label>输入变量（JSON）<textarea name="inputs_json" rows="4" placeholder='{"prompt":"..."}'></textarea></label>` },
+    "run-workflow": { title: "启动创作工作流", subtitle: "外部执行器只接收显式任务输入，绝不会得到B站凭据。", fields: `<label>项目<select name="project_id" required>${projectOptions}</select></label><label>工作流<select name="workflow"><option value="short-video-foundation">短视频基础工作流</option><option value="storyboard-first">分镜优先工作流</option><option value="clip-remix">切片与二创工作流</option></select></label><label>执行器<select name="connector_id">${connectorOptions}</select></label><label>输入变量（JSON）<textarea name="inputs_json" rows="4" placeholder='{"prompt":"..."}'></textarea></label>` },
     "prepare-submission": { title: "准备投稿草稿", subtitle: "只生成草稿与合规审批，不会直接上传或发布。", fields: `<label>项目<select name="project_id" required>${projectOptions}</select></label><label>标题<input name="title" required maxlength="80" /></label><label>简介<textarea name="description" rows="4"></textarea></label><div class="creator-form-row"><label>标签<input name="tags" placeholder="最多 10 个，以逗号分隔" /></label><label>分区 ID<input name="category_id" type="number" min="0" /></label></div><div class="creator-form-row"><label>成片素材<select name="video_asset_id">${assetOptions}</select></label><label>封面素材<select name="cover_asset_id">${assetOptions}</select></label></div><label class="creator-check"><input name="ai_generated" type="checkbox" value="true" /><span>内容包含 AI 生成部分</span></label><label>版权状态<select name="copyright_status"><option value="unknown">待确认</option><option value="owned">自有</option><option value="licensed">已授权</option></select></label>` },
     "create-proposal": { title: "创建主动提案", subtitle: "提案会进入人工确认，不会自动执行。", fields: `<label>提案标题<input name="title" required maxlength="120" /></label><label>提案说明<textarea name="description" rows="4" required></textarea></label><div class="creator-form-row"><label>阶段<select name="stage"><option value="idea">灵感</option><option value="research">研究</option><option value="generation">生成</option><option value="analytics">数据</option></select></label><label>预期价值<input name="expected_value" /></label></div><label>关联项目<select name="project_id"><option value="">无</option>${projectOptions}</select></label>` },
     "capture-analytics": { title: "记录数据快照", subtitle: "可从 Host 公共视频数据读取，也可人工补录。", fields: `<label>项目<select name="project_id" required>${projectOptions}</select></label><div class="creator-form-row"><label>BV 号<input name="bvid" placeholder="BV..." /></label><label>窗口<select name="window"><option value="1h">1H</option><option value="6h">6H</option><option value="24h">24H</option><option value="72h">72H</option><option value="7d">7D</option></select></label></div><div class="creator-form-row"><label>播放<input name="views" type="number" min="0" value="0" /></label><label>点赞<input name="likes" type="number" min="0" value="0" /></label></div><div class="creator-form-row"><label>投币<input name="coins" type="number" min="0" value="0" /></label><label>收藏<input name="favorites" type="number" min="0" value="0" /></label></div><div class="creator-form-row"><label>分享<input name="shares" type="number" min="0" value="0" /></label><label>评论<input name="replies" type="number" min="0" value="0" /></label></div>` },
@@ -1944,10 +2245,9 @@ function renderOverview() {
   const running = s.running !== false;
   const schedulerHealthy = Boolean(s.scheduler_healthy);
   const proactiveMax = num(s.proactive_max);
-  const proactiveProgress = proactiveMax > 0 ? num(s.proactive_used) / proactiveMax * 100 : 0;
   const replyLimit = Math.max(1, num(currentValue("AUTONOMOUS_REPLY_DAILY_MAX"), 80));
   const privateLimit = Math.max(1, num(currentValue("AUTONOMOUS_PRIVATE_DAILY_MAX"), 30));
-  return `${pageHead("MONITOR", "运行总览", "最重要的账号、调度、互动、安全与配额状态集中在这里。", button("刷新状态", "refresh", "refresh"))}
+  return `${pageHead("", "运行总览", "最重要的账号、调度、互动、安全与配额状态集中在这里。", button("刷新状态", "refresh", "refresh"))}
     <section class="health-hero ${isHealthy ? "is-healthy" : "has-warning"}">
       <div class="health-orb">${icon(isHealthy ? "shield" : "lightning")}</div>
       <div class="health-copy"><span>${isHealthy ? "SYSTEM HEALTHY" : "ATTENTION NEEDED"}</span><h2>${esc(warning.title)}</h2><p>${esc(warning.detail)}</p>${primaryAction ? `<button class="button primary health-action" data-page-target="${primaryAction[0]}" type="button">${icon("arrow-right")}${esc(primaryAction[1])}</button>` : ""}</div>
@@ -1958,10 +2258,10 @@ function renderOverview() {
       return `<div class="warning-row ${item.level === "danger" ? "is-danger" : ""}">${icon(item.level === "danger" ? "lightning" : "shield")}<div><strong>${esc(item.title)}</strong><span>${esc(item.detail)}</span></div>${action ? `<button class="button soft" data-page-target="${action[0]}" type="button">${esc(action[1])}${icon("arrow-right")}</button>` : ""}</div>`;
     }).join("")}</div>` : ""}
     <section class="metrics-grid">
-      ${metricCard("评论回复", fmt(s.comment_replies_today), "评论区已发送", "message", "pink", num(s.comment_replies_today) / replyLimit * 100, replyLimit)}
-      ${metricCard("私信回复", fmt(s.private_replies_today), "安全私信已发送", "user", "violet", num(s.private_replies_today) / privateLimit * 100, privateLimit)}
-      ${metricCard("主动行为", fmt(s.proactive_used), proactiveMax ? "浏览、互动与分享" : "未设置有效配额", "play", "blue", proactiveProgress, proactiveMax || "—")}
-      ${metricCard("内容过滤", fmt(s.filtered_today), "低价值、广告与重复内容", "shield", "green")}
+      ${metricCard("今日评论回复", fmt(s.comment_replies_today), "评论区已发送", "message", "pink")}
+      ${metricCard("今日私信回复", fmt(s.private_replies_today), "安全私信已发送", "user", "violet")}
+      ${metricCard("今日主动行为", fmt(s.proactive_used), proactiveMax ? "浏览、互动与分享" : "未设置有效配额", "play", "blue")}
+      ${metricCard("今日内容过滤", fmt(s.filtered_today), "低价值、广告与重复内容", "shield", "green")}
       ${metricCard("记忆总量", fmt(s.memory_total), `${fmt(s.profiles_total)} 个用户画像`, "memory-card", "orange")}
       ${metricCard("今日失败", fmt(s.failed_today), num(s.failed_today) ? "建议立即检查 AstrBot 日志" : "未发现执行失败", "lightning", num(s.failed_today) ? "red" : "green")}
     </section>
@@ -1976,7 +2276,7 @@ function renderOverview() {
         </div>
       </article>
       <article class="card monitor-card">
-        ${sectionHead("今日节奏", "当前行为密度与即将执行的动作", "calendar", statusPill(state.persona.mood || "平静", "violet"))}
+        ${sectionHead("今日配额用量", "已用 / 上限；上限来自「自主安排」的每日上限设置", "calendar", statusPill(state.persona.mood || "平静", "violet"))}
         <div class="next-action"><span>下一动作</span><strong>${esc(s.next_action || "今日暂无待执行事件")}</strong><p>剩余事件 ${fmt(state.scheduleStats.remaining)} 个 · 已完成 ${fmt(state.scheduleStats.completed)} 个</p></div>
         <div class="quota-list">
           ${quotaRow("评论回复", num(s.comment_replies_today), replyLimit, "pink")}
@@ -2059,7 +2359,7 @@ function renderInterestConfigSection() {
 }
 
 function renderInteraction() {
-  return `${pageHead("INTERACTION", "回复与互动", "把值得回应的内容挑出来，再用明确的频率、冷却和硬上限保护账号。", statusPill(`${fmt(state.stats.filtered_today)} 条已过滤`, "green"))}
+  return `${pageHead("", "回复与互动", "把值得回应的内容挑出来，再用明确的频率、冷却和硬上限保护账号。", statusPill(`${fmt(state.stats.filtered_today)} 条已过滤`, "green"))}
     <div class="two-column">
       ${renderConfigSection("内容筛选", "先做确定性过滤，再执行兴趣判断", ["FILTER_LOW_VALUE_MESSAGES", "FILTER_DUPLICATE_MESSAGES", "FILTER_AD_MESSAGES"], "shield")}
       ${renderConfigSection("回复边界", "概率保留为最后一道节奏控制", ["ENABLE_REPLY", "REPLY_PROBABILITY_PERCENT", "REPLY_COOLDOWN", "POLL_INTERVAL", "REPLY_ALWAYS_UIDS", "ENABLE_SIMILAR_SKIP", "REPLY_SIMILARITY_PERCENT"], "controller")}
@@ -2068,13 +2368,24 @@ function renderInteraction() {
     ${renderConfigSection("回复前自主查询", "一个总开关控制搜索、简介、字幕、热评和视频核查；按已配置能力使用。/bili测试查询 BV号 可只读实测，/bili日志 查询 查看结果。", ["COMMENT_CONTEXT_ENABLED", "COMMENT_CONTEXT_MAX_CALLS"], "search")}
     <div class="two-column">
       ${renderConfigSection("B站私信回复", "先决定回复对象，再设置回复方式与人设补充", ["ENABLE_PRIVATE_MESSAGES", "PRIVATE_MESSAGE_REPLY_SCOPE", "PRIVATE_MESSAGE_REPLY_WHITELIST_UIDS", "PRIVATE_MESSAGE_AUTO_REPLY", "CUSTOM_PRIVATE_MESSAGE_INSTRUCTION"], "user")}
-      ${renderConfigSection("B站私信轮询", "集中管理请求节奏、活跃窗口和单轮处理边界", ["PRIVATE_MESSAGE_POLL_INTERVAL", "PRIVATE_MESSAGE_IDLE_POLL_INTERVAL", "PRIVATE_MESSAGE_ACTIVE_WINDOW", "PRIVATE_MESSAGE_MAX_PER_POLL", "PRIVATE_MESSAGE_MAX_MESSAGE_AGE"], "clock")}
+      ${renderFoldableConfigSection("B站私信轮询", "集中管理请求节奏、活跃窗口和单轮处理边界", "clock", [
+        { title: "轮询节奏", icon: "clock", subtitle: "多久查一次；空闲时可否放慢", keys: ["PRIVATE_MESSAGE_POLL_INTERVAL", "PRIVATE_MESSAGE_IDLE_POLL_INTERVAL", "PRIVATE_MESSAGE_ACTIVE_WINDOW"] },
+        { title: "单轮上限", icon: "controller", subtitle: "一次最多处理几条、多老的消息还算数", keys: ["PRIVATE_MESSAGE_MAX_PER_POLL", "PRIVATE_MESSAGE_MAX_MESSAGE_AGE"] },
+      ], { open: ["轮询节奏"] })}
     </div>
     <div class="two-column">
       ${renderConfigSection("B站私信视频与查询", "收到分享后可看视频、查 UP 主或公开视频，并控制再次分享的冷却", ["PRIVATE_MESSAGE_AUTO_WATCH_VIDEO", "PRIVATE_MESSAGE_BILI_SEARCH_ENABLED", "PRIVATE_MESSAGE_BILI_SEARCH_LIMIT", "BILI_PRIVATE_SHARE_TOOL_ENABLED", "BILI_PRIVATE_SHARE_COOLDOWN"], "search")}
-      ${renderConfigSection("直播间弹幕互动", "进入指定 UP 主直播间，监听公开弹幕并由 Bot 的B站账号参与互动；同时限制发送速度与长度，避免抢话和刷屏", ["ENABLE_LIVE_DANMAKU_REPLY", "LIVE_DANMAKU_ROOM_ID", "LIVE_DANMAKU_POLL_INTERVAL", "LIVE_DANMAKU_REPLY_COOLDOWN", "LIVE_DANMAKU_MAX_PER_MINUTE", "LIVE_DANMAKU_REPLY_MAX_LENGTH", "CUSTOM_LIVE_DANMAKU_INSTRUCTION"], "video")}
+      ${renderFoldableConfigSection("直播间弹幕互动", "进入指定 UP 主直播间，监听公开弹幕并由 Bot 的B站账号参与互动；同时限制发送速度与长度，避免抢话和刷屏", "video", [
+        { title: "总开关与直播间", icon: "controller", subtitle: "进哪个房间、要不要参与", keys: ["ENABLE_LIVE_DANMAKU_REPLY", "LIVE_DANMAKU_ROOM_ID"] },
+        { title: "节奏与上限", icon: "clock", subtitle: "查弹幕的频率、回复冷却与每分钟上限", keys: ["LIVE_DANMAKU_POLL_INTERVAL", "LIVE_DANMAKU_REPLY_COOLDOWN", "LIVE_DANMAKU_MAX_PER_MINUTE"] },
+        { title: "回复内容", icon: "message", subtitle: "弹幕长度与补充提示词", keys: ["LIVE_DANMAKU_REPLY_MAX_LENGTH", "CUSTOM_LIVE_DANMAKU_INSTRUCTION"] },
+      ], { open: ["总开关与直播间"] })}
     </div>
-    ${renderConfigSection("分享解析", "统一管理自动识别、手动触发和视频切片限制", ["BILI_SHARE_PARSE_MODE", "BILI_SHARE_PARSE_MODE_GROUP", "BILI_SHARE_PARSE_MODE_PRIVATE", "ENABLE_BILI_SHARE_PARSE", "BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "BILI_SHARE_PENDING_MAX_AGE", "BILI_SHARE_PARSE_SEND_VIDEO", "BILI_SHARE_PARSE_SEGMENT_SECONDS", "BILI_SHARE_PARSE_MAX_SEGMENTS", "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", "BILI_SHARE_PARSE_COOLDOWN"], "search")}
+    ${renderFoldableConfigSection("分享解析", "统一管理自动识别、手动触发和视频切片限制；按总开关、节奏、切片上限分段", "search", [
+      { title: "总开关与触发方式", icon: "controller", subtitle: "先决定谁能在什么场景下解析链接", keys: ["ENABLE_BILI_SHARE_PARSE", "BILI_SHARE_PARSE_MODE", "BILI_SHARE_PARSE_MODE_GROUP", "BILI_SHARE_PARSE_MODE_PRIVATE", "BILI_SHARE_PARSE_AUTO_TRIGGER_ENABLED", "BILI_SHARE_PARSE_MANUAL_TRIGGER_ENABLED", "BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "BILI_SHARE_PENDING_MAX_AGE"] },
+      { title: "节奏与冷却", icon: "clock", subtitle: "两次解析之间至少间隔多久", keys: ["BILI_SHARE_PARSE_COOLDOWN"] },
+      { title: "视频切片上限", icon: "video", subtitle: "发不发视频、切几段、多大、多高", keys: ["BILI_SHARE_PARSE_SEND_VIDEO", "BILI_SHARE_PARSE_SEGMENT_SECONDS", "BILI_SHARE_PARSE_MAX_SEGMENTS", "BILI_SHARE_PARSE_MAX_VIDEO_MB", "BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT"] },
+    ], { open: ["总开关与触发方式"] })}
     ${renderConfigSection("解析门禁", "按调用方身份限制谁能解析链接；禁用压过允许，管理员始终放行。名单一行一个，可写 QQ 号或 qq:123 / bili:456", ["PARSE_GATE_ENABLE", "PARSE_GATE_BLOCKED", "PARSE_GATE_ALLOWED"], "lock")}
     ${renderConfigSection("看视频详细程度", "三种看视频来源可各自覆盖全局档位；选「跟随全局」即用全局档位（全局 ANALYSIS_DEPTH 在「全部配置 → 视频观看」里改）", ["ANALYSIS_DEPTH_PROACTIVE", "ANALYSIS_DEPTH_SHARE", "ANALYSIS_DEPTH_LOCAL"], "controller")}
     ${renderConfigSection("本地视频", "用户直接发视频文件给她看，默认关闭；关掉「B站视频解析」总开关不影响这一项。超过体积或时长上限只回一句固定提示，具体原因只进日志", ["BILI_LOCAL_VIDEO_ENABLE", "BILI_LOCAL_VIDEO_MAX_MB", "BILI_LOCAL_VIDEO_MAX_MINUTES"], "video")}`;
@@ -2092,7 +2403,7 @@ const EVENT_STYLES = {
 const AUTONOMY_CAPABILITIES = [
   { id: "plan-generation", title: "每日计划编排", icon: "calendar", toggle: "ENABLE_AUTONOMOUS_DAILY_PLAN", description: "决定由模型安排今天的事件，或切换到管理员固定计划。", keys: ["AUTONOMOUS_PLAN_GENERATION_MODE", "AUTONOMOUS_PLAN_AFTER_SLEEP_MINUTES", "AUTONOMOUS_PLAN_GENERATION_TIME", "AUTONOMOUS_PLAN_RETRY_MINUTES", "AUTONOMOUS_PLAN_MAX_RETRIES", "SCHEDULE_PLAN_PROVIDER_ID", "AUTONOMOUS_PROACTIVE_WINDOW_MINUTES", "AUTONOMOUS_PLAN_PROMPT"] },
   { id: "proactive", title: "主动浏览", icon: "play", toggle: "ENABLE_PROACTIVE", description: "在主动浏览时间段内观看视频，并执行受评分阈值保护的互动。", keys: ["PROACTIVE_TIMES_COUNT", "PROACTIVE_VIDEO_COUNT", "PROACTIVE_DAILY_LIMIT", "PROACTIVE_COMMENT_COUNT", "PROACTIVE_COMMENT_DAILY_LIMIT", "VIDEO_VISUAL_ANALYSIS_POLICY", "ENABLE_VIDEO_LONG_TERM_MEMORY", "VIDEO_MEMORY_DETAIL_DAYS", "VIDEO_MEMORY_FADE_DAYS"] },
-  { id: "dynamic", title: "动态发布", icon: "message", toggle: "ENABLE_DYNAMIC", description: "按今日计划生成并发布 B站动态；时间由固定计划或自主计划统一安排。", keys: ["DYNAMIC_TOPICS", "CUSTOM_DYNAMIC_INSTRUCTION"] },
+  { id: "dynamic", title: "动态发布", icon: "message", toggle: "ENABLE_DYNAMIC", description: "按今日计划生成并发布B站动态；时间由固定计划或自主计划统一安排。", keys: ["DYNAMIC_TOPICS", "CUSTOM_DYNAMIC_INSTRUCTION"] },
   { id: "dynamic-watch", title: "关注动态", icon: "search", toggle: "ENABLE_DYNAMIC_WATCH", description: "查看关注用户的新动态图文与视频投稿，触发节奏由统一日程管理。", keys: ["DYNAMIC_WATCH_DAILY_LIMIT", "DYNAMIC_WATCH_SPECIAL_ONLY", "DYNAMIC_WATCH_INCLUDE_VIDEO_POSTS", "DYNAMIC_WATCH_INTEREST_PROMPT"] },
   { id: "special-follow", title: "特别关注", icon: "star", toggle: "SPECIAL_FOLLOW_ENABLED", description: "巡视特别关注用户；不在此处重复设置固定时刻或触发次数。", keys: [] },
   { id: "bangumi", title: "番剧日程", icon: "video", toggle: "ENABLE_BANGUMI", description: "番剧是独立日程，不并入主动浏览；需同时开启番剧功能与主动追番，才会在计划和事件环中出现。", keys: ["BANGUMI_PROACTIVE", "BANGUMI_POOLS", "BANGUMI_EPISODE_COUNT", "BANGUMI_CONTINUE_SCORE", "BANGUMI_DAILY_LIMIT", "BANGUMI_COMMENT", "BANGUMI_AUTO_FOLLOW"] },
@@ -2340,7 +2651,7 @@ function renderAutonomousTemplate(plan, autonomous, events) {
       <div><span>评论 / 私信上限</span><strong>${fmt(plan.reply_cap ?? plan.reply_target)} / ${fmt(plan.private_cap ?? plan.private_target)}</strong><small>只在有真实消息时回复，不要求用完</small></div>
       <div><span>计划来源</span><strong>${plan.generation_status === "error" ? "无新增事件" : "当前模型"}</strong><small>仅保存时更新当天计划</small></div>
     </div>
-    ${renderConfigSection("自主计划提示词", "作为 B站每日安排的附加提示，不会替换 AstrBot 原人设", ["AUTONOMOUS_PLAN_PROMPT"], "star", "", "embedded-section")}
+    ${renderConfigSection("自主计划提示词", "作为B站每日安排的附加提示，不会替换 AstrBot 原人设", ["AUTONOMOUS_PLAN_PROMPT"], "star", "", "embedded-section")}
   </section>`;
 }
 
@@ -2444,7 +2755,7 @@ function renderAutonomy() {
   const upcomingCount = phases.filter((phase) => phase === "upcoming").length;
   const overdueCount = phases.filter((phase) => phase === "overdue").length;
   const invalidCount = phases.filter((phase) => phase === "invalid").length;
-  return `${pageHead("AUTONOMY", "自主与作息", "活跃度只影响已启用能力的事件密度；事件环、计划模板与能力总开关均连接真实配置。", `${button("重新生成今日计划", "regenerate-schedule", "refresh", "primary")}`)}
+  return `${pageHead("", "自主与作息", "活跃度只影响已启用能力的事件密度；事件环、计划模板与能力总开关均连接真实配置。", `${button("重新生成今日计划", "regenerate-schedule", "refresh", "primary")}`)}
     ${renderActivityControl()}
     <section class="schedule-layout">
       <article class="card ring-card">
@@ -2463,7 +2774,7 @@ function renderAutonomy() {
 function renderMemory() {
   const m = state.memory || {};
   const isolation = m.isolation_mode === "safe_share" ? "安全共享" : "平台隔离";
-  return `${pageHead("MEMORY", "记忆与关系", "只展示真实记忆与好感度数据，不用伪造维度掩盖当前关系状态。", button("刷新数据", "refresh-memory", "refresh"))}
+  return `${pageHead("", "记忆与关系", "只展示真实记忆与好感度数据，不用伪造维度掩盖当前关系状态。", button("刷新数据", "refresh-memory", "refresh"))}
     <section class="metrics-grid four">
       ${metricCard("记忆总量", fmt(m.total), "长期记忆记录", "memory-card", "blue")}
       ${metricCard("评论记忆", fmt(m.comment), "来自评论区互动", "message", "pink")}
@@ -2515,7 +2826,7 @@ function refreshToolSummary() {
 function renderSecurity() {
   const isolated = currentValue("BILI_TOOL_ISOLATION_ENABLED") !== false;
   const memoryMode = currentValue("MEMORY_ISOLATION_MODE") || "isolated";
-  return `${pageHead("SECURITY", "安全与工具", "B站外部内容默认是不可信输入；工具、命令和跨平台记忆必须经过显式授权。", button("刷新审计", "refresh-security", "refresh"))}
+  return `${pageHead("", "安全与工具", "B站外部内容默认是不可信输入；工具、命令和跨平台记忆必须经过显式授权。", button("刷新审计", "refresh-security", "refresh"))}
     <section class="security-hero ${isolated ? "is-safe" : "is-risk"}"><span>${icon(isolated ? "lock" : "unlock")}</span><div><small>TOOL ISOLATION</small><h2>${isolated ? "B站端权限已隔离" : "工具隔离已关闭"}</h2><p>${isolated ? "B站评论与私信无法运行 AstrBot/QQ 命令、文件、Shell 或写操作。" : "建议立即重新开启隔离；只读白名单仍由后端硬限制。"}</p></div></section>
     <section class="metrics-grid four">
       ${metricCard("今日安全事件", fmt(state.security.today_total), "过滤、拒绝与审计总数", "shield", "blue")}
@@ -2523,7 +2834,7 @@ function renderSecurity() {
       ${metricCard("工具拒绝", fmt(securityCount(["bili_tool_denied"])), "未授权请求未执行", "lock", "violet")}
       ${metricCard("记忆策略", memoryMode === "safe_share" ? "安全共享" : "平台隔离", "仅向主人侧开放脱敏摘要", "memory-card", "orange")}
     </section>
-    ${renderConfigSection("工具隔离总控", "高风险工具不会因为关闭前端开关而自动获得权限；关闭 LLM 工具会拒绝全部 B站查询、看视频与搜索调用", ["BILI_TOOL_ISOLATION_ENABLED", "ENABLE_LLM_TOOLS", "BILI_ALLOW_SEARCH_TOOLS", "BILI_PROMPT_INJECTION_DEFENSE", "BILI_TOOL_AUDIT_ENABLED"], "shield")}
+    ${renderConfigSection("工具隔离总控", "高风险工具不会因为关闭前端开关而自动获得权限；关闭 LLM 工具会拒绝全部B站查询、看视频与搜索调用", ["BILI_TOOL_ISOLATION_ENABLED", "ENABLE_LLM_TOOLS", "BILI_ALLOW_SEARCH_TOOLS", "BILI_PROMPT_INJECTION_DEFENSE", "BILI_TOOL_AUDIT_ENABLED"], "shield")}
     <section class="card section-card tool-access-card">${sectionHead("B站端私信回复工具", "仅供B站私信收到消息后的回复模型按需查询公开信息；与 QQ/AstrBot 聊天工具分开，不会自动执行", "controller")}${renderToolSummary()}</section>
     <div class="two-column">
       ${renderConfigSection("记忆隔离与安全共享", "默认隔离；开启共享后也只向已绑定主人侧提供脱敏摘要", ["MEMORY_ISOLATION_MODE", "ENABLE_SAFE_CROSS_PLATFORM_MEMORY", "ENABLE_PRIVACY_REDACTION", "MEMORY_BLOCKED_PREFIXES", "MEMORY_BLOCKED_KEYWORDS", "CROSS_PLATFORM_MEMORY_PROMPT"], "memory-card")}
@@ -2535,8 +2846,8 @@ function renderSecurity() {
 function renderAccount() {
   const a = state.account || {};
   const loggedIn = Boolean(a.logged_in);
-  return `${pageHead("ACCOUNT", "账号连接", "连接状态、扫码登录和主人身份设置放在同一个页面，不再混入全部配置。", button("检查账号", "refresh-account", "refresh"))}
-    ${loggedIn ? `<section class="account-hero card"><div class="account-avatar">${a.avatar ? `<img src="${esc(a.avatar)}" alt="${esc(a.name || "B站账号")}" />` : icon("user")}</div><div class="account-copy"><span>CONNECTED</span><h2>${esc(a.name || "B站账号")}</h2><p>UID ${esc(a.uid || "—")} · Lv${fmt(a.level)} · ${a.running ? "后台运行中" : "后台未运行"}</p></div><div class="account-actions">${statusPill("连接正常", "green")}${button("退出账号", "logout", "arrow-left", "danger")}</div></section>` : `<section class="login-layout"><article class="card qr-card">${sectionHead("扫码连接 B站", "二维码由插件实时向B站申请，登录凭据不会显示在页面中", "user")}<div id="qr-box" class="qr-box"><div class="qr-loading"><i></i><span>正在申请二维码…</span></div></div><div class="qr-status"><span class="status-dot"></span><strong id="qr-status">等待生成</strong></div>${button("重新生成二维码", "generate-qr", "refresh", "soft")}</article><article class="card login-help">${sectionHead("连接检查", "如果二维码无法显示，请按顺序排查", "shield")}<ol><li><span>1</span><div><strong>检查网络</strong><p>AstrBot 主机需要能够访问 B站登录接口。</p></div></li><li><span>2</span><div><strong>查看明确错误</strong><p>生成失败原因会直接显示在二维码区域，不再留空。</p></div></li><li><span>3</span><div><strong>扫码确认</strong><p>在 B站客户端完成扫码后还需要点击确认登录。</p></div></li></ol><p class="login-reason">${esc(a.reason || "当前没有有效登录凭据")}</p></article></section>`}
+  return `${pageHead("", "账号连接", "连接状态、扫码登录和主人身份设置放在同一个页面，不再混入全部配置。", button("检查账号", "refresh-account", "refresh"))}
+    ${loggedIn ? `<section class="account-hero card"><div class="account-avatar">${a.avatar ? `<img src="${esc(a.avatar)}" alt="${esc(a.name || "B站账号")}" />` : icon("user")}</div><div class="account-copy"><span>CONNECTED</span><h2>${esc(a.name || "B站账号")}</h2><p>UID ${esc(a.uid || "—")} · Lv${fmt(a.level)} · ${a.running ? "后台运行中" : "后台未运行"}</p></div><div class="account-actions">${statusPill("连接正常", "green")}${button("退出账号", "logout", "arrow-left", "danger")}</div></section>` : `<section class="login-layout"><article class="card qr-card">${sectionHead("扫码连接B站", "二维码由插件实时向B站申请，登录凭据不会显示在页面中", "user")}<div id="qr-box" class="qr-box"><div class="qr-loading"><i></i><span>正在申请二维码…</span></div></div><div class="qr-status"><span class="status-dot"></span><strong id="qr-status">等待生成</strong></div>${button("重新生成二维码", "generate-qr", "refresh", "soft")}</article><article class="card login-help">${sectionHead("连接检查", "如果二维码无法显示，请按顺序排查", "shield")}<ol><li><span>1</span><div><strong>检查网络</strong><p>AstrBot 主机需要能够访问B站登录接口。</p></div></li><li><span>2</span><div><strong>查看明确错误</strong><p>生成失败原因会直接显示在二维码区域，不再留空。</p></div></li><li><span>3</span><div><strong>扫码确认</strong><p>在B站客户端完成扫码后还需要点击确认登录。</p></div></li></ol><p class="login-reason">${esc(a.reason || "当前没有有效登录凭据")}</p></article></section>`}
     ${loggedIn ? `<section class="metrics-grid four">${metricCard("今日评论回复", fmt(a.comment_reply_count), "账号已发送的评论回复", "message", "pink")}${metricCard("今日私信回复", fmt(a.private_reply_count), "账号已发送的私信回复", "user", "violet")}${metricCard("记忆", fmt(a.memory_count), "与当前角色相关", "memory-card", "blue")}${metricCard("好感度总量", fmt(a.affection_total), "所有已记录用户合计", "heart", "orange")}</section>` : ""}
     ${renderConfigSection("主人身份", "用于私信推荐、@主人和安全的跨平台记忆共享校验", ["OWNER_MID", "OWNER_NAME", "OWNER_BILI_NAME"], "heart")}`;
 }
@@ -2608,7 +2919,7 @@ async function loadModelOptions() {
 
 function renderModels() {
   const head = pageHead(
-    "MODELS",
+    "",
     "模型配置",
     "各项功能所使用的模型。候选项来自 AstrBot 中已启用的模型，留空时使用默认模型。",
     button("重新读取", "refresh", "refresh", "soft"),
@@ -2653,10 +2964,16 @@ function renderAppearance() {
   const paletteOptions = Object.entries(FLOW_PALETTES).map(([id, preset]) =>
     `<button class="appearance-option ${appearance.palette === id ? "is-active" : ""}" data-action="appearance-palette" data-value="${id}" type="button"><i class="appearance-swatch" style="background:${preset.swatch}"></i>${esc(preset.label)}</button>`).join("");
 
-  const radiusPreview = Object.entries(RADIUS_PRESETS).map(([id, preset]) =>
-    `<div class="appearance-chip" style="border-radius:${preset.r[3]}px">${preset.r[3]}px</div>`).join("");
+  // 圆角示意块：形状就是该档圆角本身，所以它看起来最像「能点的胶囊」。
+  // 以前它只是 <div>，和上面的选项按钮同形却点不动——同一行里两个长得一样的东西，
+  // 一个有反馈一个没反应。既然形状本来就是它的信息，干脆让它也做真选项：
+  // 与上面的文字胶囊指向同一个 state（appearance.radius），点哪边都行。
+  const radiusPreview = Object.entries(RADIUS_PRESETS).map(([id, preset]) => {
+    const active = appearance.radius === id;
+    return `<button class="appearance-option appearance-chip ${active ? "is-active" : ""}" style="border-radius:${preset.r[3]}px" data-action="appearance-radius" data-value="${id}" type="button" aria-pressed="${active}" aria-label="圆角 ${esc(preset.label)}（${preset.r[3]}px）" title="选择「${esc(preset.label)}」圆角">${preset.r[3]}px</button>`;
+  }).join("");
 
-  return `${pageHead("APPEARANCE", "外观", "圆角、流动背景与低性能模式都在这里直接切，改完立刻生效，只存在这台设备的浏览器里。")}
+  return `${pageHead("", "外观", "圆角、流动背景与低性能模式都在这里直接切，改完立刻生效，只存在这台设备的浏览器里。")}
     <div class="appearance-panel">
       <section class="card">
         <div class="appearance-row">
@@ -2719,16 +3036,16 @@ function renderEnvironmentCard() {
     ? statusPill(`外部命令 ${commandReady}/${commandNames.length}`, commandReady === commandNames.length ? "green" : "orange")
     : statusPill("环境状态读取失败", "red");
   return `<section class="card env-card">
-    ${sectionHead("环境与配置", "跑起来只需要三件事：外部命令、B站 账号、一个能用的模型。下面逐项写明现状和在哪里配。", "settings", summary)}
+    ${sectionHead("环境与配置", "跑起来只需要三件事：外部命令、B站账号、一个能用的模型。下面逐项写明现状和在哪里配。", "settings", summary)}
     <div class="env-group"><h3>外部命令（系统级）</h3><div class="env-grid">${commandRows}</div></div>
     <div class="env-group"><h3>账号与模型（页面内配置）</h3><div class="env-grid">
-      ${row("B站 账号（Cookie）", "账号页扫码登录一次即可长期复用。反复扫码会累积风控，失败先看账号页的排查提示。", accountReady, go("account", "去账号页"))}
+      ${row("B站账号（Cookie）", "账号页扫码登录一次即可长期复用。反复扫码会累积风控，失败先看账号页的排查提示。", accountReady, go("account", "去账号页"))}
       ${modelRows}
     </div></div>
     <div class="env-steps">
       <strong>配置顺序</strong>
       <ol>
-        <li><span>1</span><div><strong>扫码连接 B站 账号</strong><p>在账号页生成二维码，用 B站 客户端确认；凭据只写进本机插件配置，不回显在页面里。</p></div></li>
+        <li><span>1</span><div><strong>扫码连接B站账号</strong><p>在账号页生成二维码，用B站客户端确认；凭据只写进本机插件配置，不回显在页面里。</p></div></li>
         <li><span>2</span><div><strong>选一个主聊天模型</strong><p>模型页里挑 AstrBot 已启用的模型；不选就跟随 AstrBot 默认模型。</p></div></li>
         <li><span>3</span><div><strong>按需补视觉模型与联网搜索</strong><p>这两项是可选增强：不配时看视频退回纯文本、搜索不可用，其他功能不受影响。</p></div></li>
         <li><span>4</span><div><strong>确认三项外部命令都是绿的</strong><p>主动看视频要读画面，必须 yt-dlp + ffmpeg + ffprobe 齐全；缺哪个都会在日志里点名。</p></div></li>
@@ -2737,7 +3054,39 @@ function renderEnvironmentCard() {
   </section>`;
 }
 
-function renderBasics() {
+// 入门引导的重看入口。
+//
+// 引导弹窗里点过「不再弹出」之后，之前唯一的恢复办法是手动删插件数据目录里的
+// onboarding_state.json —— 那等于要求用户去翻文件系统。后端 POST onboarding
+// 只认 dismiss / later（core/webui_bridge.py 的 handle_save_onboarding），没有
+// 「清除已忽略」的 action，所以这个按钮只做前端复位：把弹窗重新显示一次，
+// 不改后端状态、也不影响下次启动是否自动弹。卡片里的小字把这点写明，
+// 不承诺这里做不到的事。
+function renderOnboardingCard() {
+  return `<section class="card section-card">
+    ${sectionHead("入门引导", "三项关键配置的检查清单：扫码登录、主人身份、主动看视频总开关。", "star")}
+    <div class="settings-inline-toggle"><div><strong>重新显示入门引导</strong><small>只在这台设备的当前页面弹出一次，不修改后端的「不再弹出」记录；下次打开控制台时仍按原先的忽略状态判断。</small></div><button class="button soft" data-action="onboarding-reopen" type="button">${icon("star")}重新显示</button></div>
+  </section>`;
+}
+
+// 配置搜索框与结果区分开渲染。
+//
+// 以前每次 input 都 `content.innerHTML = renderBasics()`，把输入框本身也换掉了：
+// 中文输入法正在组字时 DOM 被替换，composition 直接被打断（打到一半的字消失、
+// 候选框错位）。现在输入框留在 DOM 里不动，只替换下面的结果容器；组字期间干脆
+// 不重渲染，组字结束后再刷一次，并给 200ms 的防抖（每个按键都重建几百个字段的
+// DOM 本来也会卡）。
+//
+// 尾部同时给一个「跨页搜索」按钮：快捷键 Ctrl/⌘+K 是给熟手的，鼠标用户需要一个
+// 看得见的入口，否则全局搜索等于不存在。
+function renderSearchBar(options) {
+  const { id, label, value, placeholder, clearAction } = options;
+  return `<section class="settings-search card"><span>${icon("search")}</span><input id="${esc(id)}" type="search" value="${esc(value)}" placeholder="${esc(placeholder)}" aria-label="${esc(label)}" autocomplete="off" spellcheck="false" /><button data-action="${esc(clearAction)}" type="button" ${value ? "" : "hidden"}>清除</button><button data-action="open-config-palette" type="button" aria-label="跨页搜索配置（Ctrl 或 Command 加 K）" title="跨页搜索配置（Ctrl / ⌘ + K）">${icon("search")}跨页搜索</button></section>`;
+}
+
+// 基础设置页的搜索结果区（标题栏、汇总行与折叠分组）。
+// 与 renderBasics 拆开，是为了让搜索时只重建这一块。
+function renderBasicsResults() {
   const assigned = new Set(Object.values(PAGE_KEYS).flat());
   const allEntries = Object.entries(state.schema).filter(([key, field]) => !assigned.has(key) && !field.deprecated);
   const query = state.settingsSearch.trim().toLowerCase();
@@ -2751,11 +3100,7 @@ function renderBasics() {
     const group = groupLabelOf(key);
     (groups[group] = groups[group] || []).push(key);
   });
-  return `${pageHead("FOUNDATION", "基础设置", "这里只保留完成初始化后很少需要调整的人设、模型和高级能力；常用行为已拆到对应页面。")}
-    ${renderEnvironmentCard()}
-    ${renderCacheCard()}
-    <section class="settings-search card"><span>${icon("search")}</span><input id="settings-search" type="search" value="${esc(state.settingsSearch)}" placeholder="搜索配置名称、说明或 KEY" aria-label="搜索基础设置" />${state.settingsSearch ? `<button data-action="clear-settings-search" type="button">清除</button>` : ""}</section>
-    <div class="settings-summary"><span>共 ${allEntries.length} 项长期配置</span><span>当前显示 ${filtered.length} 项</span><span>${state.dirtyKeys.size} 项待保存</span></div>
+  return `<div class="settings-summary"><span>共 ${allEntries.length} 项长期配置</span><span>当前显示 ${filtered.length} 项</span><span>${state.dirtyKeys.size} 项待保存</span></div>
     <div class="accordion-list">${groupNames.map((name, index) => {
       const keys = groups[name];
       if (!keys.length) return "";
@@ -2766,11 +3111,21 @@ function renderBasics() {
     }).join("") || `<div class="card empty-search">${icon("search")}<strong>没有匹配的配置</strong><span>换一个关键词试试。</span></div>`}</div>`;
 }
 
+function renderBasics() {
+  return `${pageHead("", "基础设置", "这里只保留完成初始化后很少需要调整的人设、模型和高级能力；常用行为已拆到对应页面。")}
+    ${renderEnvironmentCard()}
+    ${renderOnboardingCard()}
+    ${renderCacheCard()}
+    ${renderSearchBar({ id: "settings-search", label: "搜索基础设置", value: state.settingsSearch, placeholder: "搜索配置名称、说明或 KEY", clearAction: "clear-settings-search" })}
+    <div id="settings-results">${renderBasicsResults()}</div>`;
+}
 
 
 
 
-function renderAllConfig() {
+
+// 「全部配置」页的搜索结果区，同 renderBasicsResults：拆出来供增量重渲染。
+function renderAllConfigResults() {
   const query = state.allConfigSearch.trim().toLowerCase();
   const entries = Object.entries(state.schema).filter(([, field]) => !field.deprecated);
   const matched = query
@@ -2786,12 +3141,17 @@ function renderAllConfig() {
     const keys = buckets.get(name);
     if (!keys.length) return "";
     const dirty = keys.filter((key) => state.dirtyKeys.has(key)).length;
-    return `<details class="settings-group card" ${query || state.allConfigExpanded ? "open" : ""}><summary><span class="section-icon">${icon(groupIcon(name))}</span><div><strong>${esc(name)}</strong><small>${keys.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(keys)}</div></div></details>`;
+    return `<details class="settings-group card" ${query || state.allConfigExpanded ? "open" : ""}><summary><span class="section-icon">${icon(groupIcon(name))}</span><div><strong>${esc(name)}</strong><small>${keys.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small>${pageHintFor(keys)}</div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(keys)}</div></div></details>`;
   }).join("");
-  return `${pageHead("FULL CONFIG", "全部配置", `插件当前共 ${entries.length} 项配置，按大类折叠在一起；改完统一保存，不用来回切页面。`, state.allConfigExpanded ? button("全部收起", "allconfig-collapse", "arrow-right") : button("全部展开", "allconfig-expand", "menu"))}
-    <section class="settings-search card"><span>${icon("search")}</span><input id="allconfig-search" type="search" value="${esc(state.allConfigSearch)}" placeholder="搜索配置名称、说明或 KEY" aria-label="搜索全部配置" />${state.allConfigSearch ? `<button data-action="clear-allconfig-search" type="button">清除</button>` : ""}</section>
-    <div class="settings-summary"><span>共 ${entries.length} 项配置</span><span>当前显示 ${matched.length} 项</span><span>${state.dirtyKeys.size} 项待保存</span></div>
+  return `<div class="settings-summary"><span>共 ${entries.length} 项配置</span><span>当前显示 ${matched.length} 项</span><span>${state.dirtyKeys.size} 项待保存</span></div>
     <div class="accordion-list">${body || `<div class="card empty-search">${icon("search")}<strong>没有匹配的配置</strong><span>换一个关键词试试。</span></div>`}</div>`;
+}
+
+function renderAllConfig() {
+  const entries = Object.entries(state.schema).filter(([, field]) => !field.deprecated);
+  return `${pageHead("", "全部配置", `插件当前共 ${entries.length} 项配置，按大类折叠在一起；改完统一保存，不用来回切页面。`, state.allConfigExpanded ? button("全部收起", "allconfig-collapse", "arrow-right") : button("全部展开", "allconfig-expand", "menu"))}
+    ${renderSearchBar({ id: "allconfig-search", label: "搜索全部配置", value: state.allConfigSearch, placeholder: "搜索配置名称、说明或 KEY", clearAction: "clear-allconfig-search" })}
+    <div id="allconfig-results">${renderAllConfigResults()}</div>`;
 }
 
 // ── 兴趣画像 ──────────────────────────────────────────────────────────
@@ -2850,7 +3210,7 @@ function renderTasteProfile() {
         ${renderTasteCandidate(candidate)}
       </section>`
     : "";
-  return `${pageHead("TASTE", "兴趣画像",
+  return `${pageHead("", "兴趣画像",
       "这里写的是「打算多看点 / 少看点」，和「看过什么」是两回事。可手改，也可从人设让模型总结一版再决定要不要用。",
       button("从人设总结", "taste-summarize", "lightning"))}
     <section class="card section-card">${sectionHead("影响挑视频", "关掉时画像只保存、不参与挑视频；打开后，下一次刷视频会把画像写进「生成搜索词」的提示词。", "lightning")}
@@ -3587,6 +3947,78 @@ function enhancePage(root = content, options = {}) {
   updateNavIndicator();
 }
 
+// 配置搜索框：只重建结果容器，输入框本身留在 DOM 里。
+//
+// 这是修「搜索打断输入法」的关键：以前每次 input 都替换整个 #content，正在组字的
+// <input> 被一起销毁 —— 中文输入法打到一半的拼音消失、候选框错位、有时整段被吞。
+// 现在：
+//   1) 输入框只在首次渲染时创建，之后一直留在原地，光标与输入法状态都不受影响；
+//   2) 结果容器（#settings-results / #allconfig-results）单独 innerHTML 替换，
+//      替换后重新绑定结果区里的控件；
+//   3) 组字期间（isComposing 或 composing 标志为真）完全不重渲染，
+//      组字结束（compositionend）再刷一次；
+//   4) 200ms 防抖：每按一个键就重建几百个字段的 DOM 也会让打字掉帧。
+const CONFIG_SEARCH_DEBOUNCE = 200;
+
+// 重建某个搜索结果容器并重新绑定它内部的控件。
+//
+// 输入框不在这个容器里，所以替换它不会动到输入法状态。容器里是完整的配置控件
+// （开关、数字步进、时间列表、密钥显隐按钮），必须按容器范围重新挂一遍监听，
+// 否则新渲染出来的控件点了不动。搜索输入与「清除」按钮两条路径都走这里，
+// 避免只重渲染不重绑。
+function repaintSearchResults(container, render) {
+  if (!container) return;
+  container.innerHTML = render();
+  bindConfigControls(container);
+  bindStepperControls(container);
+  container.querySelectorAll("[data-action]").forEach((node) => {
+    node.addEventListener("click", () => {
+      handleAction(node.dataset.action, node).catch((error) => {
+        toast("操作未完成", error?.message || "请检查插件日志后重试", "error");
+      });
+    });
+  });
+}
+
+function bindConfigSearch() {
+  const specs = [
+    { inputId: "settings-search", resultsId: "settings-results", key: "settingsSearch", render: renderBasicsResults },
+    { inputId: "allconfig-search", resultsId: "allconfig-results", key: "allConfigSearch", render: renderAllConfigResults },
+  ];
+  for (const spec of specs) {
+    const input = content.querySelector(`#${spec.inputId}`);
+    if (!input) continue;
+    const clearButton = input.parentElement?.querySelector('[data-action^="clear-"]');
+    let composing = false;
+    let timer = 0;
+
+    const paint = () => repaintSearchResults(content.querySelector(`#${spec.resultsId}`), spec.render);
+    const schedule = (immediate = false) => {
+      window.clearTimeout(timer);
+      if (composing) return; // 组字期间不动 DOM
+      if (immediate) {
+        paint();
+        return;
+      }
+      timer = window.setTimeout(paint, CONFIG_SEARCH_DEBOUNCE);
+    };
+
+    input.addEventListener("compositionstart", () => { composing = true; window.clearTimeout(timer); });
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      state[spec.key] = input.value;
+      schedule(true);
+    });
+    input.addEventListener("input", (event) => {
+      state[spec.key] = input.value;
+      // 「清除」按钮随内容出现/消失，但它是输入框的兄弟节点，改 hidden 不会破坏输入法
+      if (clearButton) clearButton.hidden = !input.value;
+      if (event.isComposing || composing) return;
+      schedule();
+    });
+  }
+}
+
 function bindContent() {
   bindConfigControls();
   if (state.currentPage === "autonomy") bindRingInteractions();
@@ -3669,26 +4101,7 @@ function bindContent() {
     setDraft(key, normalizeTimes(values));
     renderCurrentPage();
   }));
-  const search = content.querySelector("#settings-search");
-  if (search) search.addEventListener("input", () => {
-    state.settingsSearch = search.value;
-    const position = search.selectionStart;
-    content.innerHTML = renderBasics();
-    bindContent();
-    const next = content.querySelector("#settings-search");
-    next?.focus();
-    next?.setSelectionRange(position, position);
-  });
-  const allConfigSearch = content.querySelector("#allconfig-search");
-  if (allConfigSearch) allConfigSearch.addEventListener("input", () => {
-    state.allConfigSearch = allConfigSearch.value;
-    const position = allConfigSearch.selectionStart;
-    content.innerHTML = renderAllConfig();
-    bindContent();
-    const next = content.querySelector("#allconfig-search");
-    next?.focus();
-    next?.setSelectionRange(position, position);
-  });
+  bindConfigSearch();
   if (state.currentPage === "account" && !state.account?.logged_in) generateQr();
   const firstVisit = !state.countUpsPlayed.has(state.currentPage);
   state.countUpsPlayed.add(state.currentPage);
@@ -3748,10 +4161,36 @@ async function handleAction(action, source = null) {
     saveAppearance();
     renderCurrentPage();
     return;
-  }  if (action === "clear-settings-search") { state.settingsSearch = ""; renderCurrentPage(); return; }
+  }  if (action === "clear-settings-search") {
+    state.settingsSearch = "";
+    const input = content.querySelector("#settings-search");
+    if (input) {
+      input.value = "";
+      input.parentElement?.querySelector('[data-action="clear-settings-search"]')?.setAttribute("hidden", "");
+      input.focus();
+    }
+    const results = content.querySelector("#settings-results");
+    if (results) repaintSearchResults(results, renderBasicsResults);
+    else renderCurrentPage();
+    return;
+  }
+  if (action === "onboarding-reopen") return reopenOnboarding();
+  if (action === "open-config-palette") { openCommandPalette(); return; }
   if (action === "allconfig-expand") { state.allConfigExpanded = true; renderCurrentPage(); return; }
   if (action === "allconfig-collapse") { state.allConfigExpanded = false; renderCurrentPage(); return; }
-  if (action === "clear-allconfig-search") { state.allConfigSearch = ""; renderCurrentPage(); return; }
+  if (action === "clear-allconfig-search") {
+    state.allConfigSearch = "";
+    const input = content.querySelector("#allconfig-search");
+    if (input) {
+      input.value = "";
+      input.parentElement?.querySelector('[data-action="clear-allconfig-search"]')?.setAttribute("hidden", "");
+      input.focus();
+    }
+    const results = content.querySelector("#allconfig-results");
+    if (results) repaintSearchResults(results, renderAllConfigResults);
+    else renderCurrentPage();
+    return;
+  }
   if (action === "taste-add") return tasteAdd(source);
   if (action === "taste-remove") return tasteRemove(source);
   if (action === "taste-save") return tasteSave();
@@ -3822,7 +4261,7 @@ async function handleAction(action, source = null) {
     return;
   }
   if (action === "logout") {
-    const ok = await confirmModal("退出 B站账号", "退出后会清空插件保存的登录凭据，需要重新扫码才能继续自动互动。", "退出账号", true);
+    const ok = await confirmModal("退出B站账号", "退出后会清空插件保存的登录凭据，需要重新扫码才能继续自动互动。", "退出账号", true);
     if (!ok) return;
     await apiPost("account/logout", {});
     state.account = await apiGet("account/info");
@@ -3831,14 +4270,151 @@ async function handleAction(action, source = null) {
   }
 }
 
+/* ── 全局配置搜索（Ctrl/Cmd+K 或 /） ───────────────────────────────────
+   F6 说的「三处配置重叠、无全局搜索」：同一批键在总览、自主与作息、基础设置、
+   全部配置里都能改，但没有任何地方能一次搜到「这个开关到底在哪」。三个页面一个
+   都没删（它们各自还有页面级信息），改的是补一条横跨全配置的检索：输入关键词，
+   直接列出匹配项、它所在的功能页，点一条就跳过去并高亮那一项。
+   与页面内的搜索框分工：页面内搜索过滤「这一页的字段」，这里是「跨页找字段」。 */
+
+const PALETTE_LIMIT = 40;
+// 命中高亮用的短暂描边，靠 data- 标记 + CSS 令牌，不新增视觉语言。
+let paletteHighlightTimer = 0;
+
+function paletteMatches(query) {
+  const q = String(query || "").trim().toLowerCase();
+  const entries = Object.entries(state.schema).filter(([, field]) => !field.deprecated);
+  if (!q) return [];
+  const scored = [];
+  for (const [key, field] of entries) {
+    const label = descriptionMeta(field).label;
+    const haystack = `${key} ${label} ${field.description || ""} ${field.hint || ""}`.toLowerCase();
+    if (!haystack.includes(q)) continue;
+    // 排序：标签开头命中 > 标签命中 > KEY 命中 > 其它（描述/提示里命中）
+    const lowerLabel = label.toLowerCase();
+    const score = lowerLabel.startsWith(q) ? 0 : lowerLabel.includes(q) ? 1 : key.toLowerCase().includes(q) ? 2 : 3;
+    scored.push({ key, label, group: descriptionMeta(field).group, pages: pagesEditingKey(key), score });
+  }
+  scored.sort((a, b) => a.score - b.score || a.label.localeCompare(b.label, "zh-CN"));
+  return scored.slice(0, PALETTE_LIMIT);
+}
+
+// 跳到某个配置项：切到它的真源页面，展开所在分组，滚动到并短暂高亮。
+async function jumpToConfigKey(key) {
+  const page = canonicalPageForKey(key) || "basics";
+  if (state.mode === "extension") leaveExtension();
+  if (state.currentPage !== page) await navigate(page);
+  // 落到「全部配置」以外的页面时，该键可能因为页面数据未就绪还没渲染出来，
+  // 用一帧的余裕等 DOM 落地，再找不到才退到「全部配置」兜底。
+  await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+  let control = content.querySelector(`[data-config-key="${key}"]`);
+  if (!control && page !== "allconfig") {
+    await navigate("allconfig");
+    state.allConfigSearch = "";
+    await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+    renderCurrentPage();
+    control = content.querySelector(`[data-config-key="${key}"]`);
+  }
+  if (!control) {
+    toast("这一项没找到", "它可能已被当前版本下线；可在「全部配置」里按名称再搜一次", "error");
+    return;
+  }
+  // 折叠着的 details 里滚过去是看不见的，先把所有祖先 details 打开
+  let ancestor = control.closest("details");
+  while (ancestor) {
+    ancestor.open = true;
+    ancestor = ancestor.parentElement?.closest("details") || null;
+  }
+  const field = control.closest(".config-field");
+  if (field && typeof field.scrollIntoView === "function") field.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  const target = field || control;
+  // 高亮写成内联样式而不是新类名：design/*.css 不归本次改动负责，
+  // 而且这里用的正是全站焦点环那套令牌（--accent + 2px 偏移），不引入新视觉语言。
+  const previousOutline = target.style.outline;
+  const previousOffset = target.style.outlineOffset;
+  const previousRadius = target.style.borderRadius;
+  target.style.outline = "2px solid var(--accent)";
+  target.style.outlineOffset = "3px";
+  target.style.borderRadius = "var(--r-sm)";
+  control.focus?.({ preventScroll: true });
+  window.clearTimeout(paletteHighlightTimer);
+  paletteHighlightTimer = window.setTimeout(() => {
+    target.style.outline = previousOutline;
+    target.style.outlineOffset = previousOffset;
+    target.style.borderRadius = previousRadius;
+  }, 2200);
+  toast("已定位", `${fieldLabelOf(key)}：真源在「${NAV_PAGE_TITLES[page] || page}」`);
+}
+
+function closeCommandPalette(release) {
+  const backdrop = modalRoot.querySelector("[data-palette-backdrop]");
+  const finish = () => {
+    try { release?.(); } catch { /* 已释放 */ }
+    popScrollLock();
+    if (backdrop && backdrop.isConnected) modalRoot.innerHTML = "";
+  };
+  if (!backdrop) { finish(); return; }
+  backdrop.classList.add("is-closing");
+  window.setTimeout(finish, 190);
+}
+
+function openCommandPalette() {
+  if (state.mode === "extension") return; // 扩展模式没有宿主配置可搜
+  if (modalRoot.childElementCount) return; // 已有弹层在前，不叠
+  const returnFocus = document.activeElement;
+  modalRoot.innerHTML = `<div class="modal-backdrop tool-picker-backdrop" data-palette-backdrop><div class="modal tool-modal" role="dialog" aria-modal="true" aria-labelledby="palette-title"><div class="tool-modal-head"><span class="modal-icon">${icon("search")}</span><div><h2 id="palette-title">搜索配置项</h2><p>跨所有页面按名称、KEY、说明检索。选中一条会切到它所在的页面并高亮该项；同一项在多个页面可改时，跳到最常用的那页。</p></div><button class="modal-close" data-palette-close type="button" aria-label="关闭">×</button></div><label class="tool-search">${icon("search")}<input id="palette-input" type="search" placeholder="例如：回复概率 / REPLY_COOLDOWN / 冷却" autocomplete="off" spellcheck="false" /></label><div class="tool-modal-list" id="palette-list"></div><div class="tool-modal-actions"><span>Ctrl / ⌘ + K 随时呼出 · Esc 关闭</span><div><button class="button soft" data-palette-close type="button">关闭</button></div></div></div></div>`;
+  const backdrop = modalRoot.querySelector("[data-palette-backdrop]");
+  pushScrollLock();
+  const release = trapFocus(modalRoot, { returnFocus, initial: modalRoot.querySelector("#palette-input") });
+  const input = modalRoot.querySelector("#palette-input");
+  const list = modalRoot.querySelector("#palette-list");
+
+  const render = () => {
+    const items = paletteMatches(input?.value);
+    if (!items.length) {
+      list.innerHTML = input?.value
+        ? `<div class="empty-search">${icon("search")}<strong>没有匹配的配置项</strong><span>换个说法，或直接输入配置 KEY。</span></div>`
+        : `<div class="empty-search">${icon("search")}<strong>开始输入就搜</strong><span>${Object.keys(state.schema).length} 项配置，跨全部页面检索。</span></div>`;
+      return;
+    }
+    list.innerHTML = items.map((item) => {
+      const pages = item.pages.filter((page) => page !== "allconfig");
+      const where = pages.length
+        ? pages.map((page) => `<span>${esc(NAV_PAGE_TITLES[page] || page)}</span>`).join("")
+        : `<span>仅全部配置</span>`;
+      return `<button class="tool-option palette-option" data-palette-key="${esc(item.key)}" type="button" style="text-align:left;width:100%"><span class="tool-check">${icon("arrow-right")}</span><span class="tool-option-copy"><strong>${esc(item.label)}</strong><p>${esc(item.group)} · ${esc(item.key)}</p><small>${where}</small></span></button>`;
+    }).join("");
+    list.querySelectorAll("[data-palette-key]").forEach((node) => {
+      node.addEventListener("click", () => {
+        const key = node.dataset.paletteKey;
+        closeCommandPalette(release);
+        window.setTimeout(() => { jumpToConfigKey(key); }, 60);
+      });
+    });
+  };
+
+  input?.addEventListener("input", render);
+  input?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const first = list.querySelector("[data-palette-key]");
+      if (first) first.click();
+    }
+  });
+  modalRoot.querySelectorAll("[data-palette-close]").forEach((node) => node.addEventListener("click", () => closeCommandPalette(release)));
+  backdrop?.addEventListener("click", (event) => { if (event.target === event.currentTarget) closeCommandPalette(release); });
+  render();
+  requestAnimationFrame(() => backdrop?.classList.add("is-visible"));
+  input?.focus();
+}
+
 async function refreshAndRender(page, message) {
   try {
     await refreshPageData(page);
     renderSidebar();
     renderCurrentPage();
     toast(message);
-  } catch (error) {
-    toast("读取失败", error.message || "请稍后重试", "error");
+  } catch (error) {    toast("读取失败", error.message || "请稍后重试", "error");
   }
 }
 
@@ -3858,6 +4434,42 @@ async function refreshCurrent() {
   }
 }
 
+// 并发保存检测（F20）。
+//
+// 先查了后端：GET config 只回 key→value，POST config 回 {saved, skipped}，
+// core/webui_bridge.py 的 handle_save_config 直接整批覆盖 plugin.config，
+// 既没有 version/updated_at，也没有 If-Match 之类的条件写。所以真乐观并发
+// 没有落点。退而求其次：保存前重新 GET 一次配置，和「本次编辑开始时读到的基线」
+// （state.config）逐键比对。只要其中一个脏键的远端值已经和基线不同，说明刷新
+// 间隔里有人（另一个标签页、AstrBot 后台面板、直接改配置文件）动过它，交给用户
+// 决定覆盖还是放弃。没被改过的键照旧直接写，不会因为无关字段变动而打断。
+//
+// 已知局限（写进报告，不在这里假装解决）：
+//   - 检测发生在保存动作之前，GET 与 POST 之间的窗口仍然可以被抢先写入；
+//   - 只比对本页脏键，别人改了别的键不会被发现（那些键本来也不会被这次保存覆盖）。
+// 真要根治需要后端在 GET config 里下发版本号（例如 config_mtime 或递增 revision），
+// 并让 POST config 接受「期望版本」不匹配就 409。
+function concurrentConflictKeys(remote, keys) {
+  return keys.filter((key) => {
+    if (!Object.prototype.hasOwnProperty.call(remote, key)) return false;
+    return JSON.stringify(remote[key]) !== JSON.stringify(state.config[key]);
+  });
+}
+
+async function checkRemoteBaseline(keys) {
+  let remote;
+  try {
+    remote = await apiGet("config");
+  } catch (error) {
+    // 读不到就当没变化：既然写都可能失败，先让真正的那次保存去报错，
+    // 不要用一个次要的检查把用户挡在门外。
+    console.debug("[bilibot] config baseline read failed", error);
+    return { checked: false, conflicts: [] };
+  }
+  if (!remote || typeof remote !== "object") return { checked: false, conflicts: [] };
+  return { checked: true, conflicts: concurrentConflictKeys(remote, keys) };
+}
+
 async function saveDraft() {
   const keys = [...state.dirtyKeys];
   const scheduleNeedsSave = state.scheduleDirty;
@@ -3869,6 +4481,31 @@ async function saveDraft() {
   updateSaveDock();
   try {
     if (keys.length) {
+      // 写之前先确认没人在这期间改过同一批键。确认框是「保存」路径上的闸门，
+      // 放行后照常覆盖——用户已经知道会发生什么。
+      const baseline = await checkRemoteBaseline(keys);
+      if (baseline.conflicts.length) {
+        const shown = baseline.conflicts.slice(0, 3).map(fieldLabelOf).join("、");
+        const extra = baseline.conflicts.length > 3 ? ` 等 ${baseline.conflicts.length} 项` : "";
+        const ok = await confirmModal(
+          "这些配置已在他处修改",
+          `${shown}${extra} 在本次编辑期间被别处改过了（可能是另一个标签页、AstrBot 后台或直接改了配置文件）。继续保存会用当前页面的值覆盖那些修改。`,
+          "仍然覆盖保存",
+          true,
+        );
+        if (!ok) {
+          state.isSaving = false;
+          updateSaveDock();
+          toast("已取消保存", "未写入任何修改；可先刷新页面读取最新值", "error");
+          return;
+        }
+        // 用户选择覆盖：把基线更新为远端现值，避免下一次保存又弹同一个提示
+        try {
+          const remote = await apiGet("config");
+          if (remote && typeof remote === "object") state.config = { ...state.config, ...remote };
+        } catch { /* 读不到就保持原基线，下次仍会提示 */ }
+        Object.assign(state.draft, body);
+      }
       await apiPost("config", body);
       Object.assign(state.config, body);
       Object.assign(mock.config, body);
@@ -3934,14 +4571,32 @@ async function saveDraft() {
       const firstControl = document.querySelector(`[data-config-key="${firstKey}"]`);
       if (firstControl && typeof firstControl.scrollIntoView === "function") firstControl.scrollIntoView({ block: "center", behavior: "smooth" });
       const extra = fieldErrors.length > 1 ? `，另有 ${fieldErrors.length - 1} 项` : "";
-      toast("保存失败", `${firstKey}：${fieldErrors[0].message || "值不合法"}${extra}`, "error");
+      // 报错回显用字段中文名，不回显 KEY：界面上根本没有 KEY 这个词，用户看到了
+      // 也不知道该去改哪一行。label 取不到（schema 没下发 / 该键已下线）时才退回 KEY。
+      toast("保存失败", `${fieldLabelOf(firstKey)}：${fieldErrors[0].message || "值不合法"}${extra}`, "error");
     } else {
       toast("保存失败", error.message || "请检查输入值", "error");
     }
   }
 }
 
-function discardDraft() {
+// 「放弃」是不可撤销的：它把草稿整体丢回上次保存的状态，没有撤回入口，
+// 所以先确认。提示里要写清会影响多少项——只写「确定放弃？」时，用户无法判断
+// 自己会丢掉三条还是三十条改动。
+async function discardDraft() {
+  const pending = state.dirtyKeys.size + (state.scheduleDirty ? 1 : 0);
+  if (!pending) return;
+  const detail = [
+    state.dirtyKeys.size ? `${state.dirtyKeys.size} 项配置改动` : "",
+    state.scheduleDirty ? "事件环改动" : "",
+  ].filter(Boolean).join("、");
+  const ok = await confirmModal(
+    "放弃未保存的修改",
+    `将丢弃 ${pending} 项未保存的改动（${detail}），恢复到上次保存的状态。此操作无法撤销。`,
+    "放弃修改",
+    true,
+  );
+  if (!ok) return;
   state.draft = structuredClone(state.config);
   state.dirtyKeys.clear();
   state.schedule = structuredClone(state.scheduleOriginal);
@@ -3950,7 +4605,7 @@ function discardDraft() {
   updateSaveDock();
   renderSidebar();
   renderCurrentPage();
-  toast("已放弃修改", "配置与事件环已恢复为上次保存状态");
+  toast("已放弃修改", `已丢弃 ${pending} 项改动，配置与事件环恢复为上次保存状态`);
 }
 
 
@@ -3979,8 +4634,8 @@ function renderToolPickerModal() {
     const haystack = `${tool.label || ""} ${tool.name || ""} ${tool.description || ""} ${tool.origin_name || ""}`.toLowerCase();
     return `<label class="tool-option ${checked ? "is-selected" : ""} ${enabled ? "" : "is-disabled"}" data-tool-option data-tool-search="${esc(haystack)}"><input data-tool-name="${esc(tool.name)}" type="checkbox" ${checked ? "checked" : ""} ${enabled ? "" : "disabled"}/><span class="tool-check">${icon(checked ? "unlock" : "lock")}</span><span class="tool-option-copy"><strong>${esc(tool.label || tool.name)}</strong><p>${esc(tool.description || "暂无说明")}</p><small>${esc(tool.reason || (enabled ? "只读安全能力" : "未适配"))}</small></span><span class="tool-state">${enabled ? (checked ? "已选择" : "可选择") : "不可用"}</span></label>`;
   };
-  const unavailableSummary = unavailableTools.length ? `<details class="tool-unavailable" data-tool-unavailable><summary><span>${icon("lock")}其他已注册工具（不可加入 B站只读白名单）</span><b>${unavailableTools.length} 项</b></summary><p>这些工具来自 AstrBot 内置工具、其他插件或 MCP；它们不是 B站只读适配器，因此不会进入白名单，也不会被 B站评论/私信上下文调用。</p><div class="tool-unavailable-list">${unavailableTools.slice(0, 80).map((tool) => `<span><strong>${esc(tool.label || tool.name)}</strong><small>${esc(tool.reason || "未提供 B站只读适配器")}</small></span>`).join("")}</div></details>` : "";
-  modalRoot.innerHTML = `<div class="modal-backdrop tool-picker-backdrop" data-modal-backdrop><div class="modal tool-modal" role="dialog" aria-modal="true" aria-labelledby="tool-modal-title"><div class="tool-modal-head"><span class="modal-icon">${icon("controller")}</span><div><h2 id="tool-modal-title">选择 B站端私信回复工具</h2><p>仅当B站私信用户提出查询请求时，私信回复模型才可调用已勾选工具；这里不控制 QQ/AstrBot 聊天工具。其他注册工具仅作说明，不会出现在可选白名单中。</p></div><button class="modal-close" data-tool-close type="button" aria-label="关闭">×</button></div><label class="tool-search">${icon("search")}<input id="tool-search-input" type="search" value="" placeholder="搜索 B站只读工具" /></label><div class="tool-modal-list">${[...groups.entries()].map(([group, items], index) => `<details class="tool-group" data-tool-group ${index < 2 ? "open" : ""}><summary><div><strong>${esc(group)}</strong><span data-group-count>${items.length} 项</span></div>${icon("arrow-right")}</summary><div class="tool-group-body">${items.map(optionHtml).join("")}</div></details>`).join("") || `<div class="empty-search">${icon("search")}<strong>当前没有可用的 B站只读适配器</strong><span>这不影响普通评论和私信处理。</span></div>`}<div class="empty-search tool-search-empty" hidden>${icon("search")}<strong>没有匹配工具</strong><span>换一个关键词试试。</span></div>${unavailableSummary}</div><div class="tool-modal-actions"><span>已选择 <b data-tool-selected-count>${state.toolPickerSelection.size}</b> 项</span><div><button class="button soft" data-tool-close type="button">取消</button><button class="button primary" data-tool-confirm type="button">${icon("save")}确认选择</button></div></div></div></div>`;
+  const unavailableSummary = unavailableTools.length ? `<details class="tool-unavailable" data-tool-unavailable><summary><span>${icon("lock")}其他已注册工具（不可加入B站只读白名单）</span><b>${unavailableTools.length} 项</b></summary><p>这些工具来自 AstrBot 内置工具、其他插件或 MCP；它们不是B站只读适配器，因此不会进入白名单，也不会被B站评论/私信上下文调用。</p><div class="tool-unavailable-list">${unavailableTools.slice(0, 80).map((tool) => `<span><strong>${esc(tool.label || tool.name)}</strong><small>${esc(tool.reason || "未提供B站只读适配器")}</small></span>`).join("")}</div></details>` : "";
+  modalRoot.innerHTML = `<div class="modal-backdrop tool-picker-backdrop" data-modal-backdrop><div class="modal tool-modal" role="dialog" aria-modal="true" aria-labelledby="tool-modal-title"><div class="tool-modal-head"><span class="modal-icon">${icon("controller")}</span><div><h2 id="tool-modal-title">选择B站端私信回复工具</h2><p>仅当B站私信用户提出查询请求时，私信回复模型才可调用已勾选工具；这里不控制 QQ/AstrBot 聊天工具。其他注册工具仅作说明，不会出现在可选白名单中。</p></div><button class="modal-close" data-tool-close type="button" aria-label="关闭">×</button></div><label class="tool-search">${icon("search")}<input id="tool-search-input" type="search" value="" placeholder="搜索B站只读工具" /></label><div class="tool-modal-list">${[...groups.entries()].map(([group, items], index) => `<details class="tool-group" data-tool-group ${index < 2 ? "open" : ""}><summary><div><strong>${esc(group)}</strong><span data-group-count>${items.length} 项</span></div>${icon("arrow-right")}</summary><div class="tool-group-body">${items.map(optionHtml).join("")}</div></details>`).join("") || `<div class="empty-search">${icon("search")}<strong>当前没有可用的B站只读适配器</strong><span>这不影响普通评论和私信处理。</span></div>`}<div class="empty-search tool-search-empty" hidden>${icon("search")}<strong>没有匹配工具</strong><span>换一个关键词试试。</span></div>${unavailableSummary}</div><div class="tool-modal-actions"><span>已选择 <b data-tool-selected-count>${state.toolPickerSelection.size}</b> 项</span><div><button class="button soft" data-tool-close type="button">取消</button><button class="button primary" data-tool-confirm type="button">${icon("save")}确认选择</button></div></div></div></div>`;
   const backdrop = modalRoot.querySelector(".tool-picker-backdrop");
   const returnFocus = document.activeElement;
   pushScrollLock();
@@ -4042,8 +4697,8 @@ function renderToolPickerModal() {
 }
 
 const ONBOARDING_STEPS = [
-  { key: "login", label: "扫码登录 Bot 的 B站 账号", hint: "QQ 里发 /bili登录，扫码后发 /bili确认" },
-  { key: "owner", label: "填主人的 B站 UID 与昵称", hint: "OWNER_MID / OWNER_BILI_NAME，评论区 @ 你靠这两项" },
+  { key: "login", label: "扫码登录 Bot 的B站账号", hint: "QQ 里发 /bili登录，扫码后发 /bili确认" },
+  { key: "owner", label: "填主人的B站 UID 与昵称", hint: "OWNER_MID / OWNER_BILI_NAME，评论区 @ 你靠这两项" },
   { key: "proactive", label: "打开主动看视频总开关", hint: "ENABLE_PROACTIVE，默认是关的" },
 ];
 
@@ -4059,22 +4714,49 @@ async function maybeShowOnboarding() {
   }
 }
 
-function showOnboarding(completed) {
+// 引导弹窗：与 confirmModal / openModePicker 用同一套浮层规矩。
+//
+// 之前这里是唯一没接 trapFocus 的弹层：Tab 会跑到弹窗后面的页面上，Esc 也不关
+// （全局 Esc 只往 .modal-backdrop 派发 click，而这个弹窗没绑遮罩 click），
+// 关掉后焦点还留在被移除的节点上，直接掉回 <body>。三点一起补齐。
+// 除了启动时自动弹，基础设置页还有一个「重新显示入门引导」按钮会调到这里；
+// 参数决定「不再弹出」是否可用（entry 为 true 时说明是用户主动打开的）。
+function showOnboarding(completed, options = {}) {
+  const manual = Boolean(options.manual);
   const rows = ONBOARDING_STEPS.map((step, index) => {
     const done = Boolean(completed[step.key]);
     return `<li class="onboarding-step${done ? " is-done" : ""}"><span class="onboarding-index">${done ? "✓" : index + 1}</span><div><strong>${esc(step.label)}</strong><small>${esc(step.hint)}</small></div></li>`;
   }).join("");
-  modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title"><span class="modal-icon">${icon("star")}</span><h2 id="onboarding-title">先配这几项就能用了</h2><p class="onboarding-intro">完成下面三项，它才会真的出去刷；其余设置之后再调也没关系。</p><ol class="onboarding-steps">${rows}</ol><div class="modal-actions"><button class="button soft" data-onboarding-later type="button">稍后</button><button class="button primary" data-onboarding-goto="account" type="button">去账号页</button></div><div class="onboarding-footer"><button class="button plain" data-onboarding-goto="allconfig" type="button">去全部配置</button><button class="button plain" data-onboarding-dismiss type="button">不再弹出</button></div></div></div>`;
+  const dismissFoot = manual
+    ? `<button class="button plain" data-onboarding-goto="allconfig" type="button">去全部配置</button><button class="button plain" data-onboarding-close type="button">关闭</button>`
+    : `<button class="button plain" data-onboarding-goto="allconfig" type="button">去全部配置</button><button class="button plain" data-onboarding-dismiss type="button">不再弹出</button>`;
+  modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title"><span class="modal-icon">${icon("star")}</span><h2 id="onboarding-title">先配这几项就能用了</h2><p class="onboarding-intro">完成下面三项，它才会真的出去刷；其余设置之后再调也没关系。</p><ol class="onboarding-steps">${rows}</ol><div class="modal-actions"><button class="button soft" data-onboarding-later type="button">稍后</button><button class="button primary" data-onboarding-goto="account" type="button">去账号页</button></div><div class="onboarding-footer">${dismissFoot}</div></div></div>`;
   const backdrop = modalRoot.querySelector(".modal-backdrop");
+  const returnFocus = document.activeElement;
   window.requestAnimationFrame(() => backdrop?.classList.add("is-visible"));
   pushScrollLock();
-  const close = () => { popScrollLock(); modalRoot.innerHTML = ""; };
+  const release = trapFocus(modalRoot, { returnFocus, initial: modalRoot.querySelector("[data-onboarding-goto]") });
+  const close = () => {
+    release();
+    popScrollLock();
+    if (!backdrop) {
+      modalRoot.innerHTML = "";
+      return;
+    }
+    backdrop.classList.add("is-closing");
+    window.setTimeout(() => {
+      if (backdrop.isConnected) modalRoot.innerHTML = "";
+    }, 200);
+  };
   modalRoot.querySelector("[data-onboarding-later]")?.addEventListener("click", close);
+  modalRoot.querySelector("[data-onboarding-close]")?.addEventListener("click", close);
+  // 全局 Escape 会往遮罩派发 click，所以绑遮罩 click 就等于同时接上了 Esc
+  backdrop?.addEventListener("click", (event) => { if (event.target === event.currentTarget) close(); });
   modalRoot.querySelector("[data-onboarding-dismiss]")?.addEventListener("click", async () => {
     close();
     try {
       await apiPost("onboarding", { action: "dismiss" });
-      toast("已设为不再弹出", "想恢复的话，删掉插件数据目录里的 onboarding_state.json");
+      toast("已设为不再弹出", "想再看一次：基础设置页 →「入门引导」→ 重新显示入门引导");
     } catch (error) {
       toast("没记住", error.message || "下次仍会弹出", "error");
     }
@@ -4085,6 +4767,25 @@ function showOnboarding(completed) {
       navigate(node.dataset.onboardingGoto);
     });
   });
+}
+
+// F21：关掉引导后 UI 里没有回来的路。
+//
+// 后端 POST onboarding 只认 dismiss / later（core/webui_bridge.py:709），没有
+// 「清除已忽略」这一类 action，所以这里不伪造后端行为：按钮只把弹窗重新显示出来，
+// 不改 onboarding_state.json，也不影响下次启动是否自动弹。按钮旁的小字如实写明。
+async function reopenOnboarding() {
+  let completed = {};
+  if (!isPreview) {
+    try {
+      const data = await apiGet("onboarding");
+      completed = data?.completed || {};
+    } catch (error) {
+      // 读不到完成度不影响看引导本身，退化成「全部未完成」
+      console.debug("[bilibot] onboarding state unavailable", error);
+    }
+  }
+  showOnboarding(completed, { manual: true });
 }
 
 function confirmModal(title, message, confirmText, danger = false) {
@@ -4124,7 +4825,7 @@ async function generateQr() {
   stopQrPoll();
   box.className = "qr-box is-loading";
   box.innerHTML = `<div class="qr-loading"><i></i><span>正在申请二维码…</span></div>`;
-  status.textContent = "正在连接 B站登录服务";
+  status.textContent = "正在连接B站登录服务";
   try {
     const data = await apiGet("account/qr/generate");
     box.className = "qr-box";
@@ -4154,7 +4855,7 @@ function pollQr(key) {
         state.account = await apiGet("account/info");
         renderCurrentPage();
         toast("账号连接成功", "B站账号与后台任务已同步");
-      } else if (result.status === "scanned") status.textContent = "已扫码，请在 B站客户端确认";
+      } else if (result.status === "scanned") status.textContent = "已扫码，请在B站客户端确认";
       else if (result.status === "expired") {
         stopQrPoll();
         status.textContent = "二维码已过期，请重新生成";
@@ -4186,8 +4887,16 @@ function init() {
   mobileMenu?.addEventListener("click", openMobileNav);
   document.querySelector("#sidebar-scrim")?.addEventListener("click", () => closeMobileNav({ restoreFocus: true }));
 
+  // 顶栏刷新按钮：只重读「当前这一页」的数据，不是重载插件、也不是重新生成计划。
+  // index.html 里原本写的是「刷新当前页面」（容易被读成刷新整个网页/浏览器标签），
+  // 文案由这里统一覆盖，页面内已有的同名动作（刷新状态 / 检查账号 / 刷新数据…）
+  // 走的是同一个 handleAction("refresh") → refreshCurrent()，两条入口行为一致。
   const refreshButton = document.querySelector("#refresh-page");
-  if (refreshButton) refreshButton.innerHTML = icon("refresh");
+  if (refreshButton) {
+    refreshButton.innerHTML = icon("refresh");
+    refreshButton.setAttribute("aria-label", "刷新当前页面数据");
+    refreshButton.title = "刷新当前页面数据（不保存配置、不重载插件）";
+  }
   refreshButton?.addEventListener("click", () => {
     spinIcon(refreshButton);
     handleAction("refresh", refreshButton);
@@ -4217,8 +4926,24 @@ function init() {
     if (sidebar.classList.contains("is-open")) closeMobileNav({ restoreFocus: true });
   });
 
+  // 全局配置搜索：Ctrl/⌘+K。`/` 也呼出，但只在不在输入框里、且没按修饰键时生效，
+  // 否则会抢掉「在文本框里打斜杠」这种正常输入。
+  document.addEventListener("keydown", (event) => {
+    const isCommandK = (event.ctrlKey || event.metaKey) && !event.altKey && (event.key === "k" || event.key === "K");
+    const isSlash = event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!isCommandK && !isSlash) return;
+    if (isSlash) {
+      const active = document.activeElement;
+      const typing = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
+      if (typing) return; // 正在输入，别抢
+    }
+    event.preventDefault();
+    openCommandPalette();
+  });
+
   // 滚动叙事（顶栏形变 / 页头视差 / 环境层位移 / 回到顶部）统一走 syncScrollMotion
   bindScrollMotion();
+  bindHashRouting();
   window.addEventListener("resize", () => window.requestAnimationFrame(updateNavIndicator), { passive: true });
 
   // 指针光照与 3D 倾斜：只喂给当次命中的元素
@@ -4247,17 +4972,27 @@ function init() {
       event.returnValue = "";
     }
   });
-  loadBase().then(() => {
+  loadBase().then(async (route) => {
     app.classList.remove("is-booting");
-    setPageChrome(state.currentPage);
-    renderCurrentPage();
-    // 首屏也要走一次入场编排，否则只有切页才有动效
-    playEnterSequence();
+    // 地址栏指向的不是总览时，交给 navigate 走完整流程（取数、转场、写 hash）；
+    // 它自己会画页面，所以这里不能紧接着再 renderCurrentPage() 覆盖一遍。
+    // routeReady 先置真：navigate 里不会触发路由，但 hashchange 监听器此刻若
+    // 收到消息也不该插进来抢跑。
+    routeReady = true;
+    if (route?.initialPage && route.initialPage !== state.currentPage) {
+      await navigate(route.initialPage);
+    } else {
+      setPageChrome(state.currentPage);
+      renderCurrentPage();
+      // 首屏也要走一次入场编排，否则只有切页才有动效
+      playEnterSequence();
+    }
     updateSaveDock();
     // 内嵌视图在 token 还新鲜时就取回来（插件页资源带 60 秒有效期的 asset_token）
     preloadEmbeddedModules();
     maybeShowOnboarding();
   }).catch((error) => {
+    routeReady = true;
     app.classList.remove("is-booting");
     content.innerHTML = renderErrorState("无法加载 BiliBot 控制中心", error.message || "请检查 AstrBot 页面权限");
     bindContent();

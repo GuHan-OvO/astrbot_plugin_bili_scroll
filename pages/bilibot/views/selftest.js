@@ -41,6 +41,11 @@ const STYLE = `
   box-sizing: border-box;
 }
 
+/* 内联确认条用 display:flex 显示，会盖掉浏览器对 [hidden] 的默认处理 */
+[hidden] {
+  display: none !important;
+}
+
 :host {
   /* 原 html 规则：底色挂在宿主元素上，.ambient 才能用 z-index:-1 画在正文之下。
      下面的 body 规则也塌缩成 :host，会以 background: transparent 覆盖本条，
@@ -154,15 +159,6 @@ button {
   min-width: 0;
 }
 
-.eyebrow {
-  display: inline-block;
-  margin-bottom: 6px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  color: var(--text-3);
-}
-
 .page-bar h1 {
   font-size: clamp(24px, 3vw, 32px);
   line-height: 1.12;
@@ -177,9 +173,18 @@ button {
   color: var(--text-2);
 }
 
+/* 「会真的操作账号」这类写实说明不能被当成普通副标题划过去 */
+.bar-sub b {
+  font-weight: 600;
+  color: var(--text);
+}
+
 .bar-actions {
   display: flex;
   align-items: center;
+  /* 按钮文案写实后变长（「试跑一轮（会真实互动）」），放不下时换行而不是挤出容器 */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   flex: none;
 }
@@ -191,22 +196,24 @@ button {
 }
 
 /* ── 按钮 ───────────────────────────────────────────────────────────── */
+/* shadow 内拿不到外壳的 .button 类，只能留一份等价定义；凡是宿主有令牌的就引用令牌，
+   这样改尺寸/配色只需改 tokens.css，不必再回来同步这一份。 */
 
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   height: 34px;
-  padding: 0 16px;
+  padding: 0 var(--sp-4);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
   transition: background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out),
     box-shadow var(--dur-base) var(--ease-out);
 }
 
@@ -233,7 +240,9 @@ button {
 .btn.primary {
   border-color: transparent;
   background: var(--accent);
-  color: #fff;
+  /* 深色主题的 accent（#2ca4d8）配白字只有 2.83:1；--text-on-accent 在深色/扩展里是深墨 #04161f，
+     浅色里是白字，三套主题各自达标。 */
+  color: var(--text-on-accent);
 }
 
 .btn:disabled {
@@ -473,6 +482,67 @@ button {
   font-size: 13px;
 }
 
+/* ── 真实操作提示与内联确认 ─────────────────────────────────────────── */
+
+/* 页头三个按钮会真的动账号，副作用必须写在按钮旁边，不能只藏在确认弹层里 */
+.effects {
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.effects b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* 宿主 confirmModal 在 app.js 的模块作用域里，shadow 内拿不到；
+   视图内做一个同风格的二次确认条，靠 --accent / --surface 与外壳保持一致。 */
+.confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, var(--line));
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  animation: cardIn var(--dur-base) var(--ease-out) both;
+}
+
+.confirm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.confirm-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.confirm-copy span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
 @media (max-width: 560px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
@@ -510,18 +580,37 @@ const MARKUP = `
   <div class="page">
     <header class="page-bar">
       <div class="bar-copy">
-        <span class="eyebrow">BILIBOT / SELF CHECK</span>
         <h1>自检</h1>
-        <p class="bar-sub">只读检查模块、配置、数据与路由；下方「刷一个 / 测私信 / 测提及」会真实向 B站 发出请求。</p>
+        <p class="bar-sub">上面四项是只读检查；右侧三个按钮<b>会真的动用 B站 账号</b>。</p>
       </div>
       <div class="bar-actions">
         <span id="stamp" class="stamp"></span>
         <button id="reload" class="btn soft" type="button">重新检查</button>
-        <button id="trial" class="btn primary" type="button">刷一个</button>
-        <button id="test-private" class="btn soft" type="button">测私信</button>
-        <button id="test-mention" class="btn soft" type="button">测提及</button>
+        <button id="trial" class="btn primary" type="button">试跑一轮（会真实互动）</button>
+        <button id="test-private" class="btn soft" type="button">测私信（会真发）</button>
+        <button id="test-mention" class="btn soft" type="button">测提及（会真评论）</button>
       </div>
     </header>
+
+    <div class="effects" id="effects">
+      <b>这三个按钮都会真的动用 B站 账号，副作用留在线上、撤不回来：</b>
+      「试跑一轮」取一个真实视频、下载并调模型分析，再按当前配置点赞 / 投币 / 收藏 / 评论 / 关注，并可能把它推荐给主人（B站私信、评论区 @ 或 QQ），这一条还会写进「看过的视频」；
+      「测私信」给主人发一条 B站 私信；
+      「测提及」在最近看过的视频下发一条带 @ 的公开评论。
+    </div>
+
+    <!-- 内联确认条不是模态对话框（不锁页面、不 trap 焦点），所以不加 role="dialog"；
+         用 aria-live 让读屏在它出现时朗读标题与副作用说明。 -->
+    <div class="confirm" id="confirm" hidden aria-live="assertive" aria-atomic="true">
+      <div class="confirm-copy">
+        <strong id="confirm-title"></strong>
+        <span id="confirm-detail"></span>
+      </div>
+      <div class="confirm-actions">
+        <button id="confirm-cancel" class="btn soft" type="button">取消</button>
+        <button id="confirm-ok" class="btn primary" type="button">确认执行</button>
+      </div>
+    </div>
 
     <p id="error" class="error" hidden></p>
 
@@ -590,6 +679,11 @@ export function mountSelftest(host) {
     trialNote: shadow.querySelector("#trial-note"),
     trialCookie: shadow.querySelector("#trial-cookie"),
     trialCandidates: shadow.querySelector("#trial-candidates"),
+    confirm: shadow.querySelector("#confirm"),
+    confirmTitle: shadow.querySelector("#confirm-title"),
+    confirmDetail: shadow.querySelector("#confirm-detail"),
+    confirmOk: shadow.querySelector("#confirm-ok"),
+    confirmCancel: shadow.querySelector("#confirm-cancel"),
   };
 
   // 切页后 stop 轮询与倒计时：视图销毁后仍在写已脱离文档的 DOM 是明确的泄漏。
@@ -783,7 +877,55 @@ export function mountSelftest(host) {
   }
 
 
-  /* 防连点：冷却期禁用按钮，剩余秒数放提示行（按钮文字保持 4 字以内）。 */
+  /* ── 真实操作的二次确认 ───────────────────────────────────────────────
+   * 三个按钮都会产生不可撤回的 B站 副作用，点一次就发出去。
+   * 宿主的 confirmModal 定义在 bilibot/app.js 的模块作用域里，没有挂到 window 上，
+   * shadow 内的视图取不到；所以这里在视图内做一个同风格的确认条：
+   * 点一次只是把确认条升起来，再点「确认执行」才真的发请求，5 秒不操作自动收回。
+   */
+  const CONFIRM_TIMEOUT = 5000;
+  let confirmTimer = 0;
+  let pendingConfirm = null;
+  // 确认条收起后把焦点还给原来那个按钮，键盘用户不会掉到页面顶部
+  let confirmOrigin = null;
+
+  function hideConfirm() {
+    window.clearTimeout(confirmTimer);
+    confirmTimer = 0;
+    pendingConfirm = null;
+    el.confirm.hidden = true;
+    el.confirmTitle.textContent = "";
+    el.confirmDetail.textContent = "";
+    if (confirmOrigin instanceof HTMLElement && confirmOrigin.isConnected) {
+      confirmOrigin.focus({ preventScroll: true });
+    }
+    confirmOrigin = null;
+  }
+
+  function requestConfirm(spec, onConfirm) {
+    window.clearTimeout(confirmTimer);
+    pendingConfirm = onConfirm;
+    confirmOrigin = shadow.activeElement;
+    el.confirmTitle.textContent = spec.title;
+    el.confirmDetail.textContent = spec.detail;
+    el.confirmOk.textContent = spec.confirmText || "确认执行";
+    el.confirm.hidden = false;
+    // 焦点给「取消」：误触进来时回车不会直接落到不可撤回的那一步
+    el.confirmCancel.focus({ preventScroll: true });
+    confirmTimer = window.setTimeout(hideConfirm, CONFIRM_TIMEOUT);
+  }
+
+  el.confirmCancel.addEventListener("click", hideConfirm);
+  el.confirmOk.addEventListener("click", () => {
+    const run = pendingConfirm;
+    // 确认后不要把焦点还给原来那个按钮：它马上会被禁用并改成「刷视频中…」，
+    // 焦点落在一个 disabled 按钮上会丢失，键盘用户就被踢出文档流。
+    confirmOrigin = null;
+    hideConfirm();
+    if (run) run();
+  });
+
+  /* 防连点：冷却期禁用按钮，剩余秒数放提示行。 */
   let cooldownTimer = 0;
 
   function syncCooldown(remaining, options = {}) {
@@ -823,14 +965,39 @@ export function mountSelftest(host) {
   }
 
 
-  /* 单独测私信 / 真 @。两者都会真的往 B站 发东西，后端有 30 秒共用冷却。 */
-  const TEST_LABEL = { private: "测私信", mention: "测提及" };
+  /* 单独测私信 / 真 @。两者都会真的往 B站 发东西，后端有 30 秒共用冷却。
+     按钮文案写实；点一次只升确认条，确认后才真发。 */
+  const TEST_LABEL = { private: "测私信（会真发）", mention: "测提及（会真评论）" };
+
+  /* 三个按钮的确认文案：写清这一下会动什么，别让人靠「点完看结果」来了解代价。 */
+  const TRIAL_LABEL = "试跑一轮（会真实互动）";
+
+  const CONFIRM_SPECS = {
+    trial: {
+      title: "真的跑一轮自检？",
+      detail:
+        "会取一个真实视频、下载并调模型分析，然后按当前配置点赞 / 投币 / 收藏 / 评论 / 关注，" +
+        "并可能把它推荐给主人（按推荐投递方式发 B站私信、评论区 @ 或 QQ）。这些痕迹在 B站 上撤不回来。",
+      confirmText: "确认执行",
+    },
+    private: {
+      title: "真的发一条测试私信？",
+      detail: "后端会给主人（OWNER_MID）发一条 B站 私信，内容写明来自自检。收件人删不删得掉取决于 B站。",
+      confirmText: "确认发送",
+    },
+    mention: {
+      title: "真的发一条带 @ 的评论？",
+      detail: "后端会在最近看过的那个视频下发一条带 @ 的公开评论，评论区里所有人都看得见。",
+      confirmText: "确认发布",
+    },
+  };
 
   async function runTest(kind) {
     const btn = kind === "private" ? el.testPrivate : el.testMention;
     const label = TEST_LABEL[kind];
     // 上一次冷却留下的 1s 倒计时会在接下来几秒里继续写 note，把本次结果覆盖掉。
     window.clearInterval(cooldownTimer);
+    hideConfirm();
     btn.disabled = true;
     btn.textContent = "发送中…";
     el.trialCard.hidden = false;
@@ -897,6 +1064,7 @@ export function mountSelftest(host) {
   async function runTrial() {
     // 同 runTest：先停掉旧的冷却倒计时，避免它每秒把「刷完了」覆盖成「冷却中」。
     window.clearInterval(cooldownTimer);
+    hideConfirm();
     el.trial.disabled = true;
     el.trial.textContent = "刷视频中…";
     el.error.hidden = true;
@@ -922,7 +1090,7 @@ export function mountSelftest(host) {
       el.error.textContent = `刷视频失败：${err?.message || err}`;
     } finally {
       el.trial.disabled = false;
-      el.trial.textContent = "刷一个";
+      el.trial.textContent = TRIAL_LABEL;
       // 拿到结论时别让冷却倒计时覆盖它：冷却只写按钮 title 与禁用状态。
       if (!destroyed) await refreshCooldown({ keepNote: produced });
     }
@@ -1017,10 +1185,12 @@ export function mountSelftest(host) {
     }
   }
 
-  const onTestPrivate = () => runTest("private");
-  const onTestMention = () => runTest("mention");
+  // 点击只升确认条；真正的请求由确认条上的「确认执行」触发。
+  const onTrialClick = () => requestConfirm(CONFIRM_SPECS.trial, runTrial);
+  const onTestPrivate = () => requestConfirm(CONFIRM_SPECS.private, () => runTest("private"));
+  const onTestMention = () => requestConfirm(CONFIRM_SPECS.mention, () => runTest("mention"));
   el.reload.addEventListener("click", load);
-  el.trial.addEventListener("click", runTrial);
+  el.trial.addEventListener("click", onTrialClick);
   el.testPrivate.addEventListener("click", onTestPrivate);
   el.testMention.addEventListener("click", onTestMention);
   refreshCooldown();
@@ -1038,8 +1208,9 @@ export function mountSelftest(host) {
     destroy() {
       destroyed = true;
       window.clearInterval(cooldownTimer);
+      window.clearTimeout(confirmTimer);
       el.reload.removeEventListener("click", load);
-      el.trial.removeEventListener("click", runTrial);
+      el.trial.removeEventListener("click", onTrialClick);
       el.testPrivate.removeEventListener("click", onTestPrivate);
       el.testMention.removeEventListener("click", onTestMention);
     },
