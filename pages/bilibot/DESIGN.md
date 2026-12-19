@@ -249,12 +249,13 @@ components:
 - **Figure-tick** (400, 8.5px, mono): **全站唯一的例外字号**，只给 24h 事件环 SVG 里的 `00 / 06 / 12 / 18` 四个钟点刻度。它画在 360×360 的 viewBox 里、环宽 400px 时实际约 9.4px，属于刻度盘几何的一部分（与 1px 刻度线同级），不是可读文案；环中心始终有一条可读的时间文案（未选中时是「当前时间」，选中后是事件时段）承载同一信息，所以这条不违反 11px 下限。
 - **Fluid 角色**（`ring-clock` `clamp(18px,3.4vw,24px)`、`embed-title` `clamp(24px,3vw,32px)`、`creator-hero` `clamp(28px,3.6vw,42px)`、`creator-figure` `clamp(30px,5vw,46px)`）: 四处随视口伸缩的标题。前两者是嵌进 #content 的内页标题（宿主缩放时容器宽度跟着走），后两者是扩展工作区的 hero 与页号——它们放大是为了在宽屏上撑住大留白，缩小是为了 390 宽不折行，两端都不落在固定阶梯上，所以单独记成 fluid 角色而不是硬塞进 24/32/34/40。
 
-### 内嵌视图与弹层的遗留半步值（未纳入阶梯）
+### 内嵌视图片段的遗留半步值
 
-以下尺寸真实存在且在用，但**不在上面的阶梯上**，因此不列为正式令牌——它们是「看过的视频」「自检」从独立页面搬进 Shadow DOM 时原样保留下来的局部刻度：
+「看过的视频」「自检」两个视图是从独立页面搬进 Shadow DOM 的，样式基本原样保留，因此带了一套**与外壳错开半步**的局部刻度。它们真实存在且在用，已如实记进 frontmatter（`panel-title` 17px、`icon-glyph` 17px，以及正文里的 11.5 / 12.5 / 13.5 / 15px），但**标记为遗留**，不当作新页面的取值依据：
 
-- `11.5px`（`.meta` 卡片元信息）、`12.5px` / `13.5px`（`.title` 视频卡标题，窄屏降到 12.5）、`15px`（`.card-head h2`）、`17px`（`.drawer-head h2`）——收敛方向是 11px / 13px / 16px(section) / 19px(heading)。
-- 关闭字形 `×` 在**外壳**取 18px（`.modal-close`、`.mode-picker-close`，即 `icon-md`），在**内嵌抽屉**与**工作室弹层**却取 17px（`.drawer-close`、`.creator-modal > header > button`）。同为关闭字形、两个值，属代码漂移；设计系统的取值是 18px（`icon-md`），17px 不收录。
+- `panel-title` 17px：`.drawer-head h2` 抽屉标题。外壳同类标题（`.modal h2`、`.autonomy-drawer > header h2`、`.creator-modal h2`）一律取 `heading`（19px），所以新页面用 19px。
+- `icon-glyph` 17px：内嵌抽屉与工作室弹层的关闭字形 `×`。**同为关闭字形，外壳取 18px（`icon-md`，见 `.modal-close`、`.mode-picker-close`）**——同用途两个值，属代码漂移；设计系统的取值是 18px，17px 只作现状记录。
+- 其余：`11.5px`（`.meta`）、`12.5px` / `13.5px`（`.title`，窄屏降到 12.5）、`15px`（`.card-head h2`），收敛方向是 11px / 13px / 16px(section)。
 
 ### Named Rules
 **The 11px Floor Rule.** 任何**承载信息**的文字不得小于 11px。历史上扩展页曾有大面积 8–10px 标签，在 1450 宽下已难辨认；现在全站实测 <11px 文本仅剩事件环的 4 个钟点刻度（8.5px，见 `figure-tick`），其余为 0。
@@ -280,7 +281,7 @@ components:
 - `--shadow-1` (`0 1px 2px rgba(16,24,40,.06), 0 1px 1px rgba(16,24,40,.03)`): 静态卡片、指标卡。
 - `--shadow-2` (`0 12px 30px -14px rgba(16,24,40,.22), 0 2px 6px rgba(16,24,40,.05)`): 悬停抬升、浮层、下拉。
 - `--shadow-3` (`0 28px 64px -24px rgba(16,24,40,.3), 0 8px 20px -12px rgba(16,24,40,.16)`): 抽屉、模态、保存条。
-- **内嵌视图的悬停投影**（`0 22px 48px -26px rgba(16,24,40,.42)` 卡片 / `0 10px 22px -16px rgba(16,24,40,.4)` 按钮）: 这两个是「看过的视频」卡片抬起与按钮悬停**实际生效**的投影。`history.js` 自己的 `<style>` 里写的是 `var(--shadow-2)` / `var(--shadow-1)`，但 `app.js` 的 `EMBED_MOTION_CSS` 通过 `adoptedStyleSheets` 注入，按规范排在 shadow root 自身的 `styleSheets` **之后**，同特异性下由它胜出——所以渲染出来的是注入串里的字面值，令牌被这层覆盖了。色相与 `--shadow-*` 同族（`16,24,40`），偏移更深，语言上仍属同一套中性投影，因此登记为 Elevation 的一部分；但它是**令牌化的漏点，且带覆盖语义**，理想形态是把注入串换成宿主导出的 `var(--shadow-hover)` 一类令牌，让两处不再打架。
+- **内嵌视图的悬停投影**（`embed-shadow-hover` `0 22px 48px -26px rgba(16,24,40,.42)` 卡片 / `embed-shadow-hover-soft` `0 10px 22px -16px rgba(16,24,40,.4)` 按钮）: 这两个是「看过的视频」卡片抬起与按钮悬停**实际生效**的投影。`history.js` 自己的 `<style>` 里写的是 `var(--shadow-2)` / `var(--shadow-1)`，但 `app.js` 的 `EMBED_MOTION_CSS` 通过 `adoptedStyleSheets` 注入，按规范排在 shadow root 自身的 `styleSheets` **之后**，同特异性下由它胜出——所以渲染出来的是注入串里的字面值，令牌被这层覆盖了。色相与 `--shadow-*` 同族（`16,24,40`），偏移更深，语言上仍属同一套中性投影，因此登记为 Elevation 的一部分并给了令牌名；但它是**令牌化的漏点，且带覆盖语义**，理想形态是把注入串换成宿主导出的 `var(--shadow-hover)` 一类令牌，让两处不再打架。
 
 深色与扩展主题各自有独立的一套（深色用纯黑半透明、扩展浅色用冷蓝黑半透明）。
 
@@ -296,7 +297,7 @@ components:
 另有两档补在两端：
 
 - **`hairline` 2px**: 只给高度 2–3px 的细条——输入框聚焦的下划线、二维码扫描线、rail 模式分组名退化出的短横。这些元素比 7px 还矮，任何更大的圆角都会退化成胶囊或裁掉两端。
-- **10px**: 只作为 `.taste-preview` / `.onboarding-step` 两处 `var(--r-md, 10px)` 的**回退值**——`--r-md` 在宿主里始终存在（16px），字面 10px 只在令牌缺失时兜底，正常渲染不会出现。它属于代码里的**冗余回退**，已在报告里标为待收敛项，本设计系统不为它单列正式档位。
+- **`md-fallback` 10px**: 只作为 `.taste-preview` / `.onboarding-step` 两处 `var(--r-md, 10px)` 的**回退值**——`--r-md` 在宿主里始终存在（16px），字面 10px 只在令牌缺失时兜底，正常渲染不会出现。所以它记在令牌里，但**不是可用档位**：新组件不要取 10px，也不会因为它在阶梯上就把它当设计选择。
 
 描边统一 1px 中性色（`--line` 10% / `--line-strong` 18%）。**没有**彩色外框、也没有「左侧 3px 色条」这种贴在圆角上的**静态**装饰——状态改由整圈极淡状态色描边或卡内状态胶囊表达。
 
@@ -323,7 +324,7 @@ components:
 
 **Save dock** — 全站保存模型的核心：跨页累积脏值，底部浮出保存条（含「保存」「放弃」与脏项计数），保存条出现时内容区补 76px 底部留白。侧栏对应页显示脏值徽标，逐行可撤销，`beforeunload` 兜底。
 
-**Signature: 24h 事件环** — 自主作息的日程用圆形事件环表达，SVG 段落带 `role="button" tabindex aria-pressed`，Enter/Space 可用，中心随选中态切换。环外圈是 24 根小时刻度（每 3 小时加粗）与 4 个钟点数字（`figure-tick` 8.5px mono）；中心时钟文案用 `ring-clock`（`clamp(18px, 3.4vw, 24px)`）。环下方有一层 `radial-gradient` 光晕，颜色由当前事件类型的渐变首色驱动（`--ring-a`），回退值 `#0071e3`——这个回退是**代码里的冗余默认**：`app.js` 每次渲染都显式写入 `--ring-a`，所以那 16% 不透明度、28px 模糊的装饰光斑在运行时不使用该字面值。它既不是品牌色也不是独立令牌，已标为待收敛项。
+**Signature: 24h 事件环** — 自主作息的日程用圆形事件环表达，SVG 段落带 `role="button" tabindex aria-pressed`，Enter/Space 可用，中心随选中态切换。环外圈是 24 根小时刻度（每 3 小时加粗）与 4 个钟点数字（`figure-tick` 8.5px mono）；中心时钟文案用 `ring-clock`（`clamp(18px, 3.4vw, 24px)`）。环下方有一层 `radial-gradient` 光晕，颜色由当前事件类型的渐变首色驱动（`--ring-a`）。该渐变里写的回退值 `#0071e3` 记作 `ring-glow-fallback`——它是**代码里的冗余默认**：`app.js` 每次渲染都显式写入 `--ring-a`，所以那 16% 不透明度、28px 模糊的装饰光斑在运行时不使用该字面值。它既不是品牌色也不是可用的设计选择，只是把代码里真实存在的字面量登记在案。
 
 **Signature: 扩展工作区（Creator）** — 一个自洽的双主题世界（深色 `#070a12` / 浅色 `#eef1f7`，主色 `#6f8dff` / `#4150c9`），15 阶段生产线、host link、grant 能力清单。切主题时真的换世界，不是只翻图标。hero 标题 `clamp(28px,3.6vw,42px)`、页号 `clamp(30px,5vw,46px)`，与宿主页头不同阶梯——这里的大留白需要更大字号撑住。
 
