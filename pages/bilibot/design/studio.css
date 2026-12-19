@@ -2517,3 +2517,33 @@ html[data-mode="extension"] body {
     gap: var(--sp-6);
   }
 }
+
+
+/* ── 扩展浅色世界的层级补强（只在浅色世界生效） ──────────────────────────
+   浅色主题里「面 vs 底」的亮度差天生做不大：即使面用纯白 #ffffff，对页面底
+   #eef1f7 也只有 1.13:1（宿主浅色同样只有 1.09:1），深色世界那种靠明度差立
+   层级的手法在这里不成立。扩展的多数 creator 容器直接用了 --surface / 
+   --surface-muted 而不是 .card，因此拿不到 .card 自带的 --shadow-1，
+   结果卡片与背景融成一片（实测 hero 与页面底只差 1.02:1、shadow:none）。
+   这里给这些容器一次性补上浅色世界已定义的 --shadow-1：
+   层级改由「极淡阴影 + 12% 描边」共同承担，与宿主浅色的表达方式一致。 */
+html[data-mode="extension"][data-theme="light"] .creator-hero,
+html[data-mode="extension"][data-theme="light"] .creator-pipeline,
+html[data-mode="extension"][data-theme="light"] .creator-insights,
+html[data-mode="extension"][data-theme="light"] .creator-host-matrix,
+html[data-mode="extension"][data-theme="light"] .creator-cleanup-panel,
+html[data-mode="extension"][data-theme="light"] .creator-idea-card,
+html[data-mode="extension"][data-theme="light"] .creator-project-card,
+html[data-mode="extension"][data-theme="light"] .creator-studio-map article,
+html[data-mode="extension"][data-theme="light"] .creator-studio-columns > section,
+html[data-mode="extension"][data-theme="light"] .creator-insight-ledger article,
+html[data-mode="extension"][data-theme="light"] .creator-host-facts article,
+html[data-mode="extension"][data-theme="light"] .creator-connector-card,
+html[data-mode="extension"][data-theme="light"] .creator-timeline-project,
+html[data-mode="extension"][data-theme="light"] .creator-proposal-grid article,
+html[data-mode="extension"][data-theme="light"] .creator-asset-grid article,
+html[data-mode="extension"][data-theme="light"] .creator-workspace-buckets article,
+html[data-mode="extension"][data-theme="light"] .creator-approval-list article,
+html[data-mode="extension"][data-theme="light"] .creator-policy-grid > label {
+  box-shadow: var(--shadow-1);
+}

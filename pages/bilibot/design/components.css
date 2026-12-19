@@ -427,6 +427,10 @@
   margin-top: 2px;
   font-size: var(--fs-xs);
   color: var(--text-tertiary);
+  /* 卡宽固定、脚注长短不一，「低价值、广告与重复内容」这类 11 字文案在 1440 下会折出只有单个「容」的孤行。pretty 让浏览器优先避免行尾孤字；line-break/word-break 保证中文按语义断而不是随手切开。 */
+  text-wrap: pretty;
+  line-break: strict;
+  word-break: normal;
 }
 
 /* 值本身就是一句状态（「平台隔离」「安全共享」），不按 28px 数字渲染 */
@@ -1124,6 +1128,19 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 
+/* 只有文字的小胶囊（「清除」）能用固定 26px；
+   带图标 + 多字的「跨页搜索」塞不进这个高度：图标会顶出上沿、文字压出下沿。
+   给它自己的度量——auto 高度 + 图标与文字之间留 4px。 */
+.settings-search button[data-action="open-config-palette"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+  min-height: 30px;
+  padding: 0 var(--sp-3);
+  white-space: nowrap;
+}
+
 .settings-search button:hover {
   color: var(--accent);
   background: var(--accent-soft);
@@ -1169,6 +1186,35 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   background: var(--surface-muted);
 }
 
+/* 只有 1–2 个字段的组不做折叠（见 app.js 的 renderFoldableConfigSection）：
+   不折叠时没有 summary 的交互与箭头，但头部版式要与折叠组一致，
+   否则同一个页面里两种组头排得不一样。 */
+.settings-group.is-flat > .settings-group-flat-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+}
+
+.settings-group.is-flat > .settings-group-flat-head > div {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.settings-group.is-flat > .settings-group-flat-head strong {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.settings-group.is-flat > .settings-group-flat-head small {
+  font-size: var(--fs-micro);
+  color: var(--text-tertiary);
+}
+
 .settings-group > summary > div {
   display: flex;
   flex-direction: column;
@@ -1184,6 +1230,18 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 
 .settings-group > summary small {
+  font-size: var(--fs-micro);
+  color: var(--text-tertiary);
+}
+
+/* 真源提示：摘要右侧的单行小标签，不参与左侧两行文字堆叠。
+   它是「去哪改」的定位入口，不是正文，所以限宽 + 省略号，完整清单进 title。 */
+.settings-page-hint {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-micro);
   color: var(--text-tertiary);
 }
@@ -2476,4 +2534,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 .row-undo[hidden] {
   display: none;
+}
+
+/* 宿主自己的数字步进器在窄屏仍只有 34px（F16 的 44px 只落到了内嵌视图），
+   「+/−」是全站最容易点错的一类目标，统一提到 44×44。 */
+@media (max-width: 640px) {
+  .number-stepper button,
+  [data-step-key] {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

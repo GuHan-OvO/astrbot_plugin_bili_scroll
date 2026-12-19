@@ -335,10 +335,14 @@ function pageHintFor(keys) {
     }
   }
   if (!found.size) return "";
-  const parts = [...found.entries()]
-    .sort((a, b) => CONFIG_PAGE_ORDER.indexOf(a[0]) - CONFIG_PAGE_ORDER.indexOf(b[0]))
-    .map(([page, count]) => `${NAV_PAGE_TITLES[page] || page}（${count} 项）`);
-  return `<small class="settings-page-hint">也能在 ${esc(parts.join("、"))} 改</small>`;
+  // 做成摘要右侧的紧凑标签而不是整行文字：一行里并排五个「XX（76 项）」会读成
+  // 跑马灯，还会把折叠头撑到三层。只报「第一个真源页 + 共几处」，读者要的是定位入口，
+  // 不是把整张页面清单抄在摘要里。
+  const names = [...found.keys()]
+    .sort((a, b) => CONFIG_PAGE_ORDER.indexOf(a) - CONFIG_PAGE_ORDER.indexOf(b))
+    .map((page) => NAV_PAGE_TITLES[page] || page);
+  const label = names.length > 1 ? `${names[0]} 等 ${names.length} 处` : names[0];
+  return `<small class="settings-page-hint" title="这些项也能在：${esc(names.join("、"))}改">→ ${esc(label)}</small>`;
 }
 
 // 某一项的真源页面（用于全局搜索的高亮提示）。
@@ -943,7 +947,7 @@ function renderSidebar() {
           .map((id) => {
             const [, iconName, itemLabel, hint] = NAV_ITEMS.find(([navId]) => navId === id);
             const active = state.currentPage === id;
-            return `<button class="nav-item ${active ? "is-active" : ""}" data-page="${id}" type="button" title="${esc(hint)}" aria-current="${active ? "page" : "false"}">${icon(iconName, "nav-icon")}<span>${esc(itemLabel)}</span>${id === "basics" && state.dirtyKeys.size ? `<b class="nav-badge">${state.dirtyKeys.size}</b>` : ""}</button>`;
+            return `<button class="nav-item ${active ? "is-active" : ""}" data-page="${id}" type="button" title="${esc(`${itemLabel}${hint ? ` · ${hint}` : ""}`)}" aria-current="${active ? "page" : "false"}">${icon(iconName, "nav-icon")}<span>${esc(itemLabel)}</span>${id === "basics" && state.dirtyKeys.size ? `<b class="nav-badge">${state.dirtyKeys.size}</b>` : ""}</button>`;
           })
           .join("");
     if (ids !== null && !items) return "";
@@ -1005,11 +1009,18 @@ function updateNavIndicator() {
   });
 }
 
+// 页内已经有自己那颗刷新按钮的页面：顶栏那颗在这里是同一个动作的第二个入口。
+// 两个入口同屏并存时，用户得先判断「刷新哪一个」——而它们做的事完全一样。
+// 这些页面上把顶栏那颗隐藏，动作留给页头那颗（它就在被刷新的内容旁边，作用域更明确）。
+const PAGES_WITH_OWN_REFRESH = new Set(["overview", "memory", "security", "account", "models"]);
+
 function setPageChrome(page) {
   const item = NAV_ITEMS.find(([id]) => id === page);
   const crumb = document.querySelector("#crumb-page");
   if (crumb) crumb.textContent = item ? item[2] : "总览";
   if (state.mode !== "extension") document.title = item ? `${item[2]} · BiliBot 控制中心` : "BiliBot 控制中心";
+  const topRefresh = document.querySelector("#refresh-page");
+  if (topRefresh) topRefresh.hidden = PAGES_WITH_OWN_REFRESH.has(page);
 }
 
 
@@ -1227,12 +1238,16 @@ function parseHash(hash = location.hash) {
   if (parts[0] === "ext") {
     if (!parts[1]) return null;
     const extension = state.extensions.find((item) => item.id === parts[1]);
-    const page = parts[2] || extension?.navigation?.[0]?.page || "dashboard";
-    // 扩展没有这一页就别认这条 hash：宁可停在总览，也不要渲染一个空壳
-    if (extension && !extension.navigation?.some((item) => item.page === page)) {
+    // 未知扩展 id（过期的深链、手打错的）整条 hash 都不认：返回 null，由
+    // routeFromHash 回写真实位置。否则会带着一个不存在的 id 去导航，
+    // 地址栏留着 #/ext/ghost/… 而画面停在原处——正是要消灭的那种错位。
+    if (!extension) return null;
+    const page = parts[2] || extension.navigation?.[0]?.page || "dashboard";
+    // 扩展存在但没有这一页：停到它的首页，而不是渲染一个空壳
+    if (!extension.navigation?.some((item) => item.page === page)) {
       return { extensionId: extension.id, page: extension.navigation?.[0]?.page || "dashboard" };
     }
-    return { extensionId: parts[1], page };
+    return { extensionId: extension.id, page };
   }
   const page = parts[0];
   if (!NAV_ITEMS.some(([id]) => id === page)) return null;
@@ -1243,7 +1258,12 @@ function parseHash(hash = location.hash) {
 async function routeFromHash() {
   if (!routeReady) return;
   const target = parseHash();
-  if (!target) return;
+  if (!target) {
+    // 认不出的地址（手打错的、过期的扩展深链）不能就这么放着：地址栏说 A、画面在 B，
+    // 正是 hash 路由要消灭的那种错位。回写真实位置，地址栏始终与画面一致。
+    writeHash(true);
+    return;
+  }
   // 这次导航本身是「跟着地址栏走」的，过程中调用的 navigate/enterExtension 不能再
   // pushState —— 否则按一次后退会往前插一条新记录，用户永远退不回去（也正是
   // 「别产生循环导航」要防的那种情况）。所以这里只允许 replace。
@@ -1384,6 +1404,10 @@ function setVisualMode(mode) {
       ? (extension?.navigation?.find((item) => item.page === state.extensionPage)?.title || "工作台")
       : (NAV_ITEMS.find(([id]) => id === state.currentPage)?.[2] || "总览");
   }
+  // 顶栏刷新按钮的显隐只由「当前页有没有自己的刷新入口」决定，而 setVisualMode
+  // 不经过 setPageChrome：从扩展退回宿主时必须在这里重算一次，否则它会一直藏着。
+  const topRefresh = document.querySelector("#refresh-page");
+  if (topRefresh) topRefresh.hidden = !extensionMode && PAGES_WITH_OWN_REFRESH.has(state.currentPage);
 }
 
 function openExtensionStandalone(extensionId) {
@@ -1731,7 +1755,16 @@ function renderFoldableConfigSection(title, subtitle, iconName, groups, options 
     if (!available.length) return "";
     const open = openGroups.has(group.title) || (options.openAll === true);
     const dirty = available.filter((key) => state.dirtyKeys.has(key)).length;
-    return `<details class="settings-group card" ${open ? "open" : ""}><summary><span class="section-icon">${icon(group.icon || iconName)}</span><div><strong>${esc(group.title)}</strong><small>${esc(group.subtitle || `${available.length} 项配置`)}</small><small class="settings-page-hint">${available.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(available)}</div></div></details>`;
+    // 摘要只留两层：标题一行、说明一行（项数并到说明行尾）。之前「标题 / 说明 /
+    // N 项配置」三行把折叠头撑到 80px，而组里常常只有 1–2 个字段，收起比展开还占地方。
+    // 字段数 ≤2 的组干脆不折叠：一个开关加一行输入，折起来只是多一次点击。
+    const summaryText = [group.subtitle, `${available.length} 项`, dirty ? `${dirty} 项待保存` : ""]
+      .filter(Boolean)
+      .join(" · ");
+    if (available.length <= 2) {
+      return `<section class="settings-group card is-flat"><header class="settings-group-flat-head"><span class="section-icon">${icon(group.icon || iconName)}</span><div><strong>${esc(group.title)}</strong><small>${esc(summaryText)}</small></div></header><div class="settings-group-inner">${renderFields(available)}</div></section>`;
+    }
+    return `<details class="settings-group card" ${open ? "open" : ""}><summary><span class="section-icon">${icon(group.icon || iconName)}</span><div><strong>${esc(group.title)}</strong><small>${esc(summaryText)}</small></div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(available)}</div></div></details>`;
   }).join("");
   if (!blocks) return "";
   return `<section class="card section-card foldable-section">${sectionHead(title, subtitle, iconName)}<div class="accordion-list">${blocks}</div></section>`;
@@ -3141,7 +3174,13 @@ function renderAllConfigResults() {
     const keys = buckets.get(name);
     if (!keys.length) return "";
     const dirty = keys.filter((key) => state.dirtyKeys.has(key)).length;
-    return `<details class="settings-group card" ${query || state.allConfigExpanded ? "open" : ""}><summary><span class="section-icon">${icon(groupIcon(name))}</span><div><strong>${esc(name)}</strong><small>${keys.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}</small>${pageHintFor(keys)}</div>${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(keys)}</div></div></details>`;
+    // 摘要同样压成两层：项数并进说明行，真源提示单独占行但只列页面名。
+    // 之前这里是「组名 / N 项配置 / 也能在…改」三行，折叠头 79px，比展开还占地方。
+    const summaryText = `${keys.length} 项配置${dirty ? ` · ${dirty} 项待保存` : ""}`;
+    const hint = pageHintFor(keys);
+    // hint 放到 <div> 外面、箭头前面：它在左侧文字堆里会给摘要加第三行，
+    // 挪到右侧后摘要回到「标题 / 项数」两层，hint 作为独立小标签贴着箭头。
+    return `<details class="settings-group card" ${query || state.allConfigExpanded ? "open" : ""}><summary><span class="section-icon">${icon(groupIcon(name))}</span><div><strong>${esc(name)}</strong><small>${esc(summaryText)}</small></div>${hint}${icon("arrow-right")}</summary><div class="settings-group-body"><div class="settings-group-inner">${renderFields(keys)}</div></div></details>`;
   }).join("");
   return `<div class="settings-summary"><span>共 ${entries.length} 项配置</span><span>当前显示 ${matched.length} 项</span><span>${state.dirtyKeys.size} 项待保存</span></div>
     <div class="accordion-list">${body || `<div class="card empty-search">${icon("search")}<strong>没有匹配的配置</strong><span>换一个关键词试试。</span></div>`}</div>`;
@@ -4359,7 +4398,11 @@ function closeCommandPalette(release) {
 }
 
 function openCommandPalette() {
-  if (state.mode === "extension") return; // 扩展模式没有宿主配置可搜
+  if (state.mode === "extension") {
+    // Creator 工作区是扩展自己的世界，没有宿主配置可搜；静默返回会让人以为快捷键坏了。
+    toast("Creator 模式没有可搜索的宿主配置", "返回 BiliBot 主界面后再按 Ctrl / ⌘ + K");
+    return;
+  } // 扩展模式没有宿主配置可搜
   if (modalRoot.childElementCount) return; // 已有弹层在前，不叠
   const returnFocus = document.activeElement;
   modalRoot.innerHTML = `<div class="modal-backdrop tool-picker-backdrop" data-palette-backdrop><div class="modal tool-modal" role="dialog" aria-modal="true" aria-labelledby="palette-title"><div class="tool-modal-head"><span class="modal-icon">${icon("search")}</span><div><h2 id="palette-title">搜索配置项</h2><p>跨所有页面按名称、KEY、说明检索。选中一条会切到它所在的页面并高亮该项；同一项在多个页面可改时，跳到最常用的那页。</p></div><button class="modal-close" data-palette-close type="button" aria-label="关闭">×</button></div><label class="tool-search">${icon("search")}<input id="palette-input" type="search" placeholder="例如：回复概率 / REPLY_COOLDOWN / 冷却" autocomplete="off" spellcheck="false" /></label><div class="tool-modal-list" id="palette-list"></div><div class="tool-modal-actions"><span>Ctrl / ⌘ + K 随时呼出 · Esc 关闭</span><div><button class="button soft" data-palette-close type="button">关闭</button></div></div></div></div>`;
