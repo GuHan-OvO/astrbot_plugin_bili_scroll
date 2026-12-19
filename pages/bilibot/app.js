@@ -3686,10 +3686,28 @@ function syncScrollMotion() {
   scrollFrame = 0;
   const top = window.scrollY || 0;
   const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-  const root = document.documentElement;
-  root.style.setProperty("--scroll-y", `${top}px`);
-  root.style.setProperty("--scroll-progress", (Math.min(1, top / max)).toFixed(4));
-  document.querySelector(".topbar")?.classList.toggle("is-scrolled", top > 8);
+  // 不要把 --scroll-y / --scroll-progress 写到 documentElement 上。
+  //
+  // 自定义属性是继承的：写在根上，每一个滚动帧都会让整棵文档树的自定义属性
+  // 失效，浏览器必须对全树重算样式。实测（3 秒滚动，n=5 轮换）：
+  //   现状                  styleRecalc 2.22s  主线程忙 86%
+  //   不写这两个变量        styleRecalc 0.046s 主线程忙 11%
+  //   照写但中和所有消费方  styleRecalc 2.22s  主线程忙 84%
+  // 第三行是决定性的——代价来自「往根写继承属性」本身，与谁消费无关。
+  // 所以改成只写真正需要它的那几个元素（写在元素自己身上不会波及全树）：
+  //   顶栏   → --scroll-progress（进度条 scaleX）
+  //   页头三块 → --parallax（各自不同系数的视差位移，见 motion-pro.css）
+  const progress = Math.min(1, top / max).toFixed(4);
+  const topbar = document.querySelector(".topbar");
+  if (topbar) {
+    topbar.style.setProperty("--scroll-progress", progress);
+    topbar.classList.toggle("is-scrolled", top > 8);
+  }
+  const parallaxTargets = document.querySelectorAll(".page-head > div:first-child, .page-title, .page-actions");
+  if (parallaxTargets.length) {
+    const offset = `${top}px`;
+    parallaxTargets.forEach((node) => node.style.setProperty("--parallax", offset));
+  }
   scrollTopButton()?.classList.toggle("is-visible", top > 420);
 }
 

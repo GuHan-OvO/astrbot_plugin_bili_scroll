@@ -1046,7 +1046,9 @@ input[type="time"].input,
 /* 滑块 */
 input[type="range"] {
   width: 100%;
-  height: 22px;
+  /* 22px 时整条滑轨的命中高度低于 WCAG 2.5.8 的 24px 下限（实测 21.9px）。
+     24px 不改视觉（轨道仍是 6px），只把可点区域撑到合规。 */
+  height: 24px;
   appearance: none;
   background: transparent;
   cursor: pointer;
@@ -1297,6 +1299,23 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .settings-inline-toggle > div {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* 右侧那颗按钮不能跟着一起缩：它里面的文案是固定的（「重新显示」），
+   390 宽下会被压到 58px 而文字要 75px，于是被 overflow:hidden 切掉一个字。
+   窄屏改成上下排列，按钮整宽，不再抢同一行的空间。 */
+/* 断点取 720 而不是 560：实测 561px 时按钮 80px 仍装不下 93px 的文案，
+   要在「两颗按钮 + 说明文字」真的挤不下之前就改成上下排列。
+   720 与 pages.css 的主断点一致，不新造一档。 */
+@media (max-width: 720px) {
+  .settings-inline-toggle {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-3);
+  }
+  .settings-inline-toggle > button {
+    width: 100%;
+  }
 }
 
 .settings-inline-toggle strong {

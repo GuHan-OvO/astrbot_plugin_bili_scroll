@@ -182,11 +182,16 @@ button {
 .bar-actions {
   display: flex;
   align-items: center;
-  /* 按钮文案写实后变长（「试跑一轮（会真实互动）」），放不下时换行而不是挤出容器 */
+  /* 按钮文案写实后变长（「试跑一轮（会真实互动）」），放不下时换行而不是挤出容器。
+  但 flex:none 让这个容器在窄屏拒绝收缩——实测 561px 时按钮区 584px 宽，
+  把整页顶出 41px 横向滚动。允许收缩 + 允许换行，两者要同时给：
+  只给 wrap 不给 min-width:0，flex 项仍然按内容宽度撑住。 */
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stamp {
