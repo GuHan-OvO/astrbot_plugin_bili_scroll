@@ -136,11 +136,11 @@ typography:
     fontWeight: 600
     lineHeight: 1
   panel-title:
-    fontSize: "17px"
+    fontSize: "19px"
     fontWeight: 600
-    lineHeight: 1.35
+    lineHeight: 1.3
   icon-glyph:
-    fontSize: "17px"
+    fontSize: "18px"
     fontWeight: 400
     lineHeight: 1
 rounded:
@@ -220,7 +220,7 @@ components:
 - **页头专用墨** (#535358 kicker / #4d4d52 副标题): 页头没有卡片托底，直接压在流动光斑上，所以用单独反解出来的一档更深墨色（最坏光斑上 4.57 / 5.14:1）。
 
 ### Ambient（环境光斑三基色）
-- **默认「蓝粉绿」** (#3d8bfd / B 站粉 #fb7299 / #34d399)、**「冷调」** (#4f8cff / #5ac8fa / #34d399)、**「暖调」** (#fb7299 / #ff9f43 / #ff6b6b)、**「单色」** (#548cf5 / #6c9ef8)：这 8 个值只做**三个流动色斑的基色**，由「外观」页切换后写入 `--flow-c1..c3-rgb`，再与各主题的 alpha（0.19–0.26）组合成 8–26% 的极淡光斑。它们不用于任何文字、边框或图标，因此不参与对比度与语义色规则——记进令牌是为了承认它们确实是产品里可选的背景配色，而不是漏网的随手值。
+- **默认「蓝粉绿」** (#3d8bfd / B 站粉 #fb7299 / #34d399)、**「冷调」** (#4f8cff / #5ac8fa / #34d399)、**「暖调」** (#fb7299 / #ff9f43 / #ff6b6b)、**「单色」** (#548cf5 / #6c9ef8)：上面除品牌粉外新增的 8 个令牌只做**三个流动色斑的基色**，由「外观」页切换后写入 `--flow-c1..c3-rgb`，再与各主题的 alpha（0.12–0.26）组合成 12–26% 的极淡光斑。它们不用于任何文字、边框或图标，因此不参与对比度与语义色规则——记进令牌是为了承认它们确实是产品里可选的背景配色，而不是漏网的随手值。
 
 ### Semantic
 - **绿** (#1f8a3d / ink #166b2c)、**橙** (#b35c00 / ink #9a4f00)、**红** (#c9302c / ink #c02e2a)、**紫** (#5f4dd6)、**粉** (#c3244f / ink #c0244e)、**青** (#00708f)：只用于状态标签、事件状态、能力依赖。每色配 `-soft`（8–16% 透明度）做底。
@@ -251,10 +251,10 @@ components:
 
 ### 内嵌视图片段的遗留半步值
 
-「看过的视频」「自检」两个视图是从独立页面搬进 Shadow DOM 的，样式基本原样保留，因此带了一套**与外壳错开半步**的局部刻度。它们真实存在且在用，已如实记进 frontmatter（`panel-title` 17px、`icon-glyph` 17px，以及正文里的 11.5 / 12.5 / 13.5 / 15px），但**标记为遗留**，不当作新页面的取值依据：
+「看过的视频」「自检」两个视图是从独立页面搬进 Shadow DOM 的，样式基本原样保留，曾带一套**与外壳错开半步**的局部刻度。其中两处与外壳同用途不同值的漂移已在本轮修正（17px→18px / 19px），剩余半步值仍按遗留处理：
 
-- `panel-title` 17px：`.drawer-head h2` 抽屉标题。外壳同类标题（`.modal h2`、`.autonomy-drawer > header h2`、`.creator-modal h2`）一律取 `heading`（19px），所以新页面用 19px。
-- `icon-glyph` 17px：内嵌抽屉与工作室弹层的关闭字形 `×`。**同为关闭字形，外壳取 18px（`icon-md`，见 `.modal-close`、`.mode-picker-close`）**——同用途两个值，属代码漂移；设计系统的取值是 18px，17px 只作现状记录。
+- ~~`panel-title` 17px~~ **已修**：`.drawer-head h2` 抽屉标题原为 17px，与外壳同类标题（`.modal h2`、`.autonomy-drawer > header h2`、`.creator-modal h2`，一律 `heading` 19px）不一致，现统一为 `var(--fs-heading)`，实测 shadow 内计算值 19px。
+- ~~`icon-glyph` 17px~~ **已修**：内嵌抽屉与工作室弹层的关闭字形 `×` 原为 17px，而外壳 `.modal-close` / `.mode-picker-close` 取 18px（`icon-md`）——同用途两个值属实现漂移，现三处统一 18px，实测计算值 18px。
 - 其余：`11.5px`（`.meta`）、`12.5px` / `13.5px`（`.title`，窄屏降到 12.5）、`15px`（`.card-head h2`），收敛方向是 11px / 13px / 16px(section)。
 
 ### Named Rules
@@ -310,7 +310,7 @@ components:
 
 ## Components
 
-**Buttons** — 胶囊形、36px 高、`0 16px` 内边距，两种：`soft`（`--surface-sunken` 底 + 次级墨）与 `primary`（主色填充 + `--text-on-accent` 文字）。悬停换 `--accent-hover` 并加重投影；按下缩到 0.98；`focus-visible` 有主色光环；禁用降到 45% 不透明度。
+**Buttons** — 胶囊形、36px 高、`0 16px` 内边距，两种：`soft`（`--surface-sunken` 底 + 次级墨）与 `primary`（主色填充 + `--text-on-accent` 文字）。悬停换 `--accent-hover` 并加重投影；按下缩到 0.972；`focus-visible` 有主色光环；禁用降到 45% 不透明度。
 
 **Status pills / 状态胶囊** — 胶囊形、24px 高、`0 10px` 内边距，`-soft` 底 + `×-ink` 文字 + 26% 主色描边。这是全站唯一的「语义色压 tint」表达方式。
 
@@ -324,7 +324,7 @@ components:
 
 **Save dock** — 全站保存模型的核心：跨页累积脏值，底部浮出保存条（含「保存」「放弃」与脏项计数），保存条出现时内容区补 76px 底部留白。侧栏对应页显示脏值徽标，逐行可撤销，`beforeunload` 兜底。
 
-**Signature: 24h 事件环** — 自主作息的日程用圆形事件环表达，SVG 段落带 `role="button" tabindex aria-pressed`，Enter/Space 可用，中心随选中态切换。环外圈是 24 根小时刻度（每 3 小时加粗）与 4 个钟点数字（`figure-tick` 8.5px mono）；中心时钟文案用 `ring-clock`（`clamp(18px, 3.4vw, 24px)`）。环下方有一层 `radial-gradient` 光晕，颜色由当前事件类型的渐变首色驱动（`--ring-a`）。该渐变里写的回退值 `#0071e3` 记作 `ring-glow-fallback`——它是**代码里的冗余默认**：`app.js` 每次渲染都显式写入 `--ring-a`，所以那 16% 不透明度、28px 模糊的装饰光斑在运行时不使用该字面值。它既不是品牌色也不是可用的设计选择，只是把代码里真实存在的字面量登记在案。
+**Signature: 24h 事件环** — 自主作息的日程用圆形事件环表达，SVG 段落带 `role="button" tabindex aria-pressed`，Enter/Space 可用，中心随选中态切换。环外圈是 24 根小时刻度（每 3 小时加粗）与 4 个钟点数字（`figure-tick` 8.5px mono）；中心时钟文案用 `ring-clock`（`clamp(18px, 3.4vw, 24px)`）。环形自身背后（`z-index:-1`、`inset:16%`）压着一层 `radial-gradient` 光晕，颜色由当前事件类型的渐变首色驱动（`--ring-a`）。该渐变里写的回退值 `#0071e3` 记作 `ring-glow-fallback`——它是**代码里的冗余默认**：`app.js` 每次渲染都显式写入 `--ring-a`，所以那 16% 不透明度、28px 模糊的装饰光斑在运行时不使用该字面值。它既不是品牌色也不是可用的设计选择，只是把代码里真实存在的字面量登记在案。
 
 **Signature: 扩展工作区（Creator）** — 一个自洽的双主题世界（深色 `#070a12` / 浅色 `#eef1f7`，主色 `#6f8dff` / `#4150c9`），15 阶段生产线、host link、grant 能力清单。切主题时真的换世界，不是只翻图标。hero 标题 `clamp(28px,3.6vw,42px)`、页号 `clamp(30px,5vw,46px)`，与宿主页头不同阶梯——这里的大留白需要更大字号撑住。
 

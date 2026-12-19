@@ -819,7 +819,9 @@ select:focus {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
-  font-size: 17px;
+  /* 与外壳 .modal h2 / .autonomy-drawer > header h2 统一取 heading（19px）；
+     内嵌视图曾是 17px，同类标题两个尺寸属实现漂移。 */
+  font-size: var(--fs-heading);
   line-height: 1.35;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -835,7 +837,8 @@ select:focus {
   border-radius: var(--r-sm);
   background: var(--surface-sunken);
   color: var(--text-2);
-  font-size: 17px;
+  /* 同 .modal-close：关闭字形 18px */
+  font-size: 18px;
   line-height: 1;
   transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }

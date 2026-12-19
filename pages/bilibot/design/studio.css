@@ -2388,7 +2388,9 @@ html[data-mode="extension"] body {
   height: 28px;
   border-radius: var(--r-sm);
   color: var(--text-tertiary);
-  font-size: 17px;
+  /* 与外壳 .modal-close 的关闭字形同口径：18px（--fs-heading 一档），
+     内嵌视图曾是 17px，同一个 X 两个尺寸属实现漂移。 */
+  font-size: 18px;
   transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 

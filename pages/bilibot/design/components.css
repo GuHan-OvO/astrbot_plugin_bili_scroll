@@ -2249,7 +2249,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .taste-preview {
   margin: 0;
   padding: var(--sp-3);
-  border-radius: var(--r-md, 10px);
+  border-radius: var(--r-md);
   background: var(--accent-soft);
   white-space: pre-wrap;
   word-break: break-word;
@@ -2375,7 +2375,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   gap: var(--sp-3);
   padding: var(--sp-3);
   border: 1px solid var(--line);
-  border-radius: var(--r-md, 10px);
+  border-radius: var(--r-md);
 }
 
 .onboarding-step strong {

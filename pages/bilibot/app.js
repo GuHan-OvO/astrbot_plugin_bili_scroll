@@ -3869,14 +3869,17 @@ const EMBED_MOTION_CSS = `
 }
 .card:hover {
   transform: translate3d(0, -3px, 0) scale(1.004);
-  box-shadow: 0 22px 48px -26px rgba(16, 24, 40, 0.42);
+  /* 用令牌而不是写死字面量：这一层是 adoptedStyleSheets，追加在视图自己那张表之后，
+     同特异性下会覆盖视图里的 var(--shadow-2)，于是深色主题也拿到了浅色阴影。
+     改成同一条令牌后两层不再打架，阴影跟随主题。 */
+  box-shadow: var(--shadow-2);
 }
 .card:active { transform: translate3d(0, -1px, 0) scale(0.995); transition-duration: 90ms; }
 .thumb img { transition: transform 520ms var(--e-glide); }
 .card:hover .thumb img { transform: scale(1.05); }
 
 .btn { transition: transform 160ms var(--e-out), box-shadow 200ms var(--e-out), background-color 160ms var(--e-out); }
-.btn:hover { transform: translateY(-1px); box-shadow: 0 10px 22px -16px rgba(16, 24, 40, 0.4); }
+.btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-1); }
 .btn:active { transform: scale(0.972); transition-duration: 80ms; }
 
 .filters { animation: embedRise 360ms var(--e-out) both; }
