@@ -2111,7 +2111,27 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         count = sum(1 for item in records if str(item.get("time", "")).startswith(today))
         return ledger, count
 
-    def _can_recommend_owner(self, evaluation, score, recommended_today):
+    def _owner_share_gate(self, video=None, *, evaluation=None, watch_id=""):
+        """读取主人接收偏好：暂停优先于正反馈；读取失败不阻塞正常分享。"""
+        try:
+            from .owner_feedback import OwnerFeedbackService
+
+            return OwnerFeedbackService(self).share_decision(
+                video, evaluation=evaluation, watch_id=watch_id
+            )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 主人接收偏好读取失败，按无偏好处理：{type(exc).__name__}")
+            return {"veto": False, "boost": False, "reason": "", "feedback_ids": []}
+
+    def _remember_owner_share_context(self, **fields):
+        try:
+            from .owner_feedback import remember_owner_share
+
+            remember_owner_share(self, fields)
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 记录主人分享上下文失败（不影响分享）：{type(exc).__name__}")
+
+    def _can_recommend_owner(self, evaluation, score, recommended_today, *, video=None, watch_id=""):
         if isinstance(evaluation, dict) and any(
             evaluation.get(key)
             for key in ("_owner_rejected", "owner_rejected", "_topic_owner_rejected")
@@ -2120,7 +2140,11 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             return False
         if self._owner_recommend_delivery() == "off":
             return False
-        if not evaluation.get("recommend_owner", False):
+        gate = self._owner_share_gate(video, evaluation=evaluation, watch_id=watch_id)
+        if gate.get("veto"):
+            return False
+        boosted = bool(gate.get("boost"))
+        if not boosted and not evaluation.get("recommend_owner", False):
             return False
         try:
             gap = max(0, int(self.config.get("RECOMMEND_OWNER_MIN_GAP_MINUTES", 120)))
@@ -2136,7 +2160,9 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         min_score = max(1, min(10, min_score))
         if isinstance(score, bool) or not isinstance(score, (int, float)):
             return False
-        if not min_score <= score <= 10 or not str(evaluation.get("recommend_reason") or "").strip():
+        if not min_score <= score <= 10:
+            return False
+        if not boosted and not str(evaluation.get("recommend_reason") or "").strip():
             return False
         try:
             daily_limit = int(self.config.get("RECOMMEND_OWNER_DAILY_LIMIT", 3))
@@ -2867,9 +2893,19 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             # 点赞是最轻量的操作，如果连这个都失败大概率是风控
                             interaction_failed = True
                     # 推荐独立于互动结果：点赞失败或 Cookie 校验失败不该连「分享给主人」一起吞掉。
+                    owner_share_gate = self._owner_share_gate(video, evaluation=evaluation, watch_id=watch_id)
+                    if owner_share_gate.get("veto"):
+                        logger.info(
+                            "[BiliBot] 主人已暂停接收此类分享，本次不向主人推荐："
+                            f"{owner_share_gate.get('reason', 'owner_pause')}"
+                        )
                     owner_recommend_ready = (
                         bvid not in getattr(self, "_owner_recommended_bvids", set())
-                        and self._can_recommend_owner(evaluation, score, owner_recommend_count)
+                        and not owner_share_gate.get("veto")
+                        and self._can_recommend_owner(
+                            evaluation, score, owner_recommend_count,
+                            video=video, watch_id=watch_id,
+                        )
                         and not topic_owner_rejected(self, video, evaluation, strict=True)
                         and not self._cep_owner_recommend_claimed(evaluation, score, bvid)
                     )
@@ -3053,6 +3089,16 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             self._owner_recommended_bvids.add(bvid)
                             recommend_ledger[bvid] = {"time": self._owner_last_recommended_at, "title": video.get("title", "")}
                             self._save_json(OWNER_RECOMMEND_LOG_FILE, recommend_ledger)
+                            self._remember_owner_share_context(
+                                share_id=watch_id,
+                                watch_id=watch_id,
+                                bvid=bvid,
+                                title=video.get("title", "") or analysis_info.get("title", ""),
+                                up_mid=str(video.get("up_mid") or analysis_info.get("owner_mid") or ""),
+                                up_name=video.get("up_name") or analysis_info.get("up_name") or analysis_info.get("owner_name") or "",
+                                tname=evaluation.get("partition") or analysis_info.get("tname") or video.get("tname") or "",
+                                channels=[action for action in actions if "主人" in str(action)],
+                            )
                 if not interaction_failed and self._action_decision("follow", score=score, evaluation=evaluation, video=video).allowed:
                     if (
                         await self._execute_proactive_action(

@@ -1599,6 +1599,63 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                 logger.warning(f"[BiliBot] 私信上下文已重置，但确认消息发送失败：{mid}")
             return True
 
+        # 主人本人在B站私信里对分享的明确反馈：只改对应对象，确定性回复截止时间与撤销方式。
+        is_owner_check = getattr(self, "_is_owner", None)
+        if (
+            message.get("content_type") == "text"
+            and callable(is_owner_check)
+            and is_owner_check(mid)
+        ):
+            feedback_reply = ""
+            try:
+                from .owner_feedback import OwnerFeedbackService
+
+                outcome = OwnerFeedbackService(self).handle_feedback(
+                    text=content,
+                    is_owner=True,
+                    owner_uid=str(mid),
+                    message_id=str(message.get("msg_key") or ""),
+                    channel="bilibili_private",
+                )
+                status = str(outcome.get("status") or "")
+                if status == "applied":
+                    feedback_reply = str(outcome.get("confirmation") or "")
+                elif status == "duplicate":
+                    feedback_reply = (
+                        str(outcome.get("confirmation") or "")
+                        + "\n（这条反馈已经处理过，没有重复生效。）"
+                    ).strip()
+                elif status == "needs_clarification":
+                    feedback_reply = str(outcome.get("question") or "")
+            except Exception as exc:
+                logger.warning(f"[BiliBot] 主人私信反馈处理失败（按普通私信继续）：{type(exc).__name__}")
+            if feedback_reply:
+                reply_outcome = await self.event_runtime.execute(
+                    ActionRequest(
+                        key=f"private_feedback_reply:{message['msg_key']}",
+                        kind="private_reply",
+                        event_key=claim.event_key,
+                        target_id=mid,
+                        priority=0,
+                        metadata={"budget_exempt": True, "control_reply": True},
+                    ),
+                    lambda: self._send_bili_private_message(mid, feedback_reply),
+                )
+                if reply_outcome.success:
+                    await self.event_runtime.transition(
+                        claim.event_key, EventState.SENT, "owner_feedback_reply"
+                    )
+                    return True
+                if str(reply_outcome.state) == "unknown":
+                    await self.event_runtime.transition(
+                        claim.event_key, EventState.SENT, "owner_feedback_reply_unknown"
+                    )
+                    return True
+                await self.event_runtime.transition(
+                    claim.event_key, EventState.FAILED, "owner_feedback_reply_failed"
+                )
+                return False
+
         score = self._affection.get(mid, 0)
         logger.info(
             f"[BiliBot] ✉️ 收到私信 {username}（{LEVEL_NAMES[self._get_level(score, mid)]}|{score}分）：{content[:100]}"

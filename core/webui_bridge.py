@@ -224,6 +224,8 @@ def register_webui(plugin_instance: Any, context: Context):
         ("environment", "GET", handle_get_environment, "BiliBot runtime environment"),
         ("persona/state", "GET", handle_get_persona_state, "BiliBot persona state"),
         ("interest/status", "GET", handle_get_interest_status, "BiliBot video interest status"),
+        ("feedback", "GET", handle_get_owner_feedback, "BiliBot owner feedback list"),
+        ("feedback/undo", "POST", handle_undo_owner_feedback, "Undo one BiliBot owner feedback"),
         ("taste/profile", "GET", handle_get_taste_profile, "BiliBot taste profile"),
         ("taste/profile", "POST", handle_save_taste_profile, "Save BiliBot taste profile"),
         ("taste/summarize", "POST", handle_summarize_taste_profile, "Summarize taste from persona"),
@@ -1445,6 +1447,39 @@ async def handle_extension_refresh(plugin: Any):
     except Exception as exc:
         logger.warning(f"[BiliBot Extensions] refresh failed: {exc}")
         return _response([], "扩展刷新失败，主插件功能不受影响")
+
+
+# ── 主人反馈（只影响给主人的分享 / 临时的角色选片降权） ──
+
+
+async def handle_get_owner_feedback(plugin: Any):
+    """列出主人反馈记录（DTO 不含主人 uid，也不含反馈原文）。"""
+    try:
+        from .owner_feedback import OwnerFeedbackService
+
+        return _response(OwnerFeedbackService(plugin).list_feedback())
+    except Exception as exc:
+        logger.warning(f"[BiliBot WebUI] owner feedback list failed: {type(exc).__name__}")
+        return _failure("读取主人反馈失败", 500)
+
+
+async def handle_undo_owner_feedback(plugin: Any):
+    """撤销一条主人反馈。body: {"id": "<反馈编号>"}。"""
+    try:
+        body = await request.json(default={})
+        body = body if isinstance(body, dict) else {}
+        feedback_id = str(body.get("id") or body.get("feedback_id") or "").strip()
+        if not feedback_id:
+            return _failure("缺少反馈编号 id", 400)
+        from .owner_feedback import OwnerFeedbackService
+
+        result = OwnerFeedbackService(plugin).undo(feedback_id)
+        if result.get("status") == "not_found":
+            return _failure("没有这条反馈", 404)
+        return _response(result)
+    except Exception as exc:
+        logger.warning(f"[BiliBot WebUI] owner feedback undo failed: {type(exc).__name__}")
+        return _failure("撤销主人反馈失败", 500)
 
 
 # ── 历史记录（「它刷过的视频」） ──

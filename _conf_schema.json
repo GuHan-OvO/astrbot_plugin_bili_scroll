@@ -1684,6 +1684,39 @@
       "ENABLE_OWNER_RECOMMEND": true
     }
   },
+  "OWNER_FEEDBACK_PAUSE_DAYS": {
+    "description": "【给主人推荐】主人叫停某类分享的默认暂停天数",
+    "type": "int",
+    "default": 7,
+    "min": 1,
+    "max": 90,
+    "hint": "主人明确说“最近别给我推这个 UP / 这个题材了”时，暂停向主人分享该对象的默认天数；到期自动恢复，可随时撤销。",
+    "condition": {
+      "ENABLE_OWNER_RECOMMEND": true
+    }
+  },
+  "OWNER_FEEDBACK_ROLE_DAYS": {
+    "description": "【给主人推荐】主人要求角色少刷某类内容的默认天数",
+    "type": "int",
+    "default": 7,
+    "min": 1,
+    "max": 30,
+    "hint": "主人说“你最近少刷点这个吧”时，角色选片排序临时降权的默认天数；只影响排序，不改她的长期口味和评分。",
+    "condition": {
+      "ENABLE_OWNER_RECOMMEND": true
+    }
+  },
+  "OWNER_FEEDBACK_BOOST_DAYS": {
+    "description": "【给主人推荐】主人说“以后多给我发这种”的有效天数",
+    "type": "int",
+    "default": 30,
+    "min": 1,
+    "max": 365,
+    "hint": "主人明确表示以后多分享相似内容时，这份分享正反馈的默认有效期；只增加给主人分享的倾向，不改她的评分，也不越过频率、额度和公开写出规则。",
+    "condition": {
+      "ENABLE_OWNER_RECOMMEND": true
+    }
+  },
   "CUSTOM_RECOMMEND_INSTRUCTION": {
     "description": "【给主人推荐】推荐语补充提示词",
     "type": "text",

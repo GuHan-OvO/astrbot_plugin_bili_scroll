@@ -160,6 +160,7 @@ def build_index(plugin: Any) -> dict[str, Any]:
         "fatigues": [],
         # 兼容旧调用方的显式不喜欢视图（小写，不含疲劳）；新代码用上面三个字段。
         "negative": set(),
+        "owner_downweights": [],
     }
     try:
         index["tids"] = set(plugin._get_taste_tids() or [])
@@ -236,6 +237,14 @@ def build_index(plugin: Any) -> dict[str, Any]:
     index["negative"] = {
         value.casefold() for value in (*index["profile_dislikes"], *index["dislikes"])
     }
+
+    # 主人明确要求“最近少刷点这个”时，只在到期前临时降权（不写入她的口味画像）。
+    try:
+        from .owner_feedback import owner_rank_downweights
+
+        index["owner_downweights"] = owner_rank_downweights(plugin)
+    except Exception:
+        index["owner_downweights"] = []
     return index
 
 
@@ -291,6 +300,17 @@ def score_video(
             if fatigues:
                 score -= PENALTY_FATIGUE
                 reasons.append(f"疲劳:{_first_matched(fatigues)}")
+
+    for item in index.get("owner_downweights") or []:
+        try:
+            from .owner_feedback import owner_downweight_matches
+
+            if owner_downweight_matches(video, item):
+                score -= float(item.get("penalty") or 0.40)
+                reasons.append(f"少刷:{str(item.get('label') or '').strip()}")
+                break
+        except Exception:
+            continue
 
     if not reasons:
         return score, ""

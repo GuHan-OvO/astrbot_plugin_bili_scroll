@@ -1813,7 +1813,46 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
 
     @filter.command("bili帮助")
     async def cmd_help(self, event: AstrMessageEvent):
-        yield event.plain_result("📺 BiliBot 命令\n━━━━━━━━━━━━\n/bili登录 — 扫码登录\n/bili确认 — 确认扫码\n/bili状态 — 运行状态\n/bili直播 — 进入指定直播间参与弹幕互动\n/bili计划 — 查看今日主动/动态/看番时间\n/bili分区 — 查看视频池中文填法和分区名\n/bili启动 — 启动\n/bili停止 — 停止\n/bili主动 — 立刻触发一次主动看视频\n/bili解析 [链接/BV号] — 解析指定、引用或上一个视频\n/bili开关 — 功能开关\n/bili刷新 — 刷新Cookie\n/bili记忆 — 搜索记忆\n/bili好感 — 好感度\n/bili拉黑 — 手动拉黑\n/bili解黑 — 解除拉黑\n/bili黑名单 — 查看黑名单\n/bili兴趣 — 查看近期视频口味与已沉淀偏好\n/bili性格 — 查看性格演化\n/bili性格编辑 — 手动编辑性格\n/bili性格删除 — 删除演化条目\n/bili日志 视频 — 主动看视频&评论记录\n/bili日志 番剧 — 看番记录\n/bili日志 动态 — 动态发布记录\n/bili日志 回复 — 评论回复记录\n/bili日志 查询 — 自主查询与实测记录\n/bili测试查询 BV号 [问题] — 只读测试查询流程\n/bili开关 查询 — 自主查询总开关\n/bili开关 解析 — 视频解析总开关\n/bili开关 自动解析 — 聊天链接自动解析开关\n/bili开关 手动解析 — /bili解析 命令开关\n/bili开关 LLM解析 — bili_parse_video 工具开关\n/bili开关 解析视频 — 是否发送原视频切片\n/bili开关 筛选 — 主动看视频前标题筛选\n/bili开关 直播回复 — 直播间弹幕互动开关\n/bili联动 — 查看直播伴侣联动状态\n/bili看番 — 手动触发看番\n/bili番剧记忆 — 查看追番进度\n/bili永久记忆 — 查看/删除永久记忆\n/bili动态 — 手动发动态\n/bili绑定 — 绑定QQ与B站UID\n/bili解绑 — 解除绑定\n/bili清理 — 清理临时文件\n/bili帮助 — 本帮助\n/biliUMO — 获取当前UMO并自动填入配置\n━━━━━━━━━━━━\n💡 首次用 /bili登录\n💡 视频池配置不会背编号时，用 /bili分区 查中文填法")
+        yield event.plain_result("📺 BiliBot 命令\n━━━━━━━━━━━━\n/bili登录 — 扫码登录\n/bili确认 — 确认扫码\n/bili状态 — 运行状态\n/bili直播 — 进入指定直播间参与弹幕互动\n/bili计划 — 查看今日主动/动态/看番时间\n/bili分区 — 查看视频池中文填法和分区名\n/bili启动 — 启动\n/bili停止 — 停止\n/bili主动 — 立刻触发一次主动看视频\n/bili解析 [链接/BV号] — 解析指定、引用或上一个视频\n/bili开关 — 功能开关\n/bili刷新 — 刷新Cookie\n/bili记忆 — 搜索记忆\n/bili好感 — 好感度\n/bili拉黑 — 手动拉黑\n/bili解黑 — 解除拉黑\n/bili黑名单 — 查看黑名单\n/bili兴趣 — 查看近期视频口味与已沉淀偏好\n/bili反馈 [撤销 编号] — 查看/撤销主人对分享与选片的反馈\n/bili性格 — 查看性格演化\n/bili性格编辑 — 手动编辑性格\n/bili性格删除 — 删除演化条目\n/bili日志 视频 — 主动看视频&评论记录\n/bili日志 番剧 — 看番记录\n/bili日志 动态 — 动态发布记录\n/bili日志 回复 — 评论回复记录\n/bili日志 查询 — 自主查询与实测记录\n/bili测试查询 BV号 [问题] — 只读测试查询流程\n/bili开关 查询 — 自主查询总开关\n/bili开关 解析 — 视频解析总开关\n/bili开关 自动解析 — 聊天链接自动解析开关\n/bili开关 手动解析 — /bili解析 命令开关\n/bili开关 LLM解析 — bili_parse_video 工具开关\n/bili开关 解析视频 — 是否发送原视频切片\n/bili开关 筛选 — 主动看视频前标题筛选\n/bili开关 直播回复 — 直播间弹幕互动开关\n/bili联动 — 查看直播伴侣联动状态\n/bili看番 — 手动触发看番\n/bili番剧记忆 — 查看追番进度\n/bili永久记忆 — 查看/删除永久记忆\n/bili动态 — 手动发动态\n/bili绑定 — 绑定QQ与B站UID\n/bili解绑 — 解除绑定\n/bili清理 — 清理临时文件\n/bili帮助 — 本帮助\n/biliUMO — 获取当前UMO并自动填入配置\n━━━━━━━━━━━━\n💡 首次用 /bili登录\n💡 视频池配置不会背编号时，用 /bili分区 查中文填法")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("bili反馈")
+    async def cmd_owner_feedback(self, event: AstrMessageEvent):
+        """查看或撤销主人反馈：/bili反馈 [撤销 <反馈编号>]"""
+        from .core.owner_feedback import OwnerFeedbackService
+
+        parts = (event.message_str or "").strip().split(maxsplit=2)
+        service = OwnerFeedbackService(self)
+        if len(parts) >= 2 and parts[1].lower() in {"撤销", "undo", "恢复"}:
+            if len(parts) < 3 or not parts[2].strip():
+                yield event.plain_result("用法：/bili反馈 撤销 <反馈编号>")
+                return
+            result = service.undo(parts[2].strip())
+            if result.get("status") == "undone":
+                yield event.plain_result(
+                    f"↩️ 已撤销反馈 {result.get('feedback_id')}，相关分享或选片行为已恢复。"
+                )
+            elif result.get("status") == "already_undone":
+                yield event.plain_result(f"反馈 {result.get('feedback_id')} 之前已经撤销过了。")
+            else:
+                yield event.plain_result(f"没找到反馈 {parts[2].strip()}。发送 /bili反馈 查看编号。")
+            return
+        data = service.list_feedback()
+        items = data.get("feedback") or []
+        if not items:
+            yield event.plain_result("目前没有主人反馈记录。")
+            return
+        lines = ["🗣️ 主人反馈", "━━━━━━━━━━━━"]
+        for item in items[:20]:
+            status = {"active": "生效中", "expired": "已到期", "undone": "已撤销"}.get(
+                str(item.get("status") or ""), str(item.get("status") or "")
+            )
+            expiry = f"｜至 {item.get('expires_text')}" if item.get("expires_text") else ""
+            lines.append(
+                f"· {item.get('id')}｜{item.get('kind_label')}「{item.get('label')}」｜{status}{expiry}"
+            )
+        lines.append("撤销：/bili反馈 撤销 <反馈编号>")
+        yield event.plain_result("\n".join(lines))
 
     # ===== QQ↔B站 记忆互通 =====
     @filter.command("bili绑定")
@@ -1874,10 +1913,22 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
     async def inject_bili_memory(self, event: AstrMessageEvent, req: ProviderRequest):
         """QQ对话自动注入B站侧记忆：永久记忆 + 语义检索相关记忆"""
         try:
-            await self._maybe_trigger_proactive_from_llm(event, req)
             msg = event.message_str or ""
             if not msg or msg.startswith("/"):
                 return
+            # 主人本人的明确反馈先于普通对话处理：只改对应对象，重复投递幂等。
+            try:
+                from .core.owner_feedback import observe_owner_feedback_event
+
+                feedback_note = observe_owner_feedback_event(self, event)
+                if feedback_note:
+                    self._inject_context_block_before_user(req, feedback_note)
+            except Exception as exc:
+                try:
+                    logger.warning(f"[BiliBot] 主人反馈处理失败（不影响回复）：{type(exc).__name__}")
+                except Exception:
+                    pass
+            await self._maybe_trigger_proactive_from_llm(event, req)
             if self._inject_recent_group_share_into_request(event, req):
                 logger.debug("[BiliBot] recent group share context injected before user message")
             qq_id = str(event.get_sender_id())
