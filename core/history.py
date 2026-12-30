@@ -19,6 +19,11 @@ _DEFAULT_LIMIT = 24
 _LIST_FIELDS = (
     "time",
     "bvid",
+    "watch_id",
+    "request_id",
+    "attempt_id",
+    "account",
+    "part",
     "title",
     "up_name",
     "up_mid",
@@ -36,6 +41,9 @@ _LIST_FIELDS = (
     "analysis_basis",
     "recommend_reason",
     "recommended_at",
+    "evaluation_status",
+    "posted_comment",
+    "comment_rpid",
 )
 
 
@@ -202,6 +210,8 @@ def _matches(entry: dict, *, min_score, max_score, mood, source, recommended, fa
 
 def _public_entry(entry: dict) -> dict:
     item = {key: entry.get(key) for key in _LIST_FIELDS}
+    item["watch_id"] = str(entry.get("watch_id") or "")
+    item["legacy_record"] = not bool(item["watch_id"])
     item["recommended"] = is_recommended(entry)
     item["failed"] = is_failed(entry)
     # 前端靠这三项决定：显示什么原因、给不给重试按钮
@@ -291,23 +301,45 @@ def query_history(
     }
 
 
-def find_entry(entries: Any, bvid: str) -> dict | None:
-    """按 BV 号取单条（重复出现时取最新那条）。"""
+def find_entry(entries: Any, bvid: str, *, watch_id: str = "") -> dict | None:
+    """取单条记录：给 watch_id 时只精确命中那一次观看；否则按 BV 取最新一条（旧口径）。
+
+    旧记录没有 watch_id 时仍可按 bvid 查看，卡片标「旧数据口径」；一旦指定了
+    watch_id，绝不回退到同 BV 的最新记录，避免同 BV 两次观看串详情。
+    """
+    rows_in = [e for e in (entries if isinstance(entries, list) else []) if isinstance(e, dict)]
+    wanted = str(watch_id or "").strip()
+    if wanted:
+        hits = [e for e in rows_in if str(e.get("watch_id") or "").strip() == wanted]
+        if not hits:
+            return None
+        latest = hits[-1]
+        same_bv = [
+            e for e in rows_in
+            if latest.get("bvid") and str(e.get("bvid") or "") == str(latest.get("bvid") or "")
+        ]
+        detail = dict(latest)
+        detail["recommended"] = is_recommended(latest)
+        detail["failed"] = is_failed(latest)
+        detail["score"] = _to_float(latest.get("score")) or 0.0
+        detail["seen_times"] = len(same_bv) or len(hits)
+        detail["watch_id"] = wanted
+        return detail
     target = str(bvid or "").strip()
     if not target:
         return None
-    rows = [
-        e
-        for e in (entries if isinstance(entries, list) else [])
-        if isinstance(e, dict) and str(e.get("bvid") or "") == target
-    ]
+    rows = [e for e in rows_in if str(e.get("bvid") or "") == target]
     if not rows:
         return None
-    rows.sort(key=lambda e: str(e.get("time") or ""), reverse=True)
-    latest = rows[0]
+    # 同一分钟的旧记录保持原有顺序，取最后（较新）那条，不依赖不稳定排序。
+    rows = sorted(enumerate(rows), key=lambda pair: (str(pair[1].get("time") or ""), pair[0]))
+    rows = [item for _, item in rows]
+    latest = rows[-1]
     detail = dict(latest)
     detail["recommended"] = is_recommended(latest)
     detail["failed"] = is_failed(latest)
     detail["score"] = _to_float(latest.get("score")) or 0.0
     detail["seen_times"] = len(rows)
+    detail["watch_id"] = str(latest.get("watch_id") or "")
+    detail["legacy_record"] = not bool(detail["watch_id"])
     return detail

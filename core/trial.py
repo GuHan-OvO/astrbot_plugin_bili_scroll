@@ -18,6 +18,10 @@ import time
 from typing import Any
 
 from .safe_logger import logger
+from .evidence import has_watchable_evidence
+from .identity import (
+    is_watch_id, new_attempt_id, new_request_id, watch_account_from_plugin,
+)
 
 MAX_CANDIDATES = 5
 """只回前几条，够看口味就行。"""
@@ -83,6 +87,7 @@ async def run_trial(plugin) -> dict:
     started = time.monotonic()
     result: dict[str, Any] = {
         "ok": True,
+        "request_id": new_request_id("trial"),
         "cookie": {},
         "candidates": [],
         "candidate_total": 0,
@@ -136,6 +141,7 @@ def _state(plugin) -> dict:
             "finished_at": 0.0,
             "watched": None,
             "error": "",
+            "request_id": "",
         }
         setattr(plugin, _STATE_ATTR, state)
     return state
@@ -152,27 +158,87 @@ def _watch_entries(plugin) -> list:
         return []
 
 
-def _latest_watched(plugin, before: int) -> dict | None:
-    """跑完后找出新落进去的那条。没新增说明这一轮没看成。"""
-    rows = _watch_entries(plugin)
-    if len(rows) <= before:
-        return None
-    latest = rows[-1]
-    if not isinstance(latest, dict):
-        return None
+def _visibility_for_rpid(plugin, rpid) -> str:
+    """读复核日志里该 rpid 的最新可见性状态（只读）。"""
+    if not rpid:
+        return ""
+    from .config import VERIFY_LOG_FILE
+
+    try:
+        rows = plugin._load_json(VERIFY_LOG_FILE, [])
+    except Exception:
+        rows = []
+    matched = [
+        row for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and str(row.get("rpid") or "") == str(rpid)
+    ]
+    if not matched:
+        return "pending"
+    return str(matched[-1].get("state") or "")
+
+
+def _watched_payload(plugin, entry: dict) -> dict:
+    """把一条收据整理成自检/试跑展示用的字段（短评/实发原文/受理/可见性分列）。"""
+    if not isinstance(entry, dict):
+        return {}
+    failed = str(entry.get("evaluation_status") or "") == "failed"
+    comment_status = str(entry.get("comment_status") or "not_attempted")
+    posted_comment = str(entry.get("posted_comment") or "")
+    if comment_status == "not_attempted" and posted_comment:
+        comment_status = "accepted"
+    try:
+        comment_rpid = int(entry.get("comment_rpid") or 0)
+    except (TypeError, ValueError):
+        comment_rpid = 0
+    platform_accepted = {
+        "accepted": True,
+        "failed": False,
+        "unknown": None,
+    }.get(comment_status)
     return {
-        "bvid": latest.get("bvid", ""),
-        "title": latest.get("title", ""),
-        "up_name": latest.get("up_name", ""),
-        "score": latest.get("score"),
-        "mood": latest.get("mood"),
-        "comment": latest.get("comment", ""),
-        "review": latest.get("review", ""),
-        "score_reason": latest.get("score_reason", ""),
-        "actions": latest.get("actions", []),
-        "time": latest.get("time", ""),
-        "failed": str(latest.get("evaluation_status") or "") == "failed",
+        "bvid": entry.get("bvid", ""),
+        "watch_id": entry.get("watch_id", ""),
+        "attempt_id": entry.get("attempt_id", ""),
+        "request_id": entry.get("request_id", ""),
+        "title": entry.get("title", ""),
+        "up_name": entry.get("up_name", ""),
+        "score": entry.get("score"),
+        "mood": entry.get("mood"),
+        "comment": entry.get("comment", ""),
+        "review": entry.get("review", ""),
+        "score_reason": entry.get("score_reason", ""),
+        "actions": entry.get("actions", []),
+        "time": entry.get("time", ""),
+        "failed": failed,
+        "analysis_basis": entry.get("analysis_basis", ""),
+        "posted_comment": posted_comment,
+        "comment_rpid": comment_rpid,
+        "comment_status": comment_status,
+        "platform_accepted": platform_accepted,
+        "visibility": _visibility_for_rpid(plugin, comment_rpid) if comment_rpid else "",
     }
+
+
+def _watched_for_request(plugin, request_id: str) -> dict | None:
+    """只读本轮 request_id 关联的收据；不看列表长度、不取末行。"""
+    rid = str(request_id or "").strip()
+    if not rid:
+        return None
+    try:
+        from .watch_log import load_watch_entries
+
+        rows = load_watch_entries(plugin)
+    except Exception:
+        rows = _watch_entries(plugin)
+    matches = [
+        row for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict)
+        and str(row.get("request_id") or "") == rid
+        and str(row.get("record_kind") or "") != "preview"
+    ]
+    if not matches:
+        return None
+    return _watched_payload(plugin, matches[-1])
 
 
 def _cooldown_remaining(plugin, now: float | None = None) -> int:
@@ -210,7 +276,7 @@ def start_live(plugin) -> dict:
             "retry_after": remaining,
         }
 
-    before = len(_watch_entries(plugin))
+    request_id = new_request_id("trial_live")
     state.update(
         {
             "running": True,
@@ -218,16 +284,17 @@ def start_live(plugin) -> dict:
             "finished_at": 0.0,
             "watched": None,
             "error": "",
+            "request_id": request_id,
         }
     )
 
     async def runner() -> None:
         try:
-            await plugin._run_proactive(max_watch=1)
+            await plugin._run_proactive(max_watch=1, request_id=request_id)
         except Exception as exc:  # _run_proactive 自己会吞，这里是双保险
             state["error"] = str(exc)
         finally:
-            state["watched"] = _latest_watched(plugin, before)
+            state["watched"] = _watched_for_request(plugin, request_id)
             state["running"] = False
             state["finished_at"] = time.time()
 
@@ -237,7 +304,7 @@ def start_live(plugin) -> dict:
         state["running"] = False
         state["finished_at"] = time.time()
         return {"started": False, "reason": f"没有事件循环：{exc}", "retry_after": 0}
-    return {"started": True}
+    return {"started": True, "request_id": request_id}
 
 
 def live_status(plugin) -> dict:
@@ -248,11 +315,24 @@ def live_status(plugin) -> dict:
     running = bool(state.get("running"))
     end = time.time() if running else finished_at
     elapsed = max(0, int((end - started_at) * 1000)) if started_at else 0
+    watched = state.get("watched")
+    if running:
+        status = "running"
+    elif state.get("error"):
+        status = "error"
+    elif watched and watched.get("failed"):
+        status = "evaluation_failed"
+    elif watched:
+        status = "ok"
+    else:
+        status = "no_watch"
     return {
         "running": running,
         "elapsed_ms": elapsed,
-        "watched": state.get("watched"),
+        "watched": watched,
         "error": state.get("error") or "",
+        "status": status,
+        "request_id": state.get("request_id") or "",
         "finished_at": finished_at,
         "cooldown_remaining": _cooldown_remaining(plugin),
         "cooldown_total": LIVE_COOLDOWN_SECONDS,
@@ -266,34 +346,191 @@ RETRY_MAX_PARALLEL = 3
 """同时最多重试几条。重试是真的重新下载+多模态分析，不能无限并发。"""
 
 
-def _fold_retry_result(plugin, bvid: str) -> bool:
-    """把重试结果回写到 watch_log 那条失败记录，页面上才能看到变化。
+def _fold_retry_result(
+    plugin, bvid: str, *, watch_id: str = "", patch=None, entry_time=None
+) -> bool:
+    """把补评结果回写到原观看记录（优先按 watch_id 精确命中）。
 
-    重试走的是 ``_watch_video_and_save_memory``，它只更新 video_memory，
-    不碰 watch_log；不回写的话前端永远显示「评价失败」。
+    不改原观看时间、不新开一条记录；旧数据没有 watch_id 时回退按 bvid 找最近一条。
     """
     try:
-        from .config import VIDEO_MEMORY_FILE
         from .watch_log import update_watch_entry
 
-        info = (plugin._load_json(VIDEO_MEMORY_FILE, {}) or {}).get(bvid) or {}
-        if not info:
-            return False
-        patch_data = {
-            "evaluation_status": "",
-            "score": info.get("score"),
-            "score_reason": info.get("score_reason", ""),
-            "mood": info.get("mood", ""),
-            "review": info.get("review", ""),
-            "comment": info.get("comment") or "看过",
-            "analysis_basis": info.get("analysis_basis", ""),
-            "time": time.strftime("%Y-%m-%d %H:%M"),
-            "diagnostic": None,
-        }
+        if patch is None:
+            from .config import VIDEO_MEMORY_FILE
+
+            cache = plugin._load_json(VIDEO_MEMORY_FILE, {}) or {}
+            info = cache.get(bvid) or {} if isinstance(cache, dict) else {}
+            if not info:
+                return False
+            patch_data = {
+                "evaluation_status": "",
+                "score": info.get("score"),
+                "score_reason": info.get("score_reason", ""),
+                "mood": info.get("mood", ""),
+                "review": info.get("review", ""),
+                "comment": info.get("comment") or "看过",
+                "analysis_basis": info.get("analysis_basis", ""),
+                "diagnostic": None,
+            }
+        else:
+            patch_data = dict(patch)
+        if watch_id:
+            return bool(update_watch_entry(plugin, bvid, patch_data, watch_id=watch_id))
+        if entry_time is not None:
+            return bool(update_watch_entry(plugin, bvid, patch_data, entry_time=entry_time))
         return bool(update_watch_entry(plugin, bvid, patch_data))
     except Exception as exc:
         logger.warning(f"[BiliBot] 重试结果回写历史失败 {bvid}：{exc}")
         return False
+
+
+def _all_watch_entries(plugin) -> list:
+    """读主文件 + 归档的完整观看记录（补评查找原记录用）。"""
+    try:
+        from .watch_log import load_watch_entries
+
+        rows = load_watch_entries(plugin)
+        if isinstance(rows, list):
+            return rows
+    except Exception:
+        pass
+    return _watch_entries(plugin)
+
+
+def _find_retry_target(plugin, key: str):
+    rows = [row for row in _all_watch_entries(plugin) if isinstance(row, dict)]
+    if is_watch_id(key):
+        for row in reversed(rows):
+            if str(row.get("watch_id") or "").strip() == key:
+                return row
+        return None
+    # 旧数据口径：没有 watch_id 时按 bvid 找最近一条评价失败记录。
+    candidates = [
+        row for row in rows
+        if str(row.get("bvid") or "").strip().lower() == key.lower()
+    ]
+    failed = [
+        row for row in candidates
+        if str(row.get("evaluation_status") or "") == "failed"
+    ]
+    pool = failed or candidates
+    return pool[-1] if pool else None
+
+
+async def _reevaluate_watch(plugin, key: str) -> dict:
+    """补评：沿用原 watch_id / 原观看时间 / 原依据重新评价；不重下、不追补互动。
+
+    返回 {ok, message, folded, watch_id, attempt_id, score, evaluation_status}。
+    """
+    target = _find_retry_target(plugin, key)
+    if not isinstance(target, dict):
+        return {
+            "ok": False, "message": "没有找到对应的观看记录，未重新观看",
+            "folded": False, "watch_id": "", "attempt_id": "",
+        }
+    bvid = str(target.get("bvid") or "").strip()
+    watch_id = str(target.get("watch_id") or "").strip()
+    attempt_id = new_attempt_id(watch_id or bvid or key, "reevaluate")
+    from .config import VIDEO_MEMORY_FILE
+
+    cache = plugin._load_json(VIDEO_MEMORY_FILE, {}) if hasattr(plugin, "_load_json") else {}
+    cached = cache.get(bvid, {}) if isinstance(cache, dict) else {}
+    if not isinstance(cached, dict):
+        cached = {}
+    # 原观看 entry 自己的依据优先；缓存只在与本次 watch 对应（或旧缓存无 watch_id）时复用。
+    basis = str(target.get("analysis_basis") or "").strip().lower()
+    cached_matches = bool(
+        has_watchable_evidence(cached)
+        and (not cached.get("watch_id") or not watch_id or str(cached.get("watch_id")) == watch_id)
+    )
+    if basis not in {"subtitles", "video_media"}:
+        basis = str(cached.get("analysis_basis") or "").strip().lower() if cached_matches else ""
+    description = ""
+    if cached_matches:
+        description = str(cached.get("analysis") or cached.get("summary") or "").strip()
+    if not description and has_watchable_evidence(target):
+        description = str(target.get("content_summary") or target.get("analysis") or "").strip()
+    if basis not in {"subtitles", "video_media"} or not description:
+        return {
+            "ok": False,
+            "message": "原观看没有可复用的字幕/画面内容依据，未重新下载，无法补评",
+            "folded": False, "watch_id": watch_id, "attempt_id": attempt_id,
+        }
+    info = {
+        "bvid": bvid,
+        "title": target.get("title") or cached.get("title") or "",
+        "up_name": target.get("up_name") or cached.get("owner_name") or "",
+        "owner_name": target.get("up_name") or cached.get("owner_name") or "",
+        "up_mid": str(target.get("up_mid") or cached.get("owner_mid") or ""),
+        "owner_mid": str(target.get("up_mid") or cached.get("owner_mid") or ""),
+        "tname": target.get("tname") or cached.get("tname") or "",
+        "desc": target.get("desc") or cached.get("desc") or "",
+        "analysis_basis": basis,
+        "watch_id": watch_id,
+        "part": target.get("part", 1),
+        "account": target.get("account") or watch_account_from_plugin(plugin),
+    }
+    evaluate = getattr(plugin, "_evaluate_video", None)
+    if not callable(evaluate):
+        return {
+            "ok": False, "message": "当前环境不支持重新评价",
+            "folded": False, "watch_id": watch_id, "attempt_id": attempt_id,
+        }
+    evaluation = await evaluate(info, description)
+    if not evaluation:
+        return {
+            "ok": False, "message": "重新评价仍未成功（未重下、未改动原记录）",
+            "folded": False, "watch_id": watch_id, "attempt_id": attempt_id,
+            "evaluation_status": "failed",
+        }
+    try:
+        score = round(max(1.0, min(10.0, float(evaluation.get("score", 5)))), 1)
+    except (TypeError, ValueError):
+        score = 5.0
+    now_text = time.strftime("%Y-%m-%d %H:%M")
+    patch_data = {
+        "evaluation_status": "",
+        "score": score,
+        "score_reason": str(evaluation.get("score_reason") or ""),
+        "mood": evaluation.get("mood", "平静"),
+        "review": str(evaluation.get("review") or ""),
+        "comment": str(evaluation.get("comment") or target.get("comment") or "看过"),
+        "analysis_basis": basis,
+        "attempt_id": attempt_id,
+        "last_attempt_id": attempt_id,
+        "re_evaluated_at": now_text,
+        "diagnostic": None,
+    }
+    folded = _fold_retry_result(
+        plugin, bvid, watch_id=watch_id, patch=patch_data,
+        entry_time=None if watch_id else target.get("time"),
+    )
+    # 同步更新视频缓存里的评分（只改评价字段，保留原观看时间与内容依据）。
+    if cached_matches and isinstance(cache, dict):
+        try:
+            updated = dict(cached)
+            updated.update({
+                "score": score,
+                "score_reason": patch_data["score_reason"],
+                "mood": patch_data["mood"],
+                "review": patch_data["review"],
+                "evaluation_status": "ok",
+                "last_attempt_id": attempt_id,
+            })
+            cache[bvid] = updated
+            plugin._save_json(VIDEO_MEMORY_FILE, cache)
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 补评更新视频缓存失败: {exc}")
+    return {
+        "ok": True,
+        "message": "补评完成（沿用原观看记录，无重新下载、无追补互动）",
+        "folded": bool(folded),
+        "watch_id": watch_id,
+        "attempt_id": attempt_id,
+        "score": score,
+        "evaluation_status": "",
+    }
 
 
 def _retry_state(plugin) -> dict:
@@ -304,49 +541,49 @@ def _retry_state(plugin) -> dict:
     return state
 
 
-def start_retry(plugin, bvid: str) -> dict:
-    """重试一条评价失败的记录：按 bvid 重新分析并写回 watch_log。
+def start_retry(plugin, key: str) -> dict:
+    """补评一条评价失败的记录：按 watch_id（或旧口径 bvid）定位那一次观看。
 
-    与 ``start_live`` 同样的异步范式——重试一次要几十秒到几分钟，HTTP 请求不能挂着等。
+    沿用原 watch_id / 原观看时间 / 原消耗与依据；不重新下载、不追补互动。
     """
-    raw = str(bvid or "").strip()
-    if not raw or not raw.upper().startswith("BV"):
+    raw = str(key or "").strip()
+    if not raw or not (raw.upper().startswith("BV") or is_watch_id(raw)):
         return {"started": False, "reason": "bvid 无效"}
 
     state = _retry_state(plugin)
     running = state["running"]
     if raw in running:
-        logger.info(f"[BiliBot] 🔁 拒绝重试 {raw}：这条正在重试中")
-        return {"started": False, "reason": "这条正在重试中"}
+        logger.info(f"[BiliBot] 🔁 拒绝补评 {raw}：这条正在补评中")
+        return {"started": False, "reason": "这条正在重试中", "key": raw}
     if len(running) >= RETRY_MAX_PARALLEL:
-        logger.info(f"[BiliBot] 🔁 拒绝重试 {raw}：并发已满 {len(running)}/{RETRY_MAX_PARALLEL}")
+        logger.info(f"[BiliBot] 🔁 拒绝补评 {raw}：并发已满 {len(running)}/{RETRY_MAX_PARALLEL}")
         return {
             "started": False,
             "reason": f"同时最多重试 {RETRY_MAX_PARALLEL} 条，先等前面的跑完",
+            "key": raw,
         }
 
     async def runner() -> None:
         started = time.time()
-        logger.info(f"[BiliBot] 🔁 开始重试评价：{raw}")
+        logger.info(f"[BiliBot] 🔁 开始补评：{raw}")
         try:
-            result = await plugin._watch_video_and_save_memory(
-                raw, memory_source="retry", force_rewatch=True
-            )
-            ok = bool(result.get("ok"))
-            message = str(result.get("message", ""))[:200]
-            folded = False
-            if ok:
-                # 重试只写视频记忆，历史页那条 failed 不会变——必须显式回写。
-                folded = _fold_retry_result(plugin, raw)
-            state["results"][raw] = {
+            outcome = await _reevaluate_watch(plugin, raw)
+            ok = bool(outcome.get("ok"))
+            result = {
                 "ok": ok,
-                "message": message,
-                "folded": folded,
+                "message": str(outcome.get("message", ""))[:200],
+                "folded": bool(outcome.get("folded")),
+                "watch_id": outcome.get("watch_id", ""),
+                "attempt_id": outcome.get("attempt_id", ""),
+                "score": outcome.get("score"),
                 "elapsed_ms": int((time.time() - started) * 1000),
             }
+            state["results"][raw] = result
+            if result["watch_id"]:
+                state["results"][result["watch_id"]] = result
             logger.info(
-                f"[BiliBot] 🔁 重试结束 {raw}：ok={ok} 回写历史={folded} "
-                f"耗时 {int(time.time() - started)}s {message}"
+                f"[BiliBot] 🔁 补评结束 {raw}：ok={ok} 回写历史={result['folded']} "
+                f"耗时 {int(time.time() - started)}s {result['message']}"
             )
         except Exception as exc:
             state["results"][raw] = {
@@ -355,7 +592,7 @@ def start_retry(plugin, bvid: str) -> dict:
                 "folded": False,
                 "elapsed_ms": int((time.time() - started) * 1000),
             }
-            logger.warning(f"[BiliBot] 🔁 重试异常 {raw}：{exc}")
+            logger.warning(f"[BiliBot] 🔁 补评异常 {raw}：{exc}")
         finally:
             running.pop(raw, None)
 
@@ -365,7 +602,7 @@ def start_retry(plugin, bvid: str) -> dict:
     except RuntimeError as exc:
         running.pop(raw, None)
         return {"started": False, "reason": f"没有事件循环：{exc}"}
-    return {"started": True}
+    return {"started": True, "key": raw}
 
 
 def retry_status(plugin) -> dict:

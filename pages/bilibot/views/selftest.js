@@ -1118,18 +1118,34 @@ export function mountSelftest(host) {
   }
 
   /* 真跑结果：这一轮到底看了哪个视频、给了几分、动了什么手。 */
+  const VISIBILITY_LABELS = {
+    visible: "可见",
+    pending: "待复核",
+    self_only: "仅自己可见",
+    folded: "被折叠",
+    invisible: "不可见",
+    deleted: "已删除",
+    unverified: "未查成",
+  };
+
   function renderLive(state) {
     el.trialCard.hidden = false;
     const secs = Math.round(((state && state.elapsed_ms) || 0) / 1000);
     const watched = (state && state.watched) || null;
-    const failed = !!(state && state.error);
+    const runError = !!(state && state.error);
+    const status = (state && state.status) || "";
+    // 评价失败不能再配绿色完成标题（U7）：有失败详情就按失败态展示。
+    const evaluationFailed = Boolean(watched && watched.failed) || status === "evaluation_failed";
+    const failed = runError || evaluationFailed;
 
     markCard(el.trialCard, failed ? "bad" : watched ? "ok" : "idle");
-    el.trialNote.textContent = failed
+    el.trialNote.textContent = runError
       ? `刷视频出错：${state.error}`
-      : watched
-        ? `刷完了，用时 ${secs} 秒`
-        : `跑完了，用时 ${secs} 秒，但这一轮没有看成任何视频（可能全部被跳过）`;
+      : evaluationFailed
+        ? `这一轮看完了视频，但评价失败（用时 ${secs} 秒）`
+        : watched
+          ? `刷完了，用时 ${secs} 秒`
+          : `跑完了，用时 ${secs} 秒，但这一轮没有看成任何视频（可能全部被跳过）`;
 
     clear(el.trialCookie);
     clear(el.trialCandidates);
@@ -1138,6 +1154,8 @@ export function mountSelftest(host) {
 
     addRow(el.trialCookie, "视频", watched.title || watched.bvid);
     addRow(el.trialCookie, "UP", watched.up_name);
+    // 观看短评（模型写的观后感，不一定会公开发出去）与实发原文分开显示。
+    if (watched.comment) addRow(el.trialCookie, "观看短评", watched.comment);
     addRow(
       el.trialCookie,
       "评分",
@@ -1151,9 +1169,33 @@ export function mountSelftest(host) {
       "动作",
       Array.isArray(watched.actions) && watched.actions.length ? watched.actions.join(" / ") : "无（未触发互动）"
     );
+    const commentStatus = watched.comment_status || "not_attempted";
+    addRow(
+      el.trialCookie,
+      "实发原文",
+      watched.posted_comment || (commentStatus === "not_attempted" ? "未发布评论" : "（无原文）")
+    );
+    const accepted = watched.platform_accepted;
+    const rpid = Number(watched.comment_rpid) || 0;
+    addRow(
+      el.trialCookie,
+      "平台受理",
+      accepted === true
+        ? `已受理${rpid ? `（rpid ${rpid}）` : ""}`
+        : accepted === false
+          ? (commentStatus === "unknown" ? "结果未知" : "未受理")
+          : (commentStatus === "unknown" ? "结果未知" : "未提交评论"),
+      accepted === false ? "bad-text" : ""
+    );
+    const visibility = watched.visibility || "";
+    addRow(
+      el.trialCookie,
+      "可见性",
+      visibility ? (VISIBILITY_LABELS[visibility] || visibility) : (rpid ? "待复核" : "—")
+    );
 
     for (const [label, value] of [
-      ["它说的", watched.review || watched.comment],
+      ["它的感想", watched.review],
       ["为什么", watched.score_reason],
     ]) {
       if (!value) continue;

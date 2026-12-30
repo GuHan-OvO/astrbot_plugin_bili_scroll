@@ -225,12 +225,45 @@ def _watch_total(plugin):
         return None
 
 
+def _watch_identity_report(plugin):
+    """只读统计：带 watch_id 的新记录 / 旧数据口径记录数，以及最近一条收据摘要。"""
+    if plugin is None or not callable(getattr(plugin, "_load_json", None)):
+        return {}
+    try:
+        from .watch_log import load_watch_entries
+
+        rows = [r for r in load_watch_entries(plugin) if isinstance(r, dict)]
+    except Exception:
+        return {}
+    identified = sum(1 for row in rows if str(row.get("watch_id") or "").strip())
+    legacy = len(rows) - identified
+    latest = {}
+    if rows:
+        last = rows[-1]
+        latest = {
+            "watch_id": str(last.get("watch_id") or ""),
+            "request_id": str(last.get("request_id") or ""),
+            "attempt_id": str(last.get("attempt_id") or ""),
+            "bvid": str(last.get("bvid") or ""),
+            "time": str(last.get("time") or ""),
+            "failed": str(last.get("evaluation_status") or "") == "failed",
+            "legacy_record": not bool(str(last.get("watch_id") or "").strip()),
+        }
+    return {"identified": identified, "legacy": legacy, "latest": latest}
+
+
 def _data_report(plugin=None) -> dict:
     watch_count = _json_list_len(WATCH_LOG_FILE)
     verify_count = _json_list_len(VERIFY_LOG_FILE)
     db = Path(DATA_DIR) / "bilibot.sqlite3"
+    watch_report = {
+        "path": WATCH_LOG_FILE,
+        "count": watch_count,
+        "total": _watch_total(plugin),
+    }
+    watch_report.update(_watch_identity_report(plugin))
     return {
-        "watch_log": {"path": WATCH_LOG_FILE, "count": watch_count, "total": _watch_total(plugin)},
+        "watch_log": watch_report,
         "verify_log": {"path": VERIFY_LOG_FILE, "count": verify_count},
         "verify_recent": _recent_verify(),
         "verify_unverified": _recent_unverified(),

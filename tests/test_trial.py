@@ -133,10 +133,11 @@ class LiveTrialTests(unittest.IsolatedAsyncioTestCase):
         plugin = _FakePlugin()
         plugin._watch_rows = list(rows or [])
 
-        async def _run_proactive(max_watch=None):
+        async def _run_proactive(max_watch=None, request_id=""):
             plugin._run_args = max_watch
+            plugin._request_id = request_id
             if run:
-                await run(plugin)
+                await run(plugin, request_id)
 
         plugin._run_proactive = _run_proactive
 
@@ -147,9 +148,10 @@ class LiveTrialTests(unittest.IsolatedAsyncioTestCase):
         return plugin
 
     async def test_启动后running为真并跑完置假(self):
-        async def run(plugin):
+        async def run(plugin, request_id):
             plugin._watch_rows.append(
-                {"bvid": "BV1", "title": "看过的视频", "score": 8.5, "actions": ["👍点赞"]}
+                {"bvid": "BV1", "title": "看过的视频", "score": 8.5, "actions": ["👍点赞"],
+                 "request_id": request_id, "watch_id": "w_test1"}
             )
 
         plugin = self._plugin(run=run)
@@ -162,6 +164,9 @@ class LiveTrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["watched"]["score"], 8.5)
         self.assertEqual(state["watched"]["actions"], ["👍点赞"])
         self.assertEqual(plugin._run_args, 1, "只应该刷一个视频")
+        self.assertEqual(state["watched"]["watch_id"], "w_test1")
+        self.assertEqual(state["status"], "ok")
+        self.assertTrue(state["request_id"])
 
     async def test_重复启动被拒(self):
         async def run(plugin):
@@ -183,7 +188,7 @@ class LiveTrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(state["watched"])
 
     async def test_跑挂了也把状态收尾(self):
-        async def run(plugin):
+        async def run(plugin, request_id):
             raise RuntimeError("炸了")
 
         plugin = self._plugin(run=run)
@@ -194,13 +199,44 @@ class LiveTrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("炸了", state["error"])
 
     async def test_只取新增的那条(self):
-        async def run(plugin):
-            plugin._watch_rows.append({"bvid": "BV2", "title": "新的", "score": 7})
+        async def run(plugin, request_id):
+            plugin._watch_rows.append(
+                {"bvid": "BV2", "title": "新的", "score": 7, "request_id": request_id}
+            )
+            # 并发追加的另一轮（后写入）不能被当成本轮结果（不再取末行）。
+            plugin._watch_rows.append(
+                {"bvid": "BV9", "title": "别的任务", "score": 3, "request_id": "req_other"}
+            )
 
-        plugin = self._plugin(run=run, rows=[{"bvid": "BV0", "title": "旧的"}])
+        plugin = self._plugin(run=run, rows=[{"bvid": "BV0", "title": "旧的", "request_id": "req_old"}])
         start_live(plugin)
         await asyncio.sleep(0.05)
         self.assertEqual(live_status(plugin)["watched"]["bvid"], "BV2")
+
+    async def test_评价失败不再标完成态(self):
+        async def run(plugin, request_id):
+            plugin._watch_rows.append({
+                "bvid": "BV3", "title": "评价挂了", "score": 0,
+                "evaluation_status": "failed", "request_id": request_id,
+                "comment": "评价失败",
+            })
+
+        plugin = self._plugin(run=run)
+        start_live(plugin)
+        await asyncio.sleep(0.05)
+        state = live_status(plugin)
+        self.assertEqual(state["status"], "evaluation_failed")
+        self.assertTrue(state["watched"]["failed"])
+
+    async def test_旧收据无request_id不会被当成本轮结果(self):
+        async def run(plugin, request_id):
+            plugin._watch_rows.append({"bvid": "BVlegacy", "title": "旧记录", "score": 6})
+
+        plugin = self._plugin(run=run, rows=[{"bvid": "BVold", "title": "旧"}])
+        start_live(plugin)
+        await asyncio.sleep(0.05)
+        self.assertIsNone(live_status(plugin)["watched"])
+        self.assertEqual(live_status(plugin)["status"], "no_watch")
 
     async def test_跑完后进入冷却且再点被拒(self):
         plugin = self._plugin(run=None)

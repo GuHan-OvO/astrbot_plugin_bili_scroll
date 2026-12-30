@@ -1088,9 +1088,20 @@ export function mountHistory(host) {
     setTimeout(() => box.remove(), 3600);
   }
 
-  // 重试一条：启动后轮询状态，完成即刷新列表。重试是真的重新分析，可能几十秒。
-  async function retryOne(bvid, chip) {
-    if (!bvid || chip.dataset.busy === "1") return;
+  // 补评一条：按 watch_id（旧记录回退 bvid）定位那一次观看，沿用原时间与依据，不重下。
+  function recordKey(item) {
+    return (item && (item.watch_id || item.bvid)) || "";
+  }
+
+  function recordQuery(key) {
+    const text = String(key || "");
+    return text.startsWith("w_") || text.startsWith("watch_")
+      ? { watch_id: text }
+      : { bvid: text };
+  }
+
+  async function retryOne(key, chip) {
+    if (!key || chip.dataset.busy === "1") return;
     chip.dataset.busy = "1";
     chip.classList.add("is-busy");
     const original = chip.textContent;
@@ -1105,13 +1116,13 @@ export function mountHistory(host) {
     };
     chip.textContent = "启动中…";
     try {
-      const res = await apiPost("history/retry", { bvid });
+      const res = await apiPost("history/retry", recordQuery(key));
       if (!res || !res.started) {
         reset();
         notify((res && res.reason) || "这次没能启动重试");
         return;
       }
-      // 按钮上滚动已用秒数：重试是重新下载+分析，几十秒到几分钟
+      // 按钮上滚动已用秒数：补评重新调模型评分，通常几十秒内
       timer = setInterval(() => {
         const sec = Math.round((Date.now() - startedAt) / 1000);
         chip.textContent = `重试中 ${sec}s`;
@@ -1119,20 +1130,20 @@ export function mountHistory(host) {
       for (let i = 0; i < 90; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
         const st = await apiGet("history/retry/status");
-        if ((st.running || []).includes(bvid)) continue;
-        const result = (st.results || {})[bvid];
+        if ((st.running || []).includes(key)) continue;
+        const result = (st.results || {})[key];
         reset();
         if (result && result.ok) {
           const sec = Math.round((result.elapsed_ms || 0) / 1000);
           const score = Number(result.score);
           notify(
-            `重试完成${sec ? `（${sec}s）` : ""}` +
+            `补评完成${sec ? `（${sec}s）` : ""}` +
               (result.folded ? "，历史已更新" : "") +
               (Number.isFinite(score) && score > 0 ? `，新分数 ${score.toFixed(1)}` : "")
           );
           load();
         } else {
-          notify(`重试失败：${(result && result.message) || "详见日志"}`);
+          notify(`补评失败：${(result && result.message) || "详见日志"}`);
         }
         return;
       }
@@ -1140,7 +1151,7 @@ export function mountHistory(host) {
       notify("还在跑，稍后刷新看看");
     } catch (error) {
       reset();
-      notify(error?.message || "重试失败");
+      notify(error?.message || "补评失败");
     }
   }
 
@@ -1244,7 +1255,7 @@ export function mountHistory(host) {
     if (item.recommended) tags.appendChild(node("span", "tag on", "推荐过"));
     if (item.failed) {
       tags.appendChild(node("span", "tag fail", "评价失败"));
-      if (item.bvid && item.retryable !== false) {
+      if (recordKey(item) && item.retryable !== false) {
         // 卡片本身是 <button>，里面不能再嵌 <button>，用 span 模拟并阻止冒泡。
         const chip = node("span", "tag retry", "重试");
         chip.setAttribute("role", "button");
@@ -1252,15 +1263,15 @@ export function mountHistory(host) {
         const fire = (event) => {
           event.preventDefault();
           event.stopPropagation();
-          retryOne(item.bvid, chip);
+          retryOne(recordKey(item), chip);
         };
         chip.addEventListener("click", fire);
         chip.addEventListener("keydown", (event) => {
           if (event.key === "Enter" || event.key === " ") fire(event);
         });
-        chip.title = item.failure_hint || "重新分析这条视频";
+        chip.title = item.failure_hint || "沿用原观看依据重新评价这条视频";
         tags.appendChild(chip);
-      } else if (item.bvid) {
+      } else if (recordKey(item)) {
         // 内容本身就取不到，重试只会白跑——给说明而不是按钮
         const mute = node("span", "tag mute", "不可重试");
         mute.title = item.failure_hint || "这条没有可分析的字幕或画面";
@@ -1271,7 +1282,7 @@ export function mountHistory(host) {
     if (tags.childElementCount) body.appendChild(tags);
 
     card.appendChild(body);
-    card.addEventListener("click", () => openDetail(item.bvid));
+    card.addEventListener("click", () => openDetail(recordKey(item)));
     return card;
   }
 
@@ -1402,8 +1413,8 @@ export function mountHistory(host) {
     }
   }
 
-  async function openDetail(bvid) {
-    if (!bvid) return;
+  async function openDetail(key) {
+    if (!key) return;
     const seq = ++state.detailSeq;
     openDrawerShell();
     // 读取中也保留头部关闭按钮：否则加载失败时只剩 Esc 能退出。
@@ -1415,7 +1426,7 @@ export function mountHistory(host) {
     head.append(node("h2", null, "视频详情"), close);
     el.drawer.replaceChildren(head, node("p", "meta", "读取中…"));
     try {
-      const item = await apiGet("history/detail", { bvid });
+      const item = await apiGet("history/detail", recordQuery(key));
       if (seq !== state.detailSeq || state.destroyed) return;
       renderDetail(item);
     } catch (err) {
@@ -1497,7 +1508,7 @@ export function mountHistory(host) {
       if (item.retryable) {
         const btn = node("button", "btn soft", "重试这条");
         btn.type = "button";
-        btn.addEventListener("click", () => retryOne(item.bvid, btn));
+        btn.addEventListener("click", () => retryOne(recordKey(item), btn));
         section.append(btn);
       }
       frag.appendChild(section);

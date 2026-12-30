@@ -1476,8 +1476,9 @@ async def handle_get_history_detail(plugin: Any):
     """单条详情：评论原话、展开理由、动作明细。"""
     try:
         bvid = str(request.query.get("bvid", "") or "").strip()
+        watch_id = str(request.query.get("watch_id", "") or "").strip()
         entries = load_watch_entries(plugin)
-        item = find_entry(entries, bvid)
+        item = find_entry(entries, bvid, watch_id=watch_id)
         if item is None:
             return _failure("没有这条记录", 404)
         from .history import failure_hint, is_retryable
@@ -1527,7 +1528,8 @@ async def handle_history_retry(plugin: Any):
 
         body = await request.json(default={})
         bvid = str((body or {}).get("bvid") or "").strip()
-        return _response(start_retry(plugin, bvid))
+        watch_id = str((body or {}).get("watch_id") or "").strip()
+        return _response(start_retry(plugin, watch_id or bvid))
     except Exception as exc:
         logger.warning(f"[BiliBot WebUI] history retry failed: {exc}")
         return _failure("重试启动失败", 500)
