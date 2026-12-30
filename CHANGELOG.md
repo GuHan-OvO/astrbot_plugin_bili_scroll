@@ -5,7 +5,7 @@
 
 ## 未发布 — 2026-12-30（本地提交，未 push）
 
-> 未发布：`main` 上 41 个本地提交（自 `v2.2.1-beta.1` 之后）尚未 push、未打 tag、未发布，`metadata.yaml` 版本仍是 `2.2.1-beta.1`。新增的陪伴 CEP v2 联动为实验性、三个开关默认关闭；离线测试与替身验证不等于真实环境验证，边界见本节末尾。
+> 未发布：`main` 上 53 个本地提交（自 `v2.2.1-beta.1` 之后）尚未 push、未打 tag、未发布，`metadata.yaml` 版本仍是 `2.2.1-beta.1`。新增的陪伴 CEP v2 联动为实验性、三个开关默认关闭；离线测试与替身验证不等于真实环境验证，边界见本节末尾。
 
 ### 修复：观看、分享与外发（P0）
 
@@ -54,6 +54,14 @@
 - **三个开关默认均关（`_conf_schema.json`）**：`CEP_LINK_ENABLE`（接入陪伴 CEP v2，仅入队候选）、`CEP_ROLE_ACTIVITY_WRITE_ENABLE`（F1 把看完的视频记为陪伴角色的长期经历）、`CEP_ROUTINE_ENABLE`（F2 向陪伴日程登记刷视频 routine），`default` 均为 `false`。
 - **假宿主契约测试**：`tests/fakes/companion_host.py` 的 `FakeCompanionHost` 严格按 7.6.7 契约（窗口能力不含 `afterglow.record`），`ForkCompanionHost` 仅作 F1/F2 插件侧契约替身，不声明为原版已有能力。新增离线用例覆盖发现/协商/注册、窗口授权前后（`needs_auth` → 授权后可提交）、宿主重载后重新注册、无授权或无能力不提交、候选内容与幂等、未知结果不重发、F1/F2 基本约定与状态脱敏；全程假宿主，不联网、不发真实消息。
 
+### 新增：行为体验（C1）与遗留数据迁移（2026-12-30 收尾）
+
+- **C1-06 疲劳与不喜欢分开（`core/taste_rank.py`）**：手动画像不喜欢（−0.50）> 生命周期 dislike（−0.50）> 未过期 fatigue（−0.30）固定优先级只扣一次，理由分别标明「避开」「疲劳」；疲劳到期（`expires_at`，缺省按阶段 7/21/90 天）不扣分不列理由；同对象多条不叠扣，不再凭主题名里「厌/疲劳」猜类型；不新增决策调用。
+- **C1-07 主人反馈只改对应对象（`core/owner_feedback.py` + `owner_feedback.json`）**：主人明示的「多给我发这种」「最近别给我推这个 UP/题材」「你最近少刷点这个」「这条挺有意思」分别只影响主人接收偏好、暂时暂停/退回或当条反馈；不改她的观看口味/画像（「少刷点」只是独立到期降权层，0.40，过期恢复）；仅主人本人/绑定管理员私聊生效，群友与歧义「这个」不生效或只澄清；按消息幂等，可撤销或到期恢复。新增 `OWNER_FEEDBACK_PAUSE_DAYS=7`、`OWNER_FEEDBACK_ROLE_DAYS=7`、`OWNER_FEEDBACK_BOOST_DAYS=30`；新增 `/bili反馈 [撤销 <编号>]` 与只读 HTTP `GET /astrbot_plugin_bili_scroll/feedback`、`POST .../feedback/undo`（无前端改动）；主动推荐、公开额度、CEP push 前均查偏好，手动分享工具只记上下文。
+- **C1-08 话题追踪与续集提案（`core/topic_tracking.py` + `topic_tracking.json`）**：看过的系列/上下集/教程分P按确定性线索建追踪（仅真实观看且有证据/评价成功），候选遇到同 UP 同主题的真正续集才标注 `_sequel_of`/`_sequel_hook`；同名不同 UP/无关内容不接；同 BV 不重复提醒、不写已看、不耗额度、不新增模型决策调用；可暂停/结束/30 天无进展自动归档；续集被看完记入 `seen_sequels` 并按收尾线索结束；原主人拒收门生效，不因“续集”重新推给主人。
+- **A1/A5 离线迁移（`core/legacy_migration.py`）**：默认 dry-run 输出只读规划；显式 `--apply --apply-watch-ids --backup-root D:\Backup` 才给可确定性的旧 watch_log 记录补 `legacy:` watch_id，写前备份并校验 SHA、原子替换、幂等，可 `--rollback` 还原；污染记录只出只读清单（不删除、不标注、不移动）。本次在 65535 实例回填 467 条，0 ambiguous。
+- **D0 余项（前端，非观感）**：首屏去掉 `studio.css`、`motion-pro.css` 同步 `<link>` 改为按需加载；`.gitignore`/`.gitattributes` 让 `pages/bilibot` 的 `*.bak*` 与草稿不进入发布物；补 Node 12 项与 Python 4 项测试；README/CHANGELOG 未发布说明同步。D1–D5 观感/重构未做。
+
 ### 同批未推的界面与分享修复（2026-12-18–19，7 个提交）
 
 - **引用分享卡片说「看看这个 / 发我」（`core/tools.py`）**：用户引用含链接的分享卡片并明确说要看的，`bili_parse_video` 放行这类意图并可用引用里的链接；两个工具描述写明「看视频本身用 `bili_parse_video`，`watch_video` 只用于看内容/总结」，不再只回「在看」而不发视频。
@@ -65,7 +73,7 @@
 - **真实环境未验证**：本次验证均为离线用例、替身与本地脚本。未连接真实陪伴宿主、真实 Dashboard 或真实授权，未做真实主动消息投递、回执与撤回验证；未用真实 B 站账号复测平台限流、扣币、公开评论与真 @ 可见性、真实模型/ffmpeg 后段抽帧或 72 小时长跑。上线前仍需真机验收。
 - **CEP v2 是实验性的插件侧实现**：F1/F2 所需的 `role_activities.write`、`routine.register`、`routine.execute` 是宿主 fork 新增能力，7.6.7 原版没有；`afterglow.record`、pull `proactive.ability`、`activity_lease.manage` 不在 7.6.7 窗口能力内，首版不启用。`accepted=True` 只表示候选已入队，真实投递仍受宿主侧前置修复与另行立项约束；三个开关默认关，真实宿主、真实账号与 B 站验证均未做。
 - **B1 / B8 的未做项**：B1 的「下载整片后纯抽帧」生产路径在工作版不存在、未接入；性能副本不在本机，其 `tests/test_performance_paths.py`、阶段 02/04 验收数与真实 120 秒样片复测均未做。B8 第三处 `app.js` 的 `reuseBase` 在工作版不存在，不适用、未做。
-- **其它边界**：B14 的 Creator 仓库同步与双端 SHA 对账未做；P1 各项由工作版实现，未整体合并性能副本。`partial`（部分片段）目前仍按 `video_media` 评价、只透传标记，是否不评分待产品确认。前端 D0–D5 除 B10 热修外未开始。本段不涉及版本号 bump、tag 或发布，插件版本仍为 `2.2.1-beta.1`。
+- **其它边界**：B14 的 Creator 仓库同步与双端 SHA 对账未做；P1 各项由工作版实现，未整体合并性能副本。`partial`（部分片段）目前仍按 `video_media` 评价、只透传标记，是否不评分待产品确认。D0 已全部完成（B10/U1–U3、首屏懒加载、发布排除）；D1–D5 前端重构与观感优化按用户决定暂不做。本段不涉及版本号 bump、tag 或发布，插件版本仍为 `2.2.1-beta.1`。
 
 ## v2.2.1-beta.1 — 2026-12-16
 
