@@ -129,7 +129,8 @@ def create_tools(plugin):
     def _watch_followup_text(message, failed):
         """把工具结果整理成一句能直接发进会话的话。"""
         if failed:
-            return "刚才那个视频没看完（分析流程出错），下次再试。"
+            text = str(message or "").strip()
+            return f"没看成：\n{text}" if text else "刚才那个视频没看完（分析流程出错），下次再试。"
         text = str(message or "").strip()
         cut = text.find("（如需互动")
         if cut > 0:
@@ -155,10 +156,21 @@ def create_tools(plugin):
         error = task.exception()
         if error is not None:
             logger.warning(f"[BiliBot] 工具后台看视频失败({key}): {error}")
-        message = "" if error is not None else str(task.result() or "")
+        message = ""
+        failed = error is not None
+        if error is None:
+            value = task.result()
+            if isinstance(value, dict):
+                message = str(value.get("message") or "")
+                basis = str(value.get("basis") or "").strip().lower()
+                # 只有真正取得字幕/画面内容才算看成；仅痕迹/仅简介/无标签旧摘要不称看完。
+                if not value.get("ok") or value.get("seen_only") or basis in {"seen_only", "metadata", "legacy"}:
+                    failed = True
+            else:
+                message = str(value or "")
         for umo in waiting:
             followup = asyncio.create_task(
-                _send_watch_followup(umo, message, failed=error is not None)
+                _send_watch_followup(umo, message, failed=failed)
             )
             plugin._tool_watch_followup_tasks.add(followup)
             followup.add_done_callback(plugin._tool_watch_followup_tasks.discard)
@@ -181,10 +193,14 @@ def create_tools(plugin):
             return WATCH_PENDING_MESSAGE
         if task.cancelled():
             return "⚠️ 看视频被中断了。"
-        return task.result()
+        value = task.result()
+        if isinstance(value, dict):
+            return str(value.get("message") or "")
+        return value
 
     async def _watch_video_message(bvid, *, force_rewatch=False):
-        return (await _watch_video_for_tool(bvid, force_rewatch=force_rewatch))["message"]
+        # 返回结构化结果：后台跟进通知要靠 ok/basis 判断有没有真的看成（M1/M2）。
+        return await _watch_video_for_tool(bvid, force_rewatch=force_rewatch)
 
     async def execute_write_action(key, kind, target_id, handler, *, metadata=None):
         """Put every LLM-triggered Bilibili write through the shared queue."""
@@ -440,25 +456,28 @@ def create_tools(plugin):
                 return "B站视频解析总开关已关闭，管理员可用 /bili开关 解析 开启。"
             if not plugin.config.get("BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", True):
                 return "LLM解析触发已关闭，管理员可用 /bili开关 LLM解析 开启。"
-            target = str(kwargs.get("target", "") or "").strip()
+            model_target = str(kwargs.get("target", "") or "").strip()
             event = getattr(getattr(context, "context", None), "event", None)
             if event is None:
                 return "当前工具调用没有关联聊天事件，无法直接发送解析结果。"
-            # 默认只认用户自己发的部分：引用正文里的链接不构成解析意图（T204）。
-            # 但用户明说「看看这个 / 看下这个 / 发我 / 发出来」时，要的就是视频本身，
-            # 这时被引用消息里的链接就是目标（T284）。
-            own_text = plugin._collect_share_text(
-                event, include_reply=False, include_raw=False
+            # 与自动触发、/bili解析 命令共用同一决策函数（A4）：
+            # 否定/纠正优先；正文目标 > 引用 > 会话唯一指代 > 模型传参；
+            # 模型传参只作线索，不能单独授权解析。
+            from .intent import decide_share_intent
+
+            decision = await decide_share_intent(
+                plugin,
+                event,
+                trigger_mode="llm",
+                model_target=model_target,
             )
-            try:
-                own_has_target = bool(await plugin._extract_bili_share_target(own_text))
-            except Exception:
-                own_has_target = False
-            recent_words = ("上面那个", "上一个", "上一条", "刚才那个", "最近那个")
-            wants_recent = any(w in own_text for w in recent_words)
-            view_words = ("看看这个", "看下这个", "看这个视频", "发我", "发出来", "发一下", "放出来", "发过来")
-            wants_view = any(w in own_text for w in view_words)
-            if not own_has_target and not wants_recent and not wants_view:
+            action = decision.get("action")
+            if action in ("refuse", "clarify"):
+                logger.info(
+                    f"[BiliBot] LLM 解析请求未执行：动作={action} 原因={decision.get('reason')}"
+                )
+                return decision.get("user_message") or "这次不解析，请让用户直接发链接或说明是哪一条。"
+            if action != "parse":
                 logger.info(
                     "[BiliBot] LLM 想解析B站视频，但用户自己的话里没有链接、也没说要看看/发出来，已跳过（多半只是引用）"
                 )
@@ -466,20 +485,12 @@ def create_tools(plugin):
                     "用户这条消息看起来只是在引用或评论别人的视频，没有要求解析；不要解析被引用的视频。"
                     "若用户确实要解析，请让他直接发链接，或说「解析上面那个」/「看看这个」。"
                 )
-            marker = target.strip().lower()
-            if own_has_target:
-                text = own_text
-            elif marker and marker != "recent" and marker not in recent_words:
-                # 用户明说要看看/发出来：这时可以用模型传的引用链接作为目标
-                text = (own_text + chr(10) + target).strip()
-            else:
-                text = own_text or plugin._get_pending_bili_share_text(event)
-            target = text
+            text = str(decision.get("text") or "")
 
             sent_count = 0
             async for result in plugin._handle_bili_share(
                 event,
-                text_override=target,
+                text_override=text,
                 trigger_mode="llm",
                 show_errors=True,
             ):
@@ -640,6 +651,11 @@ def create_tools(plugin):
             gate = getattr(plugin, "_parse_gate_allows", None)
             if event is not None and callable(gate) and not gate(event):
                 return "当前调用方没有看视频权限。"
+            from .intent import detect_refusal
+
+            if event is not None and detect_refusal(str(getattr(event, "message_str", "") or "")):
+                # 用户明确说「别发我 / 别看了 / 只讲内容不要发」：不下载、不分析。
+                return "用户明确表示不要发/不要看这条，没有执行观看；需要的话可以直接讲讲已知内容。"
             force = False
             if kwargs.get("force_rewatch") is True and event is not None:
                 import re

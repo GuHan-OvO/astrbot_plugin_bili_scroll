@@ -16,6 +16,7 @@ from .safe_logger import logger
 
 from .config import TEMP_VIDEO_DIR, VIDEO_MEMORY_FILE
 from .request_context import inject_temp_context
+from .intent import decide_share_intent, extract_local_targets
 
 
 DEFAULT_SHARE_CARD_TEMPLATE = (
@@ -290,24 +291,146 @@ class ShareMixin:
             return override
         return base
 
-    def _build_watch_line(self, bvid, info):
-        """直接看视频后回一句：标题 + 一句内容摘要。
+    def _build_watch_line(self, bvid, info, result=None):
+        """直接看视频后回一句：只消费本次 ``_watch_video_and_save_memory`` 的结果。
 
-        刻意只取标题与摘要：`_watch_video_and_save_memory` 返回的 message 是给
-        工具用的长文本（带 UID、`oid=`、完整评分理由），不适合甩进普通聊天。
+        不再回读视频缓存猜结论：空摘要、仅痕迹、仅标题/简介、部分片段各自
+        说各自的话，任何降级情形都不出现「看完了」。`result` 是给工具用的
+        长文本（带 UID/oid/评分理由），这里只取本次结构化字段和摘要。
         """
-        bvid = str(bvid or "").strip()
-        entry = {}
-        if bvid:
-            cache = self._load_json(VIDEO_MEMORY_FILE, {})
-            entry = cache.get(bvid) or {}
-        summary = self._clip_media_text(
-            entry.get("summary") or entry.get("analysis") or "", 160
-        )
-        title = str((info or {}).get("title") or entry.get("title") or "").strip()
+        result = result if isinstance(result, dict) else {}
+        title = str(
+            (info or {}).get("title")
+            or (result.get("video_info") or {}).get("title")
+            or ""
+        ).strip()
+        label = f"《{title}》" if title else "这条视频"
+        if not result or not result.get("ok"):
+            return f"{label}这次没看成，没取得可靠内容。"
+        basis = str(result.get("basis") or "").strip().lower()
+        if basis == "seen_only" or result.get("seen_only") is True:
+            return f"{label}以前看过，细节已经淡忘了；这次没有再打开看。"
+        summary = self._clip_media_text(result.get("summary") or "", 160)
+        if basis in ("metadata", "legacy", ""):
+            return f"{label}这次只看到了标题和简介，没拿到可靠的字幕或画面，就不乱说了。"
         if not summary:
-            return f"看完了《{title}》" if title else "这条视频看完了。"
-        return f"看完了《{title}》——{summary}" if title else summary
+            return f"{label}这次没拿到可复述的内容摘要。"
+        if result.get("partial"):
+            return f"{label}只看了部分片段：{summary}"
+        if result.get("from_cache"):
+            if result.get("faded"):
+                return f"{label}——{summary}（凭之前看过的记忆，细节淡了）"
+            return f"{label}——{summary}（以前看过的记忆）"
+        return f"看了{label}——{summary}"
+
+    # ── 会话指代：按平台 + 账号 + 会话 + 发起人 + 角色隔离 ──
+
+    def _share_actor_key(self, event):
+        """指代作用域：平台、Bot 账号、会话、发起人、会话角色缺一不可。
+
+        同一群号在不同平台/账号下、或同一会话里不同人发的分享，不能互相指代。
+        """
+        def safe(getter, default=""):
+            try:
+                value = getter() if callable(getter) else ""
+            except Exception:
+                value = ""
+            return str(value or default).strip()
+
+        platform = ""
+        getter = getattr(event, "get_platform_name", None)
+        if callable(getter):
+            platform = safe(getter)
+        origin = str(getattr(event, "unified_msg_origin", "") or "")
+        if not platform and origin:
+            platform = origin.split(":", 1)[0]
+        self_id = ""
+        getter = getattr(event, "get_self_id", None)
+        if callable(getter):
+            self_id = safe(getter)
+        if not self_id:
+            self_id = str(getattr(getattr(event, "message_obj", None), "self_id", "") or "").strip()
+        sender = ""
+        getter = getattr(event, "get_sender_id", None)
+        if callable(getter):
+            sender = safe(getter)
+        if not sender:
+            sender = str(getattr(getattr(event, "message_obj", None), "sender", "") or "").strip()
+        session = ""
+        getter = getattr(event, "get_session_id", None)
+        if callable(getter):
+            session = safe(getter)
+        if not session:
+            session = str(getattr(getattr(event, "message_obj", None), "group_id", "") or "").strip()
+        if not session:
+            session = origin
+        role = self._share_session_kind(event) or "unknown"
+        return "|".join(
+            (
+                platform or "unknown-platform",
+                self_id or "unknown-account",
+                session or "unknown-session",
+                sender or "unknown-sender",
+                role,
+            )
+        )
+
+    def _pending_max_age(self):
+        return max(60, int(self.config.get("BILI_SHARE_PENDING_MAX_AGE", 1800)))
+
+    def _get_bili_share_reference(self, event):
+        """返回本会话里对当前发起人唯一有效的 B站 视频指代。
+
+        ``status``：unique / ambiguous / expired / none。待解析记录与最近分享
+        合并去重；多条不同目标算歧义，过期返回 expired，不拿旧目标凑数。
+        """
+        now = time.time()
+        max_age = self._pending_max_age()
+        key = self._share_actor_key(event)
+        pending = getattr(self, "_pending_bili_shares", {})
+        pending_record = pending.get(key) if isinstance(pending, dict) else None
+        recent = getattr(self, "_recent_group_share_context", {})
+        recent_record = recent.get(key) if isinstance(recent, dict) else None
+        targets = []
+        texts = []
+        expired = False
+        for source, record in (("pending", pending_record), ("recent_share", recent_record)):
+            if not isinstance(record, dict):
+                continue
+            try:
+                age = now - float(record.get("time", 0) or 0)
+            except (TypeError, ValueError):
+                age = max_age + 1
+            if age > max_age:
+                expired = True
+                continue
+            record_targets = []
+            raw_target = str(record.get("target") or "").strip()
+            if raw_target:
+                record_targets = extract_local_targets(raw_target)
+            if not record_targets:
+                record_targets = extract_local_targets(record.get("text") or record.get("link") or "")
+            for item in record_targets:
+                raw = item.get("raw") or item.get("value") or ""
+                if raw and all((t.get("raw") or "") != raw for t in targets):
+                    item = dict(item)
+                    item["source"] = source
+                    item["title"] = str(record.get("title") or "")
+                    targets.append(item)
+            if record.get("text"):
+                texts.append(str(record.get("text")))
+        if not targets:
+            if expired:
+                return {"status": "expired", "target": "", "targets": [], "text": ""}
+            return {"status": "none", "target": "", "targets": [], "text": ""}
+        if len(targets) > 1:
+            return {"status": "ambiguous", "target": "", "targets": targets, "text": "\n".join(texts)}
+        return {
+            "status": "unique",
+            "target": targets[0].get("raw", ""),
+            "targets": targets,
+            "text": "\n".join(texts),
+        }
 
     def _parse_gate_allows(self, event):
         """解析门禁统一入口；名单语义详见 core/parse_gate.py。"""
@@ -596,27 +719,34 @@ class ShareMixin:
             pass
         return keys or ["global"]
 
-    def _remember_pending_bili_share(self, event, text):
-        """记住本会话最近出现的B站视频，供稍后的手动/LLM解析使用。"""
+    def _remember_pending_bili_share(self, event, text, target=""):
+        """记住本会话当前发起人最近出现的B站视频，供稍后的手动/LLM解析使用。
+
+        作用域是平台+账号+会话+发起人+角色：别人的引用不会变成你的指代。
+        """
         if not hasattr(self, "_pending_bili_shares"):
             self._pending_bili_shares = {}
-        record = {"time": time.time(), "text": str(text or "")[:4000]}
-        for key in self._share_context_keys(event):
-            self._pending_bili_shares[key] = record
+        raw = str(text or "")
+        raw_target = str(target or "").strip()
+        if not raw_target:
+            targets = extract_local_targets(raw)
+            raw_target = str(targets[0]["raw"]) if len(targets) == 1 else ""
+        record = {"time": time.time(), "text": raw[:4000], "target": raw_target}
+        self._pending_bili_shares[self._share_actor_key(event)] = record
 
     def _get_pending_bili_share_text(self, event):
         pending = getattr(self, "_pending_bili_shares", {})
         if not pending:
             return ""
-        max_age = max(60, int(self.config.get("BILI_SHARE_PENDING_MAX_AGE", 1800)))
+        max_age = self._pending_max_age()
         now = time.time()
-        for key in self._share_context_keys(event):
-            record = pending.get(key)
-            if not record:
-                continue
-            if now - float(record.get("time", 0) or 0) <= max_age:
-                return str(record.get("text", "") or "")
-            pending.pop(key, None)
+        key = self._share_actor_key(event)
+        record = pending.get(key)
+        if not record:
+            return ""
+        if now - float(record.get("time", 0) or 0) <= max_age:
+            return str(record.get("text", "") or "")
+        pending.pop(key, None)
         return ""
 
     def _share_scene(self, event):
@@ -646,8 +776,7 @@ class ShareMixin:
             "link": f"https://www.bilibili.com/video/{bvid}" if bvid else "",
             "scene": self._share_scene(event)[1],
         }
-        for key in self._share_context_keys(event):
-            self._recent_group_share_context[key] = record
+        self._recent_group_share_context[self._share_actor_key(event)] = record
         logger.debug(f"[BiliBot] recent group share context remembered: {record.get('title','')[:30]} {bvid}")
 
     def _get_recent_group_share_prompt(self, event):
@@ -656,20 +785,17 @@ class ShareMixin:
             return ""
         record = None
         hit_key = None
-        for key in self._share_context_keys(event):
-            item = self._recent_group_share_context.get(key)
-            if item and int(item.get("remaining_turns", 0)) > 0:
-                record = item
-                hit_key = key
-                break
+        hit_key = self._share_actor_key(event)
+        item = self._recent_group_share_context.get(hit_key)
+        if item and int(item.get("remaining_turns", 0)) > 0:
+            record = item
         if not record:
             return ""
         scene = record.get("scene") or "会话"
         record["remaining_turns"] = int(record.get("remaining_turns", 0)) - 1
         if hit_key and record["remaining_turns"] <= 0:
-            for key in self._share_context_keys(event):
-                if self._recent_group_share_context.get(key) is record:
-                    self._recent_group_share_context.pop(key, None)
+            if self._recent_group_share_context.get(hit_key) is record:
+                self._recent_group_share_context.pop(hit_key, None)
         desc_excerpt = (record.get('desc') or '')[:260]
         return (
             f"【上一条{scene}背景：B站视频分享】\n"
@@ -793,8 +919,17 @@ class ShareMixin:
         await self._save_self_memory_record(
             f"{share_source}:{bvid}",
             f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] {share_scene}有人分享了B站视频《{info.get('title','')}》，UP:{info.get('owner_name','')}，简介:{intro[:180]}",
-            memory_type="video",
-            extra={"bvid": bvid, "owner_mid": str(info.get("owner_mid", "")), "owner_name": info.get("owner_name", ""), "video_title": info.get("title", ""), "tname": info.get("tname", "")},
+            source=share_source,
+            memory_type="video_preview",
+            extra={
+                "record_kind": "preview",
+                "content_analyzed": False,
+                "bvid": bvid,
+                "owner_mid": str(info.get("owner_mid", "")),
+                "owner_name": info.get("owner_name", ""),
+                "video_title": info.get("title", ""),
+                "tname": info.get("tname", ""),
+            },
         )
 
         if not self.config.get("BILI_SHARE_PARSE_SEND_VIDEO", True):
@@ -896,25 +1031,52 @@ class ShareMixin:
             msg.startswith("/") or re.match(r"^bili解析(?:\s|$)", msg, re.IGNORECASE)
         ):
             return
-        if text_override is not None:
-            text = str(text_override)
-        elif allow_quote:
-            text = self._collect_share_text(event, include_reply=True)
-        else:
-            # 默认只读用户自己发的部分：引用里的链接不算解析意图。
-            # 只用用户自己发的文字（message_str + 非引用组件），不看 raw_message 转储：
-            # raw 是整条 OneBot 事件转储，适配器可能把被引用的内容塞进去，链接会被当正文解析。
-            text = self._collect_share_text(event, include_raw=False)
-        if not text.strip() and trigger_mode in ("manual", "llm"):
-            text = self._get_pending_bili_share_text(event)
-        if not text.strip():
+        # 三入口共用同一意图判定：否定/停止/纠正 > 正文明确目标 > 引用 >
+        # 会话唯一有效指代 > 模型传参；多候选/过期/歧义只问清、不下载。
+        decision = await decide_share_intent(
+            self,
+            event,
+            trigger_mode=trigger_mode,
+            text_override=text_override,
+            allow_quote=allow_quote,
+        )
+        action = decision.get("action")
+        if action == "refuse":
+            logger.info(
+                f"[BiliBot] 解析意图被拦截：原因={decision.get('reason')} 模式={trigger_mode}"
+            )
             if show_errors:
-                yield event.plain_result("⚠️ 没有找到需要解析的B站链接或BV号。")
+                yield event.plain_result(decision.get("user_message") or "好的，那就不解析。")
             return
+        if action == "clarify":
+            logger.info(
+                f"[BiliBot] 解析目标需要确认：原因={decision.get('reason')} 模式={trigger_mode}"
+            )
+            if show_errors or (trigger_mode == "auto" and parse_mode != "silent"):
+                yield event.plain_result(decision.get("user_message") or "没识别到你要看的视频。")
+            return
+        if action != "parse":
+            quoted = ""
+            try:
+                quoted = self._collect_quoted_text(event)
+            except Exception:
+                quoted = ""
+            if quoted and await self._extract_bili_share_target(quoted):
+                logger.info("[BiliBot] 链接只出现在被引用的消息里，未明确要求解析，已跳过")
+            if show_errors:
+                yield event.plain_result("⚠️ 没有识别到有效的B站视频链接、短链或BV号。")
+            return
+        text = str(decision.get("text") or "")
         target = await self._extract_bili_share_target(text)
         if trigger_mode == "auto" and target:
             # 自动解析关闭时也记录目标，之后可用 /bili解析 或 LLM 解析“上面那个”。
-            self._remember_pending_bili_share(event, text)
+            canonical = (
+                target.get("bvid")
+                or (f"av{target.get('aid')}" if target.get("aid") else "")
+                or target.get("url")
+                or text
+            )
+            self._remember_pending_bili_share(event, text, target=canonical)
             logger.info(
                 f"[BiliBot] 自动解析命中 {target.get('bvid') or target.get('aid') or target.get('url')}，"
                 f"取文本来源: {text[:200]!r}"
@@ -925,19 +1087,6 @@ class ShareMixin:
                     f"⚠️ {trigger_label}触发已关闭，请先用 /bili开关 {trigger_label} 开启。"
                 )
             return
-        if not target and trigger_mode in ("manual", "llm"):
-            pending_text = self._get_pending_bili_share_text(event)
-            if pending_text:
-                text = pending_text
-                target = await self._extract_bili_share_target(text)
-        if not target and not allow_quote:
-            # 引用正文里的链接：用户没明说就不解析。留一行日志，便于确认
-            # 「引用后没反应」是设计行为而不是漏读。
-            quoted = self._collect_quoted_text(event)
-            if quoted and await self._extract_bili_share_target(quoted):
-                logger.info(
-                    "[BiliBot] 链接只出现在被引用的消息里，未明确要求解析，已跳过"
-                )
         if not target:
             if show_errors:
                 yield event.plain_result("⚠️ 没有识别到有效的B站视频链接、短链或BV号。")
@@ -964,17 +1113,25 @@ class ShareMixin:
             return
 
         intro = self._share_video_intro(info)
-        self._remember_recent_group_share(event, info, intro)
+        mode = parse_mode
+        if mode != "silent":
+            # silent 只当看了一次视频：不留群聊背景，避免后续注入。
+            self._remember_recent_group_share(event, info, intro)
 
         # 两个行为拆开：发解析（给用户看）与看视频（给她自己记住）互不依赖。
-        # both 模式下发送失败不会打断看视频；纯看视频模式（watch）才回那一句摘要。
-        mode = parse_mode
+        # both 模式下发送失败不会打断看视频；silent 看但零外显；watch 才回那一句摘要。
         do_reply = mode in ("reply", "both")
-        do_watch = mode in ("watch", "both")
+        do_watch = mode in ("watch", "both", "silent")
 
         if do_reply:
-            async for chunk in self._send_share_reply(event, info, intro, bvid):
-                yield chunk
+            try:
+                async for chunk in self._send_share_reply(event, info, intro, bvid):
+                    yield chunk
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # 发卡失败只影响这一条回复，不打断同一次里的真实观看。
+                logger.warning(f"[BiliBot] 解析卡发送失败，继续处理观看：{type(exc).__name__}")
 
         if do_watch:
             result = await self._watch_video_and_save_memory(
@@ -984,15 +1141,9 @@ class ShareMixin:
                 logger.info(
                     f"[BiliBot] {mode} 看视频未完成 {bvid}: {result.get('message', '')}"
                 )
-            elif not do_reply:
+            elif mode == "watch":
                 # 解析卡已经交代过标题与内容，both 模式不再重复补一句。
-                yield event.plain_result(self._build_watch_line(bvid, info))
-
-
-
-
-
-
+                yield event.plain_result(self._build_watch_line(bvid, info, result))
 
 
 

@@ -67,28 +67,94 @@ class WatchLineProbe(ShareMixin):
 
 
 class WatchLineTests(unittest.TestCase):
-    """直接看视频模式回的那一句：只带标题与摘要，不泄露 UID/oid。"""
+    """直接看视频模式回的那一句：只消费本次结构化结果，不泄露 UID/oid。
+
+    A1：空摘要/仅痕迹/仅标题/部分内容分开说，不再出现「看完了」。
+    """
 
     def _probe(self, cache):
         return WatchLineProbe({VIDEO_MEMORY_FILE: cache})
 
-    def test_标题加摘要(self):
-        probe = self._probe({"BV1": {"title": "我观鸟", "summary": "在成都公园一路看鸟"}})
-        line = probe._build_watch_line("BV1", {"title": "我观鸟"})
-        self.assertEqual(line, "看完了《我观鸟》——在成都公园一路看鸟")
-
-    def test_没有摘要时只说看完了(self):
+    def test_本次结果有摘要(self):
         probe = self._probe({})
-        self.assertEqual(probe._build_watch_line("BV1", {"title": "我观鸟"}), "看完了《我观鸟》")
+        line = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "subtitles", "summary": "在成都公园一路看鸟",
+            "from_cache": False, "faded": False, "partial": False,
+        })
+        self.assertEqual(line, "看了《我观鸟》——在成都公园一路看鸟")
+        self.assertNotIn("看完了", line)
+
+    def test_本次结果为空摘要不称看完(self):
+        probe = self._probe({})
+        line = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "video_media", "summary": "",
+            "from_cache": False, "faded": False, "partial": False,
+        })
+        self.assertIn("没拿到", line)
+        self.assertNotIn("看完了", line)
+
+    def test_不回读缓存猜结论(self):
+        # 缓存里即使有摘要，本次结果为空也不能拿来当「看完了」的依据。
+        probe = self._probe({"BV1": {"title": "我观鸟", "summary": "缓存里的旧摘要"}})
+        line = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "video_media", "summary": "",
+        })
+        self.assertNotIn("缓存里的旧摘要", line)
+        self.assertNotIn("看完了", line)
+
+    def test_仅痕迹不声称看完(self):
+        probe = self._probe({})
+        line = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "seen_only", "seen_only": True,
+            "from_cache": True, "faded": False, "partial": False,
+        })
+        self.assertIn("以前看过", line)
+        self.assertNotIn("看完了", line)
+
+    def test_仅标题简介不声称看完(self):
+        probe = self._probe({})
+        line = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "metadata", "summary": "简介文本",
+            "from_cache": False, "faded": False, "partial": False,
+        })
+        self.assertIn("标题和简介", line)
+        self.assertNotIn("看完了", line)
+        self.assertNotIn("简介文本", line)
+
+    def test_部分片段单独话术(self):
+        probe = self._probe({})
+        line = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "video_media", "summary": "在成都公园一路看鸟",
+            "from_cache": False, "faded": False, "partial": True,
+        })
+        self.assertIn("部分片段", line)
+        self.assertNotIn("看完了", line)
+
+    def test_记忆读取与淡忘分开(self):
+        probe = self._probe({})
+        cached = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "subtitles", "summary": "在成都公园一路看鸟",
+            "from_cache": True, "faded": False, "partial": False,
+        })
+        faded = probe._build_watch_line("BV1", {"title": "我观鸟"}, {
+            "ok": True, "basis": "subtitles", "summary": "在成都公园一路看鸟",
+            "from_cache": True, "faded": True, "partial": False,
+        })
+        self.assertIn("以前看过的记忆", cached)
+        self.assertIn("淡了", faded)
+        self.assertNotIn("看完了", cached + faded)
 
     def test_摘要超长被截断(self):
         probe = self._probe({"BV1": {"title": "t", "summary": "字" * 400}})
-        line = probe._build_watch_line("BV1", {})
+        line = probe._build_watch_line("BV1", {}, {
+            "ok": True, "basis": "subtitles", "summary": "字" * 400,
+        })
         self.assertLess(len(line), 220)
 
     def test_不带uid与oid(self):
         probe = self._probe({"BV1": {"title": "t", "summary": "s", "owner_mid": "123", "oid": "9"}})
-        line = probe._build_watch_line("BV1", {"title": "t"})
+        result = {"ok": True, "basis": "subtitles", "summary": "s", "owner_mid": "123", "oid": "9"}
+        line = probe._build_watch_line("BV1", {"title": "t"}, result)
         self.assertNotIn("123", line)
         self.assertNotIn("oid", line)
 
