@@ -163,6 +163,104 @@ function pageAssetUrl(relativePath) {
 
 const brandLogoUrl = pageAssetUrl("./assets/logo.png");
 
+/* ── 按需样式表 ──────────────────────────────────────────────────────────
+ * 首屏只同步加载 tokens/base/shell/components/pages/motion；Studio 与 Motion v2
+ * 改为按需插入 <link>。用 pageAssetUrl 继承 app.js 的 asset_token / 路径令牌：
+ * 当前 AstrBot 走路径令牌、旧版走查询参数，两种部署都能取到样式文件。
+ * 失败时只记录告警并返回 false，不让样式加载卡住页面与保存逻辑。 */
+const LAZY_STYLESHEETS = {
+  studio: "./design/studio.css",
+  "motion-pro": "./design/motion-pro.css",
+};
+const lazyStylesheetPromises = new Map();
+
+function ensureLazyStylesheet(name) {
+  if (lazyStylesheetPromises.has(name)) return lazyStylesheetPromises.get(name);
+  const href = LAZY_STYLESHEETS[name];
+  let link = document.querySelector(`link[data-lazy-stylesheet="${name}"]`);
+  if (link && link.dataset && (link.dataset.lazyState === "loaded" || link.dataset.lazyState === "error")) {
+    const ok = link.dataset.lazyState === "loaded";
+    if (!ok) console.warn(`[bilibot] 按需样式表加载失败：${href}`);
+    const settled = Promise.resolve(ok);
+    lazyStylesheetPromises.set(name, settled);
+    return settled;
+  }
+  const promise = new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (link?.dataset) link.dataset.lazyState = ok ? "loaded" : "error";
+      if (!ok) console.warn(`[bilibot] 按需样式表加载失败：${href}`);
+      resolve(ok);
+    };
+    if (link?.sheet) {
+      finish(true);
+      return;
+    }
+    const onLoad = () => finish(true);
+    const onError = () => finish(false);
+    if (!link) {
+      if (typeof document.createElement !== "function") {
+        finish(false);
+        return;
+      }
+      link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = pageAssetUrl(href);
+      link.setAttribute("data-lazy-stylesheet", name);
+      if (link.dataset) link.dataset.lazyState = "loading";
+      const parent = document.head || document.documentElement;
+      if (!parent || typeof parent.appendChild !== "function") {
+        finish(false);
+        return;
+      }
+      // 先挂事件再插入：缓存命中时 load 可能在 append 内同步触发
+      if (typeof link.addEventListener === "function") {
+        link.addEventListener("load", onLoad, { once: true });
+        link.addEventListener("error", onError, { once: true });
+      } else {
+        link.onload = onLoad;
+        link.onerror = onError;
+      }
+      parent.appendChild(link);
+      return;
+    }
+    if (typeof link.addEventListener === "function") {
+      link.addEventListener("load", onLoad, { once: true });
+      link.addEventListener("error", onError, { once: true });
+    } else {
+      link.onload = onLoad;
+      link.onerror = onError;
+    }
+  });
+  lazyStylesheetPromises.set(name, promise);
+  return promise;
+}
+
+/* Studio 样式只在扩展工作区使用；进入扩展态前由 enterExtension 等待加载完成。
+   ?ext= 独立标签页以及宿主预写 data-mode="extension" 时在启动最早期就开始取。 */
+function preloadInitialLazyStyles() {
+  if (document.documentElement.dataset.mode === "extension" || standaloneExtensionId) {
+    ensureLazyStylesheet("studio");
+  }
+}
+
+/* Motion v2 不阻塞首屏：等首帧画完后的第二个 rAF 再插入 <link>。
+   它在 prefers-reduced-motion: reduce 下仍然加载——文件里不止动效，还带滑杆几何、
+   命中区下限等布局规则；减少动效由 base.css 的全局降级与 motion-pro.css 自带的
+   @media (prefers-reduced-motion: reduce) 段负责压掉动画与位移。 */
+function scheduleMotionProStyles() {
+  const load = () => { ensureLazyStylesheet("motion-pro"); };
+  if (typeof window.requestAnimationFrame !== "function") {
+    window.setTimeout(load, 0);
+    return;
+  }
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(load);
+  });
+}
+
 const state = {
   configGroups: null,
   currentPage: "overview",
@@ -1424,6 +1522,9 @@ function openExtensionStandalone(extensionId) {
 async function enterExtension(extensionId) {
   const extension = state.extensions.find((item) => item.id === extensionId);
   if (!extension) return;
+  // 先等 Studio 样式 load 再切 data-mode / 画 creator 内容，避免扩展态无样式闪烁；
+  // 加载失败也照常进入，只是退回无 Studio 样式的页面，不卡死入口。
+  await ensureLazyStylesheet("studio");
   state.hostPage = state.currentPage;
   state.activeExtensionId = extensionId;
   state.extensionPage = extension.navigation?.[0]?.page || "dashboard";
@@ -5227,6 +5328,8 @@ function init() {
   loadAppearance();
   applyAppearance();
   applyTheme();
+  preloadInitialLazyStyles();
+  scheduleMotionProStyles();
 
   if (readChoice(RAIL_KEY) === "1") sidebar.classList.add("is-rail");
 

@@ -15,3 +15,21 @@ test-reports/
 
 # 内部工作状态，不进仓库
 项目当前状态.md
+
+# pages/bilibot 的本地备份与草稿：不进仓库、不进发布物（与 .gitattributes 同名模式配套）
+# 历史 *.bak / *.bak-* 已被上方全局规则覆盖；这里补齐 *.bak*、草稿、临时改写本与同名备份目录
+pages/bilibot/**/*.bak*
+pages/bilibot/**/*.bak*/**
+pages/bilibot/**/*.draft*
+pages/bilibot/**/*.draft*/**
+pages/bilibot/**/draft-*
+pages/bilibot/**/draft-*/**
+pages/bilibot/**/*.wip*
+pages/bilibot/**/*.wip*/**
+pages/bilibot/**/*.orig
+pages/bilibot/**/*.tmp
+pages/bilibot/**/*~
+pages/bilibot/**/草稿*
+pages/bilibot/**/草稿*/**
+pages/bilibot/**/*草稿*
+pages/bilibot/**/*草稿*/**
