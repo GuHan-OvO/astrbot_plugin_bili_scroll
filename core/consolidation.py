@@ -88,6 +88,13 @@ class ConsolidationEngine:
         """bot: 拥有 MemoryMixin + UtilsMixin + LLMMixin 的主实例"""
         self.bot = bot
 
+    def _checkpoint(self, reason):
+        """把同步日终中的 JSON 写入统一交给备份协调器（已持写锁，不重入锁）。"""
+        checkpoint = getattr(self.bot, "_checkpoint_memory_backup", None)
+        if not callable(checkpoint):
+            raise RuntimeError("记忆备份未接入统一协调器")
+        return checkpoint(reason)
+
     # ══════════════════════════════════════
     #  公共入口
     # ══════════════════════════════════════
@@ -95,6 +102,9 @@ class ConsolidationEngine:
     async def run_daily(self) -> str:
         """完整日终清算，返回结果摘要字符串。"""
         async with self.bot._memory_write_lock:
+            coordinator_getter = getattr(self.bot, "_memory_backup_coordinator", None)
+            if callable(coordinator_getter):
+                await coordinator_getter().aload()
             return await self._run_daily_locked()
 
     async def _run_daily_locked(self) -> str:
@@ -103,7 +113,8 @@ class ConsolidationEngine:
         start = datetime.now()
         # 清算会成批修改内存视图。若进程中途退出，下次启动按 JSON 备份恢复；
         # 正常结束则一次性原子替换 SQLite 中的兼容记忆集合。
-        self.bot._mark_memory_sync_pending("daily consolidation in progress")
+        # 置 pending 前协调器会先确保 JSON 恢复基线不早于已提交 DB 代次。
+        self.bot._begin_memory_backup_pending("daily consolidation in progress")
 
         # 0. 迁移旧数据
         migrated = self._migrate_legacy_entries()
@@ -116,6 +127,7 @@ class ConsolidationEngine:
         # 视频使用独立生命周期，不套用普通记忆的 14/180 天规则。
         video_lifecycle = self._apply_video_lifecycle()
         if any(video_lifecycle.values()):
+            self._checkpoint("daily consolidation: video lifecycle")
             lines.append(
                 "🎞️ 视频记忆："
                 f"完整 {video_lifecycle['detail']} | "
@@ -219,7 +231,7 @@ class ConsolidationEngine:
                 count += 1
 
         if count:
-            self.bot._save_json(MEMORY_FILE, self.bot._memory)
+            self._checkpoint("daily consolidation: migrate legacy")
         if not bootstrap_done:
             state["bootstrap_all_longterm"] = True
             self.bot._save_json(CONSOLIDATION_STATE_FILE, state)
@@ -349,7 +361,7 @@ class ConsolidationEngine:
                 m["promoted_at"] = now_str
                 count += 1
         if count:
-            self.bot._save_json(MEMORY_FILE, self.bot._memory)
+            self._checkpoint("daily consolidation: promote recent")
         return count
 
     # ══════════════════════════════════════
@@ -374,7 +386,7 @@ class ConsolidationEngine:
                 m["aged"] = True
                 count += 1
         if count:
-            self.bot._save_json(MEMORY_FILE, self.bot._memory)
+            self._checkpoint("daily consolidation: mark aged")
         return count
 
     # ══════════════════════════════════════
@@ -410,7 +422,7 @@ class ConsolidationEngine:
                 today_chats.append(m)
 
         if auto_promoted_old:
-            self.bot._save_json(MEMORY_FILE, self.bot._memory)
+            self._checkpoint("daily consolidation: promote backlog")
             logger.info(f"[BiliBot] 清算：{auto_promoted_old} 条非今天 chat 记忆直接 → recent (7分)")
 
         if not today_chats:
@@ -422,6 +434,7 @@ class ConsolidationEngine:
 
         for i in range(0, len(today_chats), CONSOLIDATION_BATCH_SIZE):
             batch = today_chats[i:i + CONSOLIDATION_BATCH_SIZE]
+            batch_changed = False
             try:
                 result = await self._evaluate_batch(batch)
                 if result is None:
@@ -476,12 +489,16 @@ class ConsolidationEngine:
                         m for m in self.bot._memory
                         if m.get("rpid") not in discard_rpids
                     ]
+                batch_changed = True
 
             except Exception as e:
                 logger.error(f"[BiliBot] 清算评估批次失败: {e}")
                 total_failed += len(batch)
+            if batch_changed:
+                # 每批成功修改后立即落恢复基线并推进 pending 代次：
+                # 取消/退出后重启不会复活本批已删除的低分记忆。
+                self._checkpoint("daily consolidation: evaluation batch")
 
-        self.bot._save_json(MEMORY_FILE, self.bot._memory)
         parts = []
         if auto_promoted_old:
             parts.append(f"📅非今天 {auto_promoted_old} 条直接晋升")
@@ -535,7 +552,7 @@ class ConsolidationEngine:
                 m["promoted_at"] = now_str
                 count += 1
         if count:
-            self.bot._save_json(MEMORY_FILE, self.bot._memory)
+            self._checkpoint("daily consolidation: promote non-chat")
         return count
 
     # ══════════════════════════════════════

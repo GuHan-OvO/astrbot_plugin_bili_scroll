@@ -143,10 +143,25 @@ class VideoMixin(VideoInspectionMixin):
         if not has_watchable_evidence(item):
             return None
         if item.get("analysis") or item.get("summary"):
-            cache[bvid] = item
-            self._save_json(VIDEO_MEMORY_FILE, cache)
+            # B12：普通缓存命中只读，不重写整份 video_memory.json。仅在确有
+            # 必要修复时写盘：外部/语义记忆回填，或生命周期压缩真的改动了内容。
+            if not self._video_cache_entry_unchanged(cache.get(bvid), item):
+                cache[bvid] = item
+                self._save_json(VIDEO_MEMORY_FILE, cache)
             return item
         return None
+
+    @staticmethod
+    def _video_cache_entry_unchanged(before, after):
+        """缺省 memory_stage=detail 的旧条目与压缩后条目语义等价，不算改动。"""
+        if before == after:
+            return True
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return False
+        normalized = dict(before)
+        if normalized.get("memory_stage") in (None, ""):
+            normalized["memory_stage"] = "detail"
+        return normalized == after
 
     def _video_analysis_lock(self, bvid):
         import asyncio
@@ -318,28 +333,31 @@ class VideoMixin(VideoInspectionMixin):
                 "_depth_source": "share",
             }
 
+            cached = {}
             if not force_rewatch:
-                self._cached_video_memory(actual_bvid)
-            video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
-            if not isinstance(video_cache, dict):
-                video_cache = {}
-            cached = video_cache.get(actual_bvid, {})
+                cached = self._cached_video_memory(actual_bvid) or {}
             if not isinstance(cached, dict):
                 cached = {}
-            cached_text = str(cached.get("analysis") or cached.get("summary") or "").strip()
             removed_bad_cache = False
-            if self._analysis_has_subtitle_mismatch(cached_text):
-                logger.warning(
-                    f"[BiliBot] 丢弃疑似字幕错配的旧视频缓存，重新分析: {actual_bvid}"
-                )
-                video_cache.pop(actual_bvid, None)
-                cached = {}
-                removed_bad_cache = True
-            if self._compact_video_cache(video_cache) or removed_bad_cache:
-                self._save_json(VIDEO_MEMORY_FILE, video_cache)
-            cached = video_cache.get(actual_bvid, {})
-            if not isinstance(cached, dict):
-                cached = {}
+            # 命中缓存时上面的读取已返回就绪条目，不再重读整份文件或重写；
+            # 仅未命中/强制重看时读整份缓存，清理字幕错配旧条目并维护生命周期。
+            if not cached:
+                video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
+                if not isinstance(video_cache, dict):
+                    video_cache = {}
+                raw_item = video_cache.get(actual_bvid)
+                if isinstance(raw_item, dict):
+                    raw_text = str(
+                        raw_item.get("analysis") or raw_item.get("summary") or ""
+                    ).strip()
+                    if self._analysis_has_subtitle_mismatch(raw_text):
+                        logger.warning(
+                            f"[BiliBot] 丢弃疑似字幕错配的旧视频缓存，重新分析: {actual_bvid}"
+                        )
+                        video_cache.pop(actual_bvid, None)
+                        removed_bad_cache = True
+                if self._compact_video_cache(video_cache) or removed_bad_cache:
+                    self._save_json(VIDEO_MEMORY_FILE, video_cache)
             cached_analysis = str(cached.get("analysis", "") or "").strip()
             cached_summary = str(cached.get("summary", "") or "").strip()
             cache_usable = bool(
@@ -951,8 +969,12 @@ class VideoMixin(VideoInspectionMixin):
                     item["detail_expired_at"] = now.strftime("%Y-%m-%d %H:%M")
                     changed = True
             elif item.get("memory_stage") != "detail":
+                previous_stage = item.get("memory_stage")
                 item["memory_stage"] = "detail"
-                changed = True
+                # 旧条目缺省 stage 等价于 detail；补默认值不算内容变更，避免缓存
+                # 命中被当成修复而重写整份文件（确有生命周期变化时上面已置 changed）。
+                if previous_stage not in (None, ""):
+                    changed = True
         return changed
 
     def _should_use_visual_video_analysis(self, joint, video_info=None):
@@ -2126,49 +2148,61 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         if comment_type != 1:
             return "", None
         bvid = await self._oid_to_bvid(oid)
-        if bvid:
-            self._cached_video_memory(bvid)
-        vc = self._load_json(VIDEO_MEMORY_FILE, {})
-        if self._compact_video_cache(vc):
-            self._save_json(VIDEO_MEMORY_FILE, vc)
         if not bvid:
             return "", None
-        if bvid in vc and isinstance(vc[bvid], dict) and has_watchable_evidence(vc[bvid]):
-            c = vc[bvid]
-            if self._analysis_has_subtitle_mismatch(c.get("analysis") or c.get("summary", "")):
+        c = self._cached_video_memory(bvid)
+        if (
+            isinstance(c, dict)
+            and has_watchable_evidence(c)
+            and not self._analysis_has_subtitle_mismatch(c.get("analysis") or c.get("summary", ""))
+        ):
+            # 命中缓存：_cached_video_memory 已返回就绪条目，不再整文件重读重写。
+            await self._mark_video_seen(
+                bvid, c, source="comment_video_context", increment=False
+            )
+            has_mem = any(m.get("bvid") == bvid or m.get("thread_id") == f"video:{bvid}" for m in self._memory)
+            cached_summary = c.get("analysis") or c.get("summary") or "已看过该视频；完整分析缓存已清理。"
+            if (
+                not has_mem
+                and self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True)
+                and c.get("memory_stage") != "faded"
+            ):
+                mem_time = c.get("time", datetime.now().strftime("%Y-%m-%d %H:%M"))
+                memory_text = (
+                    f"[{mem_time}] 视频摘要：标题《{c.get('title', '')}》 "
+                    f"UP主:{c.get('owner_name', '')} 内容:{self._clip_media_text(cached_summary, 180)}"
+                )
+                await self._save_self_memory_record(
+                    f"video:{bvid}", memory_text, memory_type="video",
+                    extra={"bvid": bvid, "owner_mid": str(c.get("owner_mid", "")), "owner_name": c.get("owner_name", ""), "video_title": c.get("title", ""), "time": mem_time},
+                )
+            ctx = f"【当前视频·从观看记忆读取】\n标题：{c.get('title', '')}\nUP主：{c.get('owner_name', '')}（UID:{c.get('owner_mid', '')}）\n分区：{c.get('tname', '')}\n简介：{c.get('desc', '')[:150]}\n内容概括：{self._clip_media_text(cached_summary, 240)}"
+            if c.get("score") is not None:
+                ctx += f"\n当时评分：{c.get('score')}/10；理由：{c.get('score_reason', '')}；感想：{c.get('review', '')}"
+            tags = await self._get_video_tags(bvid)
+            comments = await self._get_hot_comments(oid)
+            if tags:
+                ctx += f"\n标签：{'、'.join(tags[:10])}"
+            if comments:
+                ctx += "\n热门评论：" + " / ".join(comments[:3])
+            return ctx, c
+
+        # 未命中/错配：读整份缓存一次，清掉字幕错配旧条目并维护生命周期（必要修复）。
+        vc = self._load_json(VIDEO_MEMORY_FILE, {})
+        if not isinstance(vc, dict):
+            vc = {}
+        removed_bad_cache = False
+        raw_item = vc.get(bvid)
+        if isinstance(raw_item, dict):
+            raw_text = str(
+                raw_item.get("analysis") or raw_item.get("summary") or ""
+            ).strip()
+            if self._analysis_has_subtitle_mismatch(raw_text):
                 logger.warning(f"[BiliBot] 评论上下文丢弃字幕错配缓存: {bvid}")
                 vc.pop(bvid, None)
-                self._save_json(VIDEO_MEMORY_FILE, vc)
-            else:
-                await self._mark_video_seen(
-                    bvid, c, source="comment_video_context", increment=False
-                )
-                has_mem = any(m.get("bvid") == bvid or m.get("thread_id") == f"video:{bvid}" for m in self._memory)
-                cached_summary = c.get("analysis") or c.get("summary") or "已看过该视频；完整分析缓存已清理。"
-                if (
-                    not has_mem
-                    and self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True)
-                    and c.get("memory_stage") != "faded"
-                ):
-                    mem_time = c.get("time", datetime.now().strftime("%Y-%m-%d %H:%M"))
-                    memory_text = (
-                        f"[{mem_time}] 视频摘要：标题《{c.get('title', '')}》 "
-                        f"UP主:{c.get('owner_name', '')} 内容:{self._clip_media_text(cached_summary, 180)}"
-                    )
-                    await self._save_self_memory_record(
-                        f"video:{bvid}", memory_text, memory_type="video",
-                        extra={"bvid": bvid, "owner_mid": str(c.get("owner_mid", "")), "owner_name": c.get("owner_name", ""), "video_title": c.get("title", ""), "time": mem_time},
-                    )
-                ctx = f"【当前视频·从观看记忆读取】\n标题：{c.get('title', '')}\nUP主：{c.get('owner_name', '')}（UID:{c.get('owner_mid', '')}）\n分区：{c.get('tname', '')}\n简介：{c.get('desc', '')[:150]}\n内容概括：{self._clip_media_text(cached_summary, 240)}"
-                if c.get("score") is not None:
-                    ctx += f"\n当时评分：{c.get('score')}/10；理由：{c.get('score_reason', '')}；感想：{c.get('review', '')}"
-                tags = await self._get_video_tags(bvid)
-                comments = await self._get_hot_comments(oid)
-                if tags:
-                    ctx += f"\n标签：{'、'.join(tags[:10])}"
-                if comments:
-                    ctx += "\n热门评论：" + " / ".join(comments[:3])
-                return ctx, c
+                removed_bad_cache = True
+        if self._compact_video_cache(vc) or removed_bad_cache:
+            self._save_json(VIDEO_MEMORY_FILE, vc)
         vi = await self._get_video_info(oid)
         if not vi:
             return "", None
