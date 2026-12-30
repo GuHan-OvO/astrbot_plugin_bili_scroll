@@ -129,6 +129,9 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
 
     async def initialize(self):
         """Start background work only after AstrBot has formally activated the plugin."""
+        # 重新加载时上一代实例已在 terminate 关闭并封住旧会话池；新实例开工前重开借用。
+        from .core.network import reset_plugin_http_pools
+        reset_plugin_http_pools()
         # CEP 联动后台核对：默认关闸时不调用宿主；开闸后发现→协商→注册→取回执。
         try:
             self._cep_client.start()
@@ -504,12 +507,14 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
                 await extension_registry.close()
             except Exception as exc:
                 logger.warning(f"[BiliBot] 扩展 Host 关闭异常: {exc}")
-        from .core.network import close_plugin_clients
-        await close_plugin_clients(self)
+        # 先停动作队列（取消并等待正在执行的动作退出 HTTP 借用），再关插件客户端与会话池；
+        # 共享会话若先于动作队列关闭，在途动作会拿到已被关掉的会话。
         try:
             await self.event_runtime.close()
         except Exception as exc:
             logger.warning(f"[BiliBot] 动作队列关闭异常: {exc}")
+        from .core.network import close_plugin_clients
+        await close_plugin_clients(self)
         try:
             await self.layered_runtime.close()
         except Exception as exc:
