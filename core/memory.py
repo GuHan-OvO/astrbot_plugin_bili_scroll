@@ -7,8 +7,11 @@
 """
 import asyncio
 import hashlib
+import heapq
 import re
 import json
+import math
+import os
 from array import array
 from datetime import datetime
 from .safe_logger import logger
@@ -27,6 +30,16 @@ from .config import (
     WATCH_LOG_FILE, COMMENTED_FILE, VIDEO_MEMORY_FILE, EXTERNAL_MEMORY_FILE,
     SEEN_VIDEOS_FILE,
 )
+
+def _dot(left, right):
+    """Python 3.10/3.11 的点积回退（3.12+ 用 math.sumprod）。"""
+    return sum(x * y for x, y in zip(left, right))
+
+
+try:  # Python 3.12+ 的 C 级点积
+    from math import sumprod as _sumprod
+except ImportError:  # Python 3.10/3.11 兼容回退（仓库 requires-python >=3.10）
+    _sumprod = _dot
 
 
 class MemoryMixin:
@@ -111,6 +124,91 @@ class MemoryMixin:
             # 三个月后只在高度相关时偶尔浮现；永久 BV 去重由 seen_videos 独立负责。
             "faded": 0.52,
         }.get(self._video_memory_stage_at(record), 1.0)
+
+    _EMBEDDING_NORM_CACHE_LIMIT = 4096
+
+    def _semantic_cosine_scorer(self, query_embedding):
+        """返回 ``cosine(embedding)``；沿用被替换的 ``_cosine_similarity``。
+
+        向量快速路径（B5）：查询模长只算一次，候选模长按 embedding 对象身份缓存在
+        实例上（只对仍指向同一列表对象的记录复用；候选被替换/删除时旧条目不再命中，
+        缓存有上限并整体清空），打分用 ``math.sumprod``（旧解释器回退到 Python 求和）。
+        若子类/测试改写了 ``_cosine_similarity``，仍然逐条调用替换后的实现。
+        """
+        current = getattr(self, "_cosine_similarity", None)
+        stock = (
+            current is not None
+            and str(getattr(current, "__module__", "")).endswith("vision")
+            and getattr(current, "__qualname__", "") == "VisionMixin._cosine_similarity"
+        )
+        if not stock:
+            return lambda embedding: current(query_embedding, embedding)
+        q_len = len(query_embedding)
+        q_norm = math.sqrt(_sumprod(query_embedding, query_embedding)) if q_len else 0.0
+        cache = getattr(self, "_embedding_norm_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._embedding_norm_cache = cache
+        limit = self._EMBEDDING_NORM_CACHE_LIMIT
+
+        def cosine(embedding):
+            if not embedding or len(embedding) != q_len:
+                return 0
+            if not q_norm:
+                return 0
+            key = id(embedding)
+            entry = cache.get(key)
+            if entry is not None and entry[0] is embedding and entry[1] == len(embedding):
+                norm = entry[2]
+            else:
+                norm = math.sqrt(_sumprod(embedding, embedding))
+                if len(cache) >= limit:
+                    cache.clear()
+                cache[key] = (embedding, len(embedding), norm)
+            if not norm:
+                return 0
+            return _sumprod(query_embedding, embedding) / (q_norm * norm)
+
+        return cosine
+
+    def _rank_semantic_candidates(self, query_embedding, candidates, limit):
+        """按「余弦相似度 × 回忆权重」稳定取前 ``limit`` 条：[(score, record), ...]。
+
+        与旧实现 ``sorted(scored, reverse=True)[:limit]`` 等价：分数相同按候选原顺序，
+        零向量/维度不一致得 0 分；阈值过滤由调用方在结果上做，语义不变。
+        """
+        cosine = self._semantic_cosine_scorer(query_embedding)
+        scored = [
+            (cosine(m["embedding"]) * self._memory_recall_weight(m), m)
+            for m in candidates
+        ]
+        # 只保留仍指向当前候选 embedding 的模长缓存：记忆被替换/删除后不再持有旧向量，
+        # 常驻规模随当前候选数而不是历史写入量增长。
+        cache = getattr(self, "_embedding_norm_cache", None)
+        if isinstance(cache, dict) and len(cache) > max(64, 2 * len(candidates) + 32):
+            keep = {}
+            for m in candidates:
+                embedding = m.get("embedding")
+                if not isinstance(embedding, (list, tuple)):
+                    continue
+                entry = cache.get(id(embedding))
+                if entry is not None and entry[0] is embedding and entry[1] == len(embedding):
+                    keep[id(embedding)] = entry
+            self._embedding_norm_cache = keep
+        if not scored:
+            return []
+        if limit is None:
+            top_n = len(scored)
+        else:
+            try:
+                top_n = int(limit)
+            except (TypeError, ValueError):
+                top_n = len(scored)
+            if top_n < 0:
+                top_n = max(0, len(scored) + top_n)
+        if top_n <= 0:
+            return []
+        return heapq.nlargest(top_n, scored, key=lambda pair: pair[0])
 
     def _prepare_memory_entry(self, record):
         rec = self._normalize_memory_entry(record)
@@ -379,15 +477,126 @@ class MemoryMixin:
         )
         return True
 
+    # ── B5：seen_videos 独立同步状态与 JSON 回退账本 ──
+    _SEEN_SYNC_FILENAME = "seen_videos_sync.json"
+
+    def _seen_sync_state_path(self):
+        # 独立文件放在已看 JSON 账本同目录；不新增 config 导入项（独立加载 memory 的测试
+        # 只注入既有常量）。
+        return os.path.join(os.path.dirname(str(SEEN_VIDEOS_FILE)), self._SEEN_SYNC_FILENAME)
+
+    def _load_seen_sync_state(self):
+        try:
+            raw = self._load_json(self._seen_sync_state_path(), {})
+        except Exception:
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+        try:
+            generation = max(0, int(raw.get("generation") or 0))
+        except (TypeError, ValueError, OverflowError):
+            generation = 0
+        try:
+            synced = max(0, int(raw.get("synced_generation") or 0))
+        except (TypeError, ValueError, OverflowError):
+            synced = 0
+        return {
+            "generation": generation,
+            "synced_generation": synced,
+            "pending": bool(raw.get("pending", False)),
+            "updated_at": str(raw.get("updated_at") or ""),
+        }
+
+    def _save_seen_sync_state(self, state):
+        try:
+            self._save_json(self._seen_sync_state_path(), dict(state))
+            return True
+        except Exception as exc:
+            # 账本本身已带 verified_seen 标记：状态文件写失败仍能靠 JSON 回退识别已看。
+            logger.warning(f"[BiliBot] 记录已看同步状态失败（不影响 JSON 回退）: {exc}")
+            return False
+
+    def _verified_seen_backup_bvids(self):
+        """JSON 已看账本里由 _mark_video_seen 写入并标记 verified 的 BV（独立回退）。"""
+        backup = self._load_json(SEEN_VIDEOS_FILE, {})
+        if not isinstance(backup, dict):
+            return set()
+        result = set()
+        for raw_bvid, item in backup.items():
+            if not isinstance(item, dict) or item.get("verified_seen") is not True:
+                continue
+            key = str(item.get("bvid") or raw_bvid or "").strip()
+            if len(key) >= 4 and key[:2].lower() == "bv":
+                result.add("BV" + key[2:])
+        return result
+
+    def _verified_seen_backup_records(self):
+        """把已验证 JSON 账本条目转成 SeenVideoStore.import_many 可幂等补写的记录。"""
+        backup = self._load_json(SEEN_VIDEOS_FILE, {})
+        records = []
+        if not isinstance(backup, dict):
+            return records
+        for raw_bvid, item in backup.items():
+            if not isinstance(item, dict) or item.get("verified_seen") is not True:
+                continue
+            key = str(item.get("bvid") or raw_bvid or "").strip()
+            if len(key) < 4 or key[:2].lower() != "bv":
+                continue
+            key = "BV" + key[2:]
+            first_seen = self._memory_timestamp(item.get("first_seen_at"))
+            last_related = self._memory_timestamp(
+                item.get("last_related_at") or item.get("first_seen_at")
+            )
+            records.append({
+                "bvid": key,
+                "first_seen_at": min(first_seen, last_related),
+                "last_related_at": max(first_seen, last_related),
+                "seen_at": max(first_seen, last_related) or datetime.now().timestamp(),
+                "title": item.get("title", ""),
+                "owner_mid": str(item.get("owner_mid") or ""),
+                "owner_name": str(item.get("owner_name") or ""),
+                "tname": item.get("tname", ""),
+                "source": item.get("source") or "seen_backup",
+                "increment": False,
+            })
+        return records
+
+    async def _flush_seen_video_pending(self, layered, state=None):
+        """把 JSON 账本里已验证的条目幂等补写进 seen_videos；成功才清 pending。
+
+        补写一律 ``increment=False``（import_many 内部固定）：只保证「看过」成员关系，
+        不把重试当作再次观看去叠加 watch_count。
+        """
+        state = dict(state) if isinstance(state, dict) else self._load_seen_sync_state()
+        records = self._verified_seen_backup_records()
+        try:
+            if records:
+                await layered.seen_videos.import_many(records)
+        except Exception as exc:
+            logger.warning(f"[BiliBot] 永久视频去重账本补同步失败，继续以 JSON 回退: {exc}")
+            return False
+        state["pending"] = False
+        state["synced_generation"] = max(
+            int(state.get("synced_generation") or 0), int(state.get("generation") or 0)
+        )
+        state["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self._save_seen_sync_state(state)
+        cache = getattr(self, "_seen_bvids_cache", None)
+        if isinstance(cache, set):
+            cache.update(record["bvid"] for record in records)
+        return True
+
     def _legacy_seen_video_records(self):
         """Collect all old, possibly capped sources for one-time permanent import."""
         records = []
 
-        def add(bvid, item=None, source="legacy"):
+        def add(bvid, item=None, source="legacy", trusted=False):
             data = item if isinstance(item, dict) else {}
             # A1：旧数据导入只认正向内容证据（有效字幕/画面摘要）；预览卡、
-            # 仅标题/简介、无标签 legacy 摘要和仅痕迹账本不再算看过。
-            if not has_watchable_evidence(data):
+            # 仅标题/简介、无标签 legacy 摘要和仅痕迹账本不再算看过。唯一例外是
+            # 当前版本 _mark_video_seen 写入并标记 verified_seen 的已看账本条目：
+            # 它只在真实取得内容证据后写入，是 DB 写失败时的独立回退来源。
+            if not trusted and not has_watchable_evidence(data):
                 return
             key = str(bvid or data.get("bvid") or "").strip()
             if len(key) < 4 or key[:2].lower() != "bv":
@@ -441,7 +650,8 @@ class MemoryMixin:
         for bvid, item in (
             seen_backup.items() if isinstance(seen_backup, dict) else []
         ):
-            add(bvid, item, "seen_backup")
+            trusted = isinstance(item, dict) and item.get("verified_seen") is True
+            add(bvid, item, "seen_backup", trusted=trusted)
         for item in self._memory:
             if self._match_memory_type(item, {"video"}):
                 add(item.get("bvid"), item, "semantic_memory")
@@ -454,7 +664,18 @@ class MemoryMixin:
             return 0
         records = self._legacy_seen_video_records()
         created = await layered.seen_videos.import_many(records)
+        state = self._load_seen_sync_state()
+        if state.get("pending"):
+            # 上次进程 DB 写失败（或 DB 当时未打开）留下的已验证条目：开机幂等补写。
+            await self._flush_seen_video_pending(layered, state)
         total = await layered.seen_videos.count()
+        try:
+            self._seen_bvids_cache = set(await layered.seen_videos.all_bvids())
+        except Exception as exc:
+            self._seen_bvids_cache = None
+            logger.warning(f"[BiliBot] 读取永久视频去重账本失败，使用兼容记录: {exc}")
+        # 迁移成功后才允许热路径退出旧五源扫描；有待补同步或读取失败仍走慢路径。
+        self._seen_videos_ready = True
         logger.info(
             f"[BiliBot] 永久视频去重账本已就绪: {total} 条"
             f"（本次迁移新增 {created} 条）"
@@ -462,14 +683,33 @@ class MemoryMixin:
         return total
 
     async def _seen_video_bvids(self):
-        """Return permanent seen BVs, with legacy sources as a safe fallback."""
+        """Return permanent seen BVs, with legacy sources as a safe fallback.
+
+        B5 热路径：账本已迁移且无待补同步时，只返回实例缓存的 DB 已看集合，再并入
+        已验证 JSON 账本的 BV（DB 写失败/状态丢失时的独立回退），不再每轮读五份
+        JSON、扫统一记忆；未迁移、pending、DB 不可用或读取失败时保留旧全量兼容读取。
+        """
+        layered = getattr(self, "layered_runtime", None)
+        db_open = layered is not None and getattr(layered, "is_open", False)
+        if db_open and getattr(self, "_seen_videos_ready", False):
+            state = self._load_seen_sync_state()
+            if not state.get("pending"):
+                try:
+                    cached = getattr(self, "_seen_bvids_cache", None)
+                    if not isinstance(cached, set):
+                        cached = set(await layered.seen_videos.all_bvids())
+                        self._seen_bvids_cache = cached
+                    result = set(cached)
+                    result.update(self._verified_seen_backup_bvids())
+                    return result
+                except Exception as exc:
+                    logger.warning(f"[BiliBot] 读取永久视频去重账本失败，使用兼容记录: {exc}")
         result = {
             str(item.get("bvid") or "")
             for item in self._legacy_seen_video_records()
             if item.get("bvid")
         }
-        layered = getattr(self, "layered_runtime", None)
-        if layered is not None and layered.is_open:
+        if db_open:
             try:
                 result.update(await layered.seen_videos.all_bvids())
             except Exception as exc:
@@ -478,11 +718,26 @@ class MemoryMixin:
 
     async def _has_seen_video(self, bvid):
         key = str(bvid or "").strip()
-        if not key:
+        if len(key) < 4 or key[:2].lower() != "bv":
             return False
-        return ("BV" + key[2:] if key[:2].lower() == "bv" else key) in (
-            await self._seen_video_bvids()
-        )
+        normalized = "BV" + key[2:]
+        layered = getattr(self, "layered_runtime", None)
+        db_open = layered is not None and getattr(layered, "is_open", False)
+        if db_open and getattr(self, "_seen_videos_ready", False):
+            state = self._load_seen_sync_state()
+            if not state.get("pending"):
+                contains = getattr(layered.seen_videos, "contains", None)
+                if callable(contains):
+                    try:
+                        if await contains(normalized):
+                            cache = getattr(self, "_seen_bvids_cache", None)
+                            if isinstance(cache, set):
+                                cache.add(normalized)
+                            return True
+                        return normalized in self._verified_seen_backup_bvids()
+                    except Exception as exc:
+                        logger.warning(f"[BiliBot] 查询永久视频去重账本失败，使用兼容记录: {exc}")
+        return normalized in (await self._seen_video_bvids())
 
     async def _seen_video_record(self, bvid):
         """Return the lightweight trace without pulling video content into the ledger."""
@@ -518,6 +773,15 @@ class MemoryMixin:
             import asyncio
             lock = self._seen_video_write_lock = asyncio.Lock()
         async with lock:
+            layered = getattr(self, "layered_runtime", None)
+            db_open = layered is not None and getattr(layered, "is_open", False)
+            state = self._load_seen_sync_state()
+            flush_failed = False
+            if db_open and state.get("pending"):
+                # 上次写 DB 失败：先幂等补写全部已验证条目，再处理本次新观看。
+                flushed = await self._flush_seen_video_pending(layered, state)
+                state = self._load_seen_sync_state()
+                flush_failed = not flushed
             ledger = self._load_json(SEEN_VIDEOS_FILE, {})
             if not isinstance(ledger, dict):
                 ledger = {}
@@ -539,12 +803,21 @@ class MemoryMixin:
                 or previous.get("owner_name", ""),
                 "tname": data.get("tname") or previous.get("tname", ""),
                 "source": source or previous.get("source", ""),
+                # 只在真实取得内容证据后才会调用 _mark_video_seen；打上标记后这条
+                # JSON 账本记录成为可独立识别的回退依据（旧的无证据痕迹仍不算）。
+                "verified_seen": True,
             }
             if watch_id:
                 ledger[key]["last_watch_id"] = str(watch_id)
+            # 1) 先落 JSON 账本（带 verified_seen），任何时刻断电都还能认出「已看」。
             self._save_json(SEEN_VIDEOS_FILE, ledger)
-            layered = getattr(self, "layered_runtime", None)
-            if layered is not None and layered.is_open:
+            # 2) 独立同步状态先记 pending 与代次，再尝试写 DB；成功后清 pending。
+            generation = int(state.get("generation") or 0) + 1
+            state["generation"] = generation
+            state["pending"] = True
+            state["updated_at"] = now_text
+            self._save_seen_sync_state(state)
+            if db_open:
                 try:
                     await layered.seen_videos.mark_seen(
                         key,
@@ -558,8 +831,19 @@ class MemoryMixin:
                     )
                 except Exception as exc:
                     logger.warning(
-                        f"[BiliBot] 永久视频去重账本写入失败，已保留 JSON: {exc}"
+                        f"[BiliBot] 永久视频去重账本写入失败，已保留 JSON 并标记待补同步"
+                        f"（generation={generation}）: {exc}"
                     )
+                else:
+                    cache = getattr(self, "_seen_bvids_cache", None)
+                    if isinstance(cache, set):
+                        cache.add(key)
+                    if not flush_failed:
+                        state["pending"] = False
+                        state["synced_generation"] = generation
+                        state["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        self._save_seen_sync_state(state)
+                    # 旧待补同步未清时保持 pending，下一次写入/启动继续幂等补写。
         return True
 
     async def _save_memory_entry(self, record):
@@ -1028,16 +1312,8 @@ class MemoryMixin:
         qe = await self._get_embedding(query_text)
         if not qe:
             return []
-        scored = [
-            (
-                self._cosine_similarity(qe, m["embedding"])
-                * self._memory_recall_weight(m),
-                m["text"],
-            )
-            for m in um
-        ]
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [t for s, t in scored[:MAX_SEMANTIC_RESULTS] if s > 0.6]
+        top = self._rank_semantic_candidates(qe, um, MAX_SEMANTIC_RESULTS)
+        return [m["text"] for s, m in top if s > 0.6]
 
     async def _search_memories_raw(self, query_text, limit=5, source=None, memory_types=None, user_id=None, score_threshold=0.5, reader_scope="admin"):
         """底层语义搜索：返回 [(score, record), ...]"""
@@ -1060,16 +1336,8 @@ class MemoryMixin:
         qe = await self._get_embedding(query_text)
         if not qe:
             return []
-        scored = [
-            (
-                self._cosine_similarity(qe, m["embedding"])
-                * self._memory_recall_weight(m),
-                m,
-            )
-            for m in cands
-        ]
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [(s, m) for s, m in scored[:limit] if s > score_threshold]
+        top = self._rank_semantic_candidates(qe, cands, limit)
+        return [(s, m) for s, m in top if s > score_threshold]
 
     async def _search_memories(self, query_text, limit=5, source=None, memory_types=None, user_id=None, score_threshold=0.5, reader_scope="admin"):
         """语义搜索，返回格式化的文本列表"""
@@ -1411,18 +1679,10 @@ class MemoryMixin:
         qe = await self._get_embedding(query_text)
         if not qe:
             return []
-        scored = [
-            (
-                self._cosine_similarity(qe, m["embedding"])
-                * self._memory_recall_weight(m),
-                m,
-            )
-            for m in cands
-        ]
-        scored.sort(key=lambda pair: pair[0], reverse=True)
+        top = self._rank_semantic_candidates(qe, cands, limit)
         # 取 top N，但最低要有基本的语义相关（0.5 以下基本是噪声）
         results = []
-        for s, m in scored[:limit]:
+        for s, m in top:
             if s < 0.5:
                 break
             results.append(self._format_memory_with_meta(m))

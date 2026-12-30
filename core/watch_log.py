@@ -107,27 +107,41 @@ def append_watch_entry(plugin, entry, *, cap=None):
     return active
 
 
-def load_watch_entries(plugin, *, months=None):
-    """合并归档与主文件，按 time 升序返回。
+_CACHE_ATTR = "_watch_log_read_cache"
 
-    新记录按 watch_id 去重（同分钟同 BV 的两次真实观看互不覆盖）；无 watch_id
-    的旧记录仍按 (time, bvid) 回退合并。
-    """
-    rows = []
-    directory = archive_dir()
-    if os.path.isdir(directory):
-        for name in sorted(os.listdir(directory)):
-            if not name.endswith(".json"):
-                continue
-            if months and name[:-5] not in months:
-                continue
-            data = plugin._load_json(os.path.join(directory, name), [])
-            if isinstance(data, list):
-                rows.extend(item for item in data if isinstance(item, dict))
-    active = plugin._load_json(WATCH_LOG_FILE, [])
-    if isinstance(active, list):
-        rows.extend(item for item in active if isinstance(item, dict))
 
+def _file_signature(path):
+    """文件版本签名：mtime/ctime/大小/inode 任一变化都视为需要重读。"""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+
+
+def _read_cache(plugin):
+    cache = getattr(plugin, _CACHE_ATTR, None)
+    if not isinstance(cache, dict):
+        cache = {"archives": {}, "main": None, "merged": {}}
+        try:
+            setattr(plugin, _CACHE_ATTR, cache)
+        except Exception:
+            return None
+    if not isinstance(cache.get("archives"), dict):
+        cache["archives"] = {}
+    if not isinstance(cache.get("merged"), dict):
+        cache["merged"] = {}
+    return cache
+
+
+def _load_rows(plugin, path):
+    data = plugin._load_json(path, [])
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    return []
+
+
+def _merge_rows(rows):
     buckets = {}
     seq = 0
     for item in rows:
@@ -141,6 +155,98 @@ def load_watch_entries(plugin, *, months=None):
         key=lambda pair: (str(pair[1].get("time") or ""), pair[0]),
     )
     return [item for _, item in ordered]
+
+
+def load_watch_entries(plugin, *, months=None):
+    """合并归档与主文件，按 time 升序返回。
+
+    新记录按 watch_id 去重（同分钟同 BV 的两次真实观看互不覆盖）；无 watch_id
+    的旧记录仍按 (time, bvid) 回退合并。
+
+    B5：按文件签名（mtime/ctime/大小/inode）缓存每个月档、主文件与合并结果。
+    翻页/详情只做目录列举与 stat；只有新增或内容变化的月档会被 ``_load_json``
+    重新读取，未变化的历史月份不再每次全量读盘。接口与返回语义不变。
+    """
+    directory = archive_dir()
+    names = []
+    if os.path.isdir(directory):
+        names = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    month_set = {str(month) for month in months} if months else None
+    if month_set is not None:
+        names = [name for name in names if name[:-5] in month_set]
+    archive_paths = [(name, os.path.join(directory, name)) for name in names]
+    archive_sigs = [(name, _file_signature(path)) for name, path in archive_paths]
+    main_path = WATCH_LOG_FILE
+    main_sig = _file_signature(main_path)
+    cache = _read_cache(plugin)
+    months_key = tuple(sorted(month_set)) if month_set is not None else None
+    cacheable = (
+        cache is not None
+        and main_sig is not None
+        and all(sig is not None for _, sig in archive_sigs)
+    )
+    if cacheable:
+        cached = cache["merged"].get(months_key)
+        if (
+            isinstance(cached, dict)
+            and cached.get("directory") == directory
+            and cached.get("main_path") == main_path
+            and cached.get("archive_sigs") == archive_sigs
+            and cached.get("main_sig") == main_sig
+            and isinstance(cached.get("rows"), list)
+        ):
+            return list(cached["rows"])
+
+    rows = []
+    archives = cache["archives"] if cache is not None else None
+    live_names = set()
+    for (name, path), (_, sig) in zip(archive_paths, archive_sigs):
+        live_names.add(name)
+        cached_rows = None
+        if archives is not None and sig is not None:
+            slot = archives.get((directory, name))
+            if (
+                isinstance(slot, dict)
+                and slot.get("sig") == sig
+                and isinstance(slot.get("rows"), list)
+            ):
+                cached_rows = slot["rows"]
+        if cached_rows is None:
+            cached_rows = _load_rows(plugin, path)
+            if archives is not None and sig is not None:
+                archives[(directory, name)] = {"sig": sig, "rows": cached_rows}
+        rows.extend(cached_rows)
+
+    active_rows = None
+    if cache is not None and main_sig is not None:
+        slot = cache.get("main")
+        if (
+            isinstance(slot, dict)
+            and slot.get("sig") == main_sig
+            and slot.get("path") == main_path
+            and isinstance(slot.get("rows"), list)
+        ):
+            active_rows = slot["rows"]
+    if active_rows is None:
+        active_rows = _load_rows(plugin, main_path)
+        if cache is not None and main_sig is not None:
+            cache["main"] = {"sig": main_sig, "path": main_path, "rows": active_rows}
+    rows.extend(active_rows)
+    merged = _merge_rows(rows)
+    if cacheable:
+        cache["merged"][months_key] = {
+            "directory": directory,
+            "main_path": main_path,
+            "archive_sigs": archive_sigs,
+            "main_sig": main_sig,
+            "rows": merged,
+        }
+    if cache is not None and month_set is None and os.path.isdir(directory):
+        # 未指定月份时顺手清掉已删除月档的缓存；指定月份时保留其它月份缓存。
+        for key in list(archives.keys()):
+            if isinstance(key, tuple) and len(key) == 2 and key[0] == directory and key[1] not in live_names:
+                archives.pop(key, None)
+    return list(merged)
 
 
 def update_watch_entry(plugin, bvid, patch, *, watch_id=None, entry_time=None):

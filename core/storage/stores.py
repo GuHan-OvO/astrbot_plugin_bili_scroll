@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterable
 
 from ..security import Scope, readable_scopes
 from .db import Database, now
@@ -213,6 +213,27 @@ class SeenVideoStore:
                 "SELECT 1 FROM seen_videos WHERE bvid=?", (key,), default=0
             )
         )
+
+    async def contains_many(self, bvids: Iterable[str], *, chunk_size: int = 400) -> set[str]:
+        """批量「按候选 IN 查询」：只返回确实已看过的规范化 BV，避免为少量候选全表拉取。"""
+        keys = sorted({
+            key for key in (self.normalize_bvid(value) for value in (bvids or ())) if key
+        })
+        found: set[str] = set()
+        if not keys:
+            return found
+        try:
+            size = max(1, min(900, int(chunk_size or 400)))
+        except (TypeError, ValueError):
+            size = 400
+        for start in range(0, len(keys), size):
+            chunk = keys[start : start + size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = await self._db.fetch_all(
+                f"SELECT bvid FROM seen_videos WHERE bvid IN ({placeholders})", chunk
+            )
+            found.update(str(row["bvid"]) for row in rows)
+        return found
 
     async def get(self, bvid: str) -> dict[str, Any] | None:
         key = self.normalize_bvid(bvid)

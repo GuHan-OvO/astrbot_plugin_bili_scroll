@@ -56,6 +56,15 @@ class LeaseClaim:
         return bool(self.acquired)
 
 
+@dataclass
+class LeasePreview:
+    """只读预检结果：只回答「现在去领取会不会成功」，不占额、不写任何行。"""
+
+    claimable: bool
+    state: str = ""
+    reason: str = ""
+
+
 def _empty_claim(state, reason="", **extra):
     return LeaseClaim(False, state, reason=reason, **extra)
 
@@ -73,6 +82,79 @@ class WatchLeaseManager:
         if layered is None or not getattr(layered, "is_open", False):
             return None
         return layered
+
+    async def preview(
+        self,
+        plugin,
+        *,
+        account,
+        bvid,
+        part=1,
+        source="proactive",
+        force_rewatch=False,
+    ) -> LeasePreview:
+        """只读预检（B4）：等待冷却前先确认这一个候选值得等。
+
+        与 :meth:`acquire` 用同一套判据（同进程执行者、已有租约终态、行为预算余量），
+        但只做 SELECT，不开启写事务、不预占预算、不记任何成功。等待结束后调用方
+        必须重查并以 ``acquire`` 的原子结果为准：两次预检之间状态可能已被别的入口改变。
+        """
+        account_text = str(account or "").strip() or "default"
+        bvid_text = str(bvid or "").strip()
+        part_no = normalize_part(part)
+        scope = watch_scope_key(account_text, bvid_text, part_no)
+        if scope in self._active:
+            return LeasePreview(False, ACTIVE, "owner_active")
+        layered = self.layered_for(plugin)
+        if layered is None:
+            previous = self._results.get(scope)
+            if previous is not None and not force_rewatch:
+                state = str(previous.get("state") or "")
+                if state in {DONE, PENDING_EVALUATION}:
+                    return LeasePreview(False, state, "already_watched")
+                if state == UNKNOWN:
+                    return LeasePreview(False, UNKNOWN, "send_state_unknown")
+            return LeasePreview(True)
+
+        from .storage.db import now
+
+        at = now()
+        row = await layered.db.fetch_one(
+            "SELECT state FROM watch_leases WHERE scope_key=?", (scope,)
+        )
+        if row is not None:
+            state = str(row["state"] or "")
+            if state == ACTIVE:
+                return LeasePreview(False, ACTIVE, "owner_active")
+            if state in {DONE, PENDING_EVALUATION} and not force_rewatch:
+                return LeasePreview(False, state, "already_watched")
+            if state == UNKNOWN:
+                return LeasePreview(False, UNKNOWN, "send_state_unknown")
+        request = ActionRequest(
+            key="proactive_watch:preview",
+            kind="proactive_watch",
+            target_id=bvid_text,
+            metadata={
+                "source": source, "watch_id": "", "watch_scope": scope,
+                "reservation_only": True,
+            },
+        )
+        for bucket, window_key, limit in layered.behavior_budget.rules_for(request, at):
+            used_value = await layered.db.fetch_value(
+                "SELECT count FROM counters WHERE bucket=? AND window_key=?",
+                (bucket, window_key),
+                0.0,
+            )
+            try:
+                used = float(used_value or 0.0)
+            except (TypeError, ValueError):
+                used = 0.0
+            if used + 1 > limit:
+                return LeasePreview(
+                    False, "budget_exhausted",
+                    f"budget_exhausted:{bucket}:{int(used)}/{limit}",
+                )
+        return LeasePreview(True)
 
     async def acquire(
         self,
