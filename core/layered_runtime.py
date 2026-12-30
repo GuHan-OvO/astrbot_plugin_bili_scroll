@@ -18,7 +18,13 @@ from .adapter.events import InboundEvent as StoredInboundEvent
 from .behavior_budget import BehaviorBudget
 from .persona import PersonaEngine
 from .safe_logger import logger
-from .runtime import ActionRequest, ActionState, EventState, InboundEvent
+from .runtime import (
+    ActionAdmissionError,
+    ActionRequest,
+    ActionState,
+    EventState,
+    InboundEvent,
+)
 from .security import (
     CapabilityStore,
     IdentityResolver,
@@ -368,7 +374,7 @@ class LayeredRuntime:
                 dict(request.metadata or {}), ensure_ascii=False, default=str
             )[:500]
             if row is not None:
-                conn.execute(
+                cursor = conn.execute(
                     "UPDATE actions SET kind=?,event_key=?,target_id=?,state='queued',"
                     "priority=?,digest=?,budget=?,detail='',created_at=?,updated_at=?,"
                     "finished_at=NULL WHERE key=?",
@@ -384,8 +390,12 @@ class LayeredRuntime:
                         request.key,
                     ),
                 )
+                if int(cursor.rowcount or 0) != 1:
+                    raise ActionAdmissionError(
+                        f"action_persist_failed:update:{request.key}:rows={cursor.rowcount}"
+                    )
                 return True, "retry", False, "queued"
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO actions(key,kind,event_key,target_id,state,priority,"
                 "digest,budget,detail,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -403,6 +413,10 @@ class LayeredRuntime:
                     at,
                 ),
             )
+            if int(cursor.rowcount or 0) != 1:
+                raise ActionAdmissionError(
+                    f"action_persist_failed:insert:{request.key}:rows={cursor.rowcount}"
+                )
             return True, "", False, "queued"
 
         return await self.db.run(_reserve)
@@ -442,11 +456,16 @@ class LayeredRuntime:
     async def on_action_started(self, request: ActionRequest) -> None:
         if not self.is_open:
             return
-        await self.db.execute(
+        updated = await self.db.execute(
             "UPDATE actions SET state='running',attempts=attempts+1,updated_at=? "
             "WHERE key=? AND state='queued'",
             (now(), request.key),
         )
+        if int(updated or 0) != 1:
+            # A6：条件 UPDATE 没命中（状态不是 queued 或根本没落库）→ 中止外发。
+            raise ActionAdmissionError(
+                f"action_start_failed:{request.key}:rows={updated}"
+            )
 
     async def on_action_finished(
         self, request: ActionRequest, state: ActionState | str, reason: str = ""
@@ -468,7 +487,7 @@ class LayeredRuntime:
                     reservations = []
                 self.behavior_budget.refund_in_transaction(conn, reservations, at)
                 budget_json = "[]"
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE actions SET state=?,budget=?,detail=?,updated_at=?,"
                 "finished_at=? WHERE key=?",
                 (
@@ -480,6 +499,10 @@ class LayeredRuntime:
                     request.key,
                 ),
             )
+            if int(cursor.rowcount or 0) != 1:
+                raise ActionAdmissionError(
+                    f"action_finish_failed:{request.key}:rows={cursor.rowcount}"
+                )
 
         await self.db.run(_finish)
 

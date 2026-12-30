@@ -34,6 +34,10 @@ BY_LEGACY_KEY = {
 }
 
 
+class BudgetReservationError(RuntimeError):
+    """预算预占没真正落库（影响行数非 1）：属于强制准入失败，必须中止外发。"""
+
+
 class BehaviorBudget:
     """Build and atomically reserve the budgets that apply to an action."""
 
@@ -135,7 +139,7 @@ class BehaviorBudget:
             reservations.append(BudgetReservation(bucket, window_key))
 
         for reservation in reservations:
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO counters(bucket,window_key,count,updated_at) "
                 "VALUES(?,?,?,?) ON CONFLICT(bucket,window_key) DO UPDATE SET "
                 "count=count+excluded.count,updated_at=excluded.updated_at",
@@ -146,6 +150,10 @@ class BehaviorBudget:
                     at,
                 ),
             )
+            if int(cursor.rowcount or 0) != 1:
+                raise BudgetReservationError(
+                    f"budget_reserve_failed:{reservation.bucket}:rows={cursor.rowcount}"
+                )
         return True, "", reservations
 
     @staticmethod

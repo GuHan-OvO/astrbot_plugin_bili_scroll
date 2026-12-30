@@ -57,6 +57,21 @@ class ActionState(str, Enum):
     UNKNOWN = "unknown"
 
 
+class ActionAdmissionError(RuntimeError):
+    """强制准入失败（动作持久化 / 预算预占 / 开始状态落库 / 防重键）。
+
+    与观测、审计日志不同：这类异常必须向上抛并阻止处理器，不能当作「没有观察器」放行。
+    """
+
+
+_MANDATORY_OBSERVER_METHODS = frozenset({
+    "before_action",
+    "on_action_started",
+    "on_action_finished",
+})
+"""持久化准入钩子：挂了 observer 且实现了这些方法时，异常必须阻断外发。"""
+
+
 @dataclass(frozen=True)
 class InboundEvent:
     """与平台 SDK 解耦的最小入站事件。"""
@@ -258,7 +273,7 @@ class EventRuntime:
                 pending.append(self._action_queue.get_nowait())
         for _, _, request, _, _, future in pending:
             reason = "plugin_stopped_before_send"
-            await self._finish_action(request, ActionState.FAILED, None, reason)
+            await self._safe_finish(request, ActionState.FAILED, None, reason)
             if not future.done():
                 future.set_result(
                     ActionOutcome(
@@ -270,7 +285,19 @@ class EventRuntime:
                 )
             self._action_queue.task_done()
 
-    async def _notify_observer(self, method: str, *args: Any) -> Any:
+    async def _notify_observer(
+        self, method: str, *args: Any, required: bool = False
+    ) -> Any:
+        """通知持久化 observer。
+
+        - ``required=True``（强制准入：动作持久化、预算预占、开始/结束状态落库）：
+          异常原样向上抛，由调用方中止处理器；绝不吞掉。
+        - 默认（观测/遥测：事件状态通知、审计等）：保持 fail-open，只记入
+          ``_recent_failures``，不影响已准入动作。
+
+        降级语义：没有挂载 observer，或 observer 没实现对应钩子时，动作只有进程内
+        幂等与去重，不提供跨重启保证；此时不属于「持久化已开启」。
+        """
         observer = self._observer
         handler = getattr(observer, method, None) if observer is not None else None
         if handler is None:
@@ -281,8 +308,10 @@ class EventRuntime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Persistence/telemetry is fail-open: a damaged auxiliary database must
-            # never take the existing comment, DM or live reply chain down with it.
+            if required:
+                # A6：强制准入失败必须向上抛；调用方据此阻止处理器继续外发。
+                raise
+            # 观测/遥测保持 fail-open：审计或通知坏了不能拖垮已准入的动作链。
             self._recent_failures.append(
                 {
                     "kind": "runtime_observer",
@@ -311,6 +340,26 @@ class EventRuntime:
             ):
                 break
             self._actions.pop(key, None)
+
+    def sync_action_state(self, key: str, state: Any, reason: str = "") -> bool:
+        """把内存里的动作记录同步成外部（SQLite）已经落定的状态。
+
+        用于退款/对账之后：只改数据库不改内存，会让同一进程里的同键重试或下一轮
+        判断继续看到旧状态。返回是否命中了内存记录。
+        """
+        record = self._actions.get(str(key or ""))
+        if record is None:
+            return False
+        try:
+            target = state if isinstance(state, ActionState) else ActionState(str(state))
+        except ValueError:
+            return False
+        record.state = target
+        if target is not ActionState.SUCCEEDED:
+            record.value = None
+        record.reason = str(reason or "")[:300]
+        record.updated_at = time.monotonic()
+        return True
 
     @staticmethod
     def event_sort_key(
@@ -441,7 +490,10 @@ class EventRuntime:
         ``unknown``，不会盲目重试可能已经被平台接收的请求。
         """
 
-        persistent = await self._notify_observer("before_action", request)
+        # A6：动作持久化 + 预算预占 + 防重键是强制准入；这里抛错直接阻止入队与处理器。
+        persistent = await self._notify_observer(
+            "before_action", request, required=True
+        )
         if persistent is not None:
             allowed = (
                 bool(persistent[0])
@@ -602,7 +654,29 @@ class EventRuntime:
                 event_record.updated_at = now
                 sending_event = event_record.event
 
-        await self._notify_observer("on_action_started", request)
+        # A6：开始状态落库是强制准入。失败（含条件 UPDATE 影响行数非 1）时处理器
+        # 一次都不能被调用；此时请求尚未派发，按「明确未发」退回可重试并退额。
+        try:
+            await self._notify_observer(
+                "on_action_started", request, required=True
+            )
+        except asyncio.CancelledError:
+            await self._safe_finish(
+                request, ActionState.FAILED, None,
+                "admission_cancelled_before_send",
+            )
+            raise
+        except Exception as exc:
+            reason = f"admission_failed:on_action_started:{exc}"
+            state, reason = await self._safe_finish(
+                request, ActionState.FAILED, None, reason
+            )
+            return ActionOutcome(
+                False,
+                request.key,
+                reason=reason,
+                state=state.value,
+            )
         if sending_event is not None:
             await self._notify_observer(
                 "on_event_transition", sending_event, EventState.SENDING, ""
@@ -617,48 +691,93 @@ class EventRuntime:
                 # 不退额、不自动重试、离开可重试入口；只有明确失败才走 FAILED 退额。
                 detail = str(getattr(value, "message", "") or getattr(value, "reason", "") or "").strip()
                 reason = f"send_state_unknown:{detail}" if detail else "send_state_unknown"
-                await self._finish_action(request, ActionState.UNKNOWN, value, reason)
+                final_state, reason = await self._safe_finish(
+                    request, ActionState.UNKNOWN, value, reason
+                )
                 return ActionOutcome(
                     False,
                     request.key,
                     value=value,
                     reason=reason,
-                    state=ActionState.UNKNOWN.value,
+                    state=final_state.value,
                 )
             succeeded = success(value) if success is not None else bool(value)
             state = ActionState.SUCCEEDED if succeeded else ActionState.FAILED
             reason = "" if succeeded else "handler_returned_unsuccessful"
         except asyncio.CancelledError:
             reason = "send_state_unknown:worker_cancelled"
-            await self._finish_action(request, ActionState.UNKNOWN, None, reason)
+            await self._safe_finish(request, ActionState.UNKNOWN, None, reason)
             raise
         except (asyncio.TimeoutError, TimeoutError) as exc:
             reason = f"send_state_unknown:{exc or 'timeout'}"
-            await self._finish_action(request, ActionState.UNKNOWN, None, reason)
+            final_state, reason = await self._safe_finish(
+                request, ActionState.UNKNOWN, None, reason
+            )
             return ActionOutcome(
                 False,
                 request.key,
                 reason=reason,
-                state=ActionState.UNKNOWN.value,
+                state=final_state.value,
             )
         except Exception as exc:
             reason = str(exc)
-            await self._finish_action(request, ActionState.FAILED, None, reason)
+            final_state, reason = await self._safe_finish(
+                request, ActionState.FAILED, None, reason
+            )
             return ActionOutcome(
                 False,
                 request.key,
                 reason=reason,
-                state=ActionState.FAILED.value,
+                state=final_state.value,
             )
 
-        await self._finish_action(request, state, value, reason)
+        final_state, reason = await self._safe_finish(
+            request, state, value, reason
+        )
         return ActionOutcome(
-            succeeded,
+            final_state == ActionState.SUCCEEDED,
             request.key,
             value=value,
             reason=reason,
-            state=state.value,
+            state=final_state.value,
         )
+
+    async def _safe_finish(
+        self,
+        request: ActionRequest,
+        state: ActionState,
+        value: Any,
+        reason: str,
+    ) -> tuple[ActionState, str]:
+        """落最终状态；持久化失败时保守降级而不是把已执行的动作当失败重发。
+
+        - 处理器已成功但结束状态没写进去 → 内存改记 unknown：不退额、不重试，等对账；
+        - 其它状态的内存记录已更新，保持原状态返回（SQLite 侧由重启对账兜底）。
+        """
+        try:
+            await self._finish_action(request, state, value, reason)
+            return state, reason
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._recent_failures.append(
+                {
+                    "kind": "runtime_observer",
+                    "key": "on_action_finished",
+                    "reason": str(exc)[:300],
+                    "at": time.time(),
+                }
+            )
+            if state == ActionState.SUCCEEDED:
+                new_reason = f"send_state_unknown:finalize_failed:{exc}"
+                async with self._lock:
+                    record = self._actions.get(request.key)
+                    if record is not None:
+                        record.state = ActionState.UNKNOWN
+                        record.reason = new_reason[:300]
+                        record.updated_at = time.monotonic()
+                return ActionState.UNKNOWN, new_reason
+            return state, reason
 
     async def _finish_action(
         self,
@@ -699,7 +818,7 @@ class EventRuntime:
                 )
             self._prune_locked(now)
         await self._notify_observer(
-            "on_action_finished", request, state, record.reason
+            "on_action_finished", request, state, record.reason, required=True
         )
         if finished_event is not None:
             await self._notify_observer(
