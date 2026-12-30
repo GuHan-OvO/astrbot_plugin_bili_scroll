@@ -36,6 +36,11 @@ from .watch_lease import (
 )
 from .dedup import dedupe_by_bvid, dedupe_similar_titles
 from .watch_log import append_watch_entry, update_watch_entry
+from .topic_tracking import (
+    annotate_candidates_safe,
+    is_owner_rejected as topic_owner_rejected,
+    observe_watch_safe,
+)
 from .request_context import inject_temp_context
 from .evidence import has_watchable_evidence
 from .identity import (
@@ -1730,8 +1735,18 @@ UP主：{video.get('up_name', '')}
                 )
             else:
                 sampling_note = f"\n采样说明：本次按计划取到 {actual} 帧画面。"
+        # C1-08：只有候选确实带回了有历史依据的追踪联系句时才出现这一段；
+        # 它只是记住上次留下的线索，不能替代本次实际看到的内容证据。
+        sequel_hook = str(video_info.get("_sequel_hook") or "").strip()
+        sequel_note = ""
+        if sequel_hook:
+            sequel_note = (
+                "\n上次观看的延续（只作背景线索，不是本次视频内容的证据；本次视频到底讲了什么，"
+                f"以实际分析内容为准）：{sequel_hook}\n"
+                "留意这次的内容有没有接上上次留下的那条线；没看到或没证据就不要说已经接上、解决或完成。"
+            )
         prompt = f"""你刚看完一个B站视频：
-{video_material}{sampling_note}
+{video_material}{sampling_note}{sequel_note}
 {owner_context_block}
 
 {mood_line}你最近按真实评分形成的分区倾向：
@@ -1870,11 +1885,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
     def _build_pc_watch_prompt(entry):
         """给陪伴插件的一句话提示：让她用自己的口吻记下这次观看。"""
         review = str(entry.get("review", "") or "")[:200]
+        sequel_hook = str(entry.get("sequel_hook", "") or "").strip()
+        sequel_line = f"上次的线索：{sequel_hook}\n" if sequel_hook else ""
         return (
             "你刚在B站看完一个视频，想在心里记一笔（不用发给谁，也不用回应谁）。\\n"
             f"标题：{entry.get('title', '')}\\n"
             f"UP主：{entry.get('up_name', '')}\\n"
             f"分区：{entry.get('tname', '')}\\n"
+            f"{sequel_line}"
             f"内容：{entry.get('content_summary', '')}\\n"
             f"你的评价：{entry.get('score', '')}/10，{entry.get('comment', '')} {review}\\n"
             "用一句话（不超过 50 字）写下你现在的感受，第一人称口语，不要罗列要点。"
@@ -2094,6 +2112,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         return ledger, count
 
     def _can_recommend_owner(self, evaluation, score, recommended_today):
+        if isinstance(evaluation, dict) and any(
+            evaluation.get(key)
+            for key in ("_owner_rejected", "owner_rejected", "_topic_owner_rejected")
+        ):
+            # 主人已拒收的题材/UP：即使被话题追踪认作续集，也不对外推荐。
+            return False
         if self._owner_recommend_delivery() == "off":
             return False
         if not evaluation.get("recommend_owner", False):
@@ -2412,7 +2436,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                         follow_seen.add(video["bvid"])
                         follow_candidates.append(self._tag_video_source(video, "follow", "following"))
                         logger.info(f"[BiliBot] 🔔 今日更新：{video['up_name']} - {video['title']}")
-        return follow_candidates
+        # C1-08：关注候选汇总完先标注续集归属（只加内部字段，不改顺序/不绕过过滤）。
+        return annotate_candidates_safe(self, follow_candidates)
 
     # ── 主流程 ──
     async def _run_proactive(self, max_watch=None, max_comment=None, notify_umo="", request_id=""):
@@ -2576,6 +2601,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             "search": search_candidates,
             "pool": pool_candidates,
         }
+        # C1-08：所有来源最终都汇入同一候选池；在排序/选片前给续集候选附内部标注。
+        # 标注只写 `_sequel_*` 字段，不写 seen、不占额度、不改顺序，原有过滤/配额照常生效。
+        annotate_candidates_safe(
+            self,
+            [video for items in candidates.values() for video in items],
+        )
         rank_index = None
         if self.config.get("PROACTIVE_TASTE_RANK_ENABLE", False):
             try:
@@ -2772,9 +2803,33 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     "content_summary": self._clip_media_text(video_description, 360),
                     "analysis_basis": evidence_basis,
                     "content_analyzed": evidence,
+                    "sequel_of": str(video.get("_sequel_of") or ""),
+                    "sequel_track_id": str(video.get("_sequel_track_id") or ""),
+                    "sequel_hook": str(video.get("_sequel_hook") or ""),
                     "actions": [],
                 }
                 watch_log = append_watch_entry(self, log_entry)
+                # C1-08：观看成功且有内容证据才进入话题追踪（记续集进度 / 识别新追踪）。
+                # 内部安全包装：任何存储/匹配异常都不影响观看主流程。
+                observe_watch_safe(
+                    self,
+                    bvid=bvid,
+                    title=str(video.get("title", "") or ""),
+                    up_mid=str(video.get("up_mid", "") or ""),
+                    up_name=str(video.get("up_name", "") or ""),
+                    watch_id=watch_id,
+                    part=part_no,
+                    series=str(
+                        video.get("series") or video.get("series_name")
+                        or video.get("collection") or ""
+                    ),
+                    total_parts=video.get("total_parts") or video.get("part_count") or 0,
+                    open_question=str(video.get("open_question") or video.get("_open_question") or ""),
+                    evidence=bool(evidence),
+                    evaluation_ok=True,
+                    from_cache=False,
+                    seen_only=False,
+                )
                 # 观看已经落账，此时注入陪伴记忆；不影响后续互动
                 await self._inject_watch_into_companion(log_entry)
                 # CEP：高分候选入队（C-3）与长期观看经历（F1）。失败不影响观看主流程。
@@ -2815,6 +2870,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     owner_recommend_ready = (
                         bvid not in getattr(self, "_owner_recommended_bvids", set())
                         and self._can_recommend_owner(evaluation, score, owner_recommend_count)
+                        and not topic_owner_rejected(self, video, evaluation, strict=True)
                         and not self._cep_owner_recommend_claimed(evaluation, score, bvid)
                     )
                     if not interaction_failed or owner_recommend_ready:
@@ -3240,6 +3296,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             if not video:
                 logger.info(f"[BiliBot] ⭐ UP主 {mid} 无最新视频，跳过")
                 continue
+            # C1-08：特关直取最新投稿不经过候选池，单条补上续集内部标注。
+            annotate_candidates_safe(self, [video])
             bvid = video["bvid"]
             if bvid in watched_bvids:
                 logger.info(f"[BiliBot] ⭐ 已看过 {video.get('up_name', '')} 的《{video['title']}》，跳过")
@@ -3441,12 +3499,35 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     "search_keywords": search_keywords,
                     "actions": actions, "pic": (analysis_info.get("pic") or video.get("pic", "")), "tname": evaluation.get("partition") or analysis_info.get("tname", ""),
                     "source": "special_follow",
+                    "sequel_of": str(video.get("_sequel_of") or ""),
+                    "sequel_track_id": str(video.get("_sequel_track_id") or ""),
+                    "sequel_hook": str(video.get("_sequel_hook") or ""),
                     "analysis_basis": evidence_basis, "content_analyzed": True,
                     "content_summary": self._clip_media_text(video_description, 360),
                     "posted_comment": posted_comment, "comment_rpid": comment_rpid,
                     "comment_status": comment_status,
                 }
                 append_watch_entry(self, log_entry)
+                # C1-08：特关观看成功后同样进入话题追踪（安全包装，不影响观看）。
+                observe_watch_safe(
+                    self,
+                    bvid=bvid,
+                    title=str(video.get("title", "") or ""),
+                    up_mid=str(video.get("up_mid", "") or ""),
+                    up_name=str(video.get("up_name", "") or ""),
+                    watch_id=watch_id,
+                    part=part_no,
+                    series=str(
+                        video.get("series") or video.get("series_name")
+                        or video.get("collection") or ""
+                    ),
+                    total_parts=video.get("total_parts") or video.get("part_count") or 0,
+                    open_question=str(video.get("open_question") or video.get("_open_question") or ""),
+                    evidence=bool(evidence),
+                    evaluation_ok=True,
+                    from_cache=False,
+                    seen_only=False,
+                )
 
                 memory_text = (
                     f"[{log_entry['time']}] 特别关注看了视频《{video.get('title', '')}》"
