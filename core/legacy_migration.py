@@ -15,9 +15,10 @@ AstrBot 运行时；文件布局与 ``core/config.py``、``core/watch_log.py`` �
   后才原子替换；只给「可确定性」的旧记录补 ``watch_id``（值来自
   ``core.identity`` 的 ``legacy:<hash>`` 建议编号），已有编号与 ambiguous /
   编号冲突的记录一律不写。
-- 污染记录（A1）只列只读清单：本工具不删除、不移动、不标注、不改写
-  watch_log / video_memory / external_memory / memory.json / seen_videos.json
-  里的任何内容；``seen_videos`` 仅列人工核对。
+- 污染记录（A1）默认只列只读清单，不删除、不移动、不标注；``seen_videos`` 仅列人工核对。
+  只有显式 ``--apply --apply-quarantine-labels`` 才会给证据最明确的
+  ``preview_record`` / ``empty_content`` 记录加隔离标记字段（保留原内容，不删不移）；
+  无标签旧摘要、``seen_videos`` 永不因此改写。
 - 回填可用 ``--rollback <备份目录> [--apply]`` 从备份还原（默认只校验并报告）。
 """
 
@@ -57,9 +58,13 @@ EXIT_INVALID = 2
 EXIT_APPLY_FAILED = 3
 
 POLLUTION_POLICY = (
-    "污染记录仅提供只读清单，不自动删除、标注或迁移；"
+    "默认只提供只读清单，不删除、不自动迁移；"
+    "仅显式 --apply-quarantine-labels 给 preview_record/empty_content 加隔离标记（保留原内容）；"
     "seen_videos 只有去重痕迹，仅列人工核对"
 )
+QUARANTINE_REASONS = ("preview_record", "empty_content")
+QUARANTINE_STATUS = "insufficient_evidence"
+QUARANTINE_REASON_FIELD = "evidence_quarantine_reason"
 
 
 class MigrationError(Exception):
@@ -707,7 +712,7 @@ def _backup_watch_files(
         "file_count": len(files_manifest),
         "total_bytes": sum(entry["bytes"] for entry in files_manifest),
         "files": files_manifest,
-        "note": "apply-watch-ids 写入前备份；逐文件 SHA-256 回读校验通过后才写数据",
+        "note": f"{operation} 写入前备份；逐文件 SHA-256 回读校验通过后才写数据",
     }
     try:
         _atomic_write_bytes(os.path.join(backup_path, MANIFEST_NAME), _serialize_json(manifest))
@@ -920,6 +925,220 @@ def apply_watch_ids(
     return report
 
 
+# ── A1 证据最明确污染记录：显式隔离标注（不删除、不移动原内容） ─────────────
+
+
+def _quarantine_marked(item: dict, reason: str) -> bool:
+    return (
+        str(item.get("evidence_status") or "") == QUARANTINE_STATUS
+        and str(item.get(QUARANTINE_REASON_FIELD) or "") == reason
+        and bool(str(item.get("evidence_quarantined_at") or "").strip())
+    )
+
+
+def apply_quarantine_labels(
+    data_dir, *, backup_root=None, backup_dir=None, now: datetime | None = None,
+    reasons=QUARANTINE_REASONS,
+) -> dict:
+    """给证据最明确的污染记录加隔离标记；不删除、不移动、不改其它字段。
+
+    仅处理 ``reason_code`` 属于 ``reasons``（默认 preview_record / empty_content）的
+    watch_log、video_memory、external_memory、memory.json 记录。``seen_videos`` 与
+    untagged 旧摘要等其它原因一律不动。写前先备份全部被检查文件并逐文件校验 SHA-256。
+    """
+    data_dir = _validate_data_dir(data_dir)
+    if backup_root is not None and not str(backup_root).strip():
+        backup_root = None
+    if backup_dir is not None and not str(backup_dir).strip():
+        backup_dir = None
+    if backup_root is None and backup_dir is None:
+        raise BackupRequiredError("写入前必须显式提供 --backup-root 或 --backup-dir")
+    if backup_root is not None and backup_dir is not None:
+        raise UsageError("--backup-root 与 --backup-dir 只能提供一个")
+    allowed = tuple(str(x) for x in reasons)
+    current = _now_local(now)
+    stamp = _iso_time(current)
+
+    watch_state = _analyze_watch_logs(data_dir)
+    loaded = list(watch_state["loaded"])
+    video = _load_json_file(data_dir, VIDEO_MEMORY_REL, dict)
+    external = _load_json_file(data_dir, EXTERNAL_MEMORY_REL, dict)
+    semantic = _load_json_file(data_dir, SEMANTIC_MEMORY_REL, list)
+    for lf in (video, external, semantic):
+        if lf.exists:
+            loaded.append(lf)
+
+    targets: list[tuple[LoadedJson, dict, dict]] = []
+    already_labeled: list[dict] = []
+    skipped_other: Counter = Counter()
+
+    def consider(lf: LoadedJson, item: dict, coord: dict, *, included: bool) -> None:
+        if not included:
+            return
+        if _evidence.has_watchable_evidence(item):
+            return
+        code = _pollution_reason_code(item)
+        if code not in allowed:
+            skipped_other[code] += 1
+            return
+        info = {"source": lf.rel, **coord, "reason_code": code}
+        if _quarantine_marked(item, code):
+            already_labeled.append(info)
+            return
+        targets.append((lf, item, info))
+
+    for lf in watch_state["loaded"]:
+        if not lf.exists:
+            continue
+        for index, entry in enumerate(lf.data):
+            if not isinstance(entry, dict) or not entry.get("bvid"):
+                continue
+            consider(lf, entry, {"index": index, "bvid": str(entry.get("bvid") or "")}, included=True)
+
+    if video.exists:
+        for key, item in video.data.items():
+            if not isinstance(item, dict):
+                continue
+            included = bool(
+                item.get("analysis") or item.get("summary") or item.get("analysis_basis")
+                or _evidence.is_preview_record(item)
+            )
+            consider(video, item, {"key": str(key), "bvid": str(item.get("bvid") or key or "")}, included=included)
+
+    if external.exists:
+        for key, item in external.data.items():
+            if not isinstance(item, dict):
+                continue
+            included = bool(item.get("description") or item.get("analysis") or item.get("summary"))
+            consider(external, item, {"key": str(key), "bvid": str(item.get("bvid") or key or "")}, included=included)
+
+    if semantic.exists:
+        for index, item in enumerate(semantic.data):
+            if not isinstance(item, dict):
+                continue
+            mtype = str(item.get("memory_type") or "").strip().lower()
+            included = mtype == "video" or _evidence.is_preview_record(item)
+            consider(
+                semantic, item,
+                {"index": index, "bvid": str(item.get("bvid") or "")},
+                included=included,
+            )
+
+    eligible_total = len(targets) + len(already_labeled)
+    before_counts = {"eligible": eligible_total, "already_labeled": len(already_labeled), "to_apply": len(targets)}
+    if not targets:
+        return {
+            "ok": True, "tool": TOOL_NAME, "schema_version": SCHEMA_VERSION,
+            "operation": "apply-quarantine-labels", "mode": "apply", "status": "no_changes",
+            "generated_at": stamp, "data_dir": data_dir, "backup_dir": None,
+            "manifest": None, "apply_report": None, "reasons": list(allowed),
+            "before": before_counts, "after": before_counts, "applied": 0,
+            "applied_items": [], "already_labeled_items": already_labeled,
+            "skipped_other_reasons": dict(sorted(skipped_other.items())),
+            "changed_files": [], "policy": POLLUTION_POLICY,
+            "note": "没有需要加隔离标记的记录；未创建备份目录、未写任何文件",
+        }
+
+    # Apply labels in memory and compute planned outputs per file.
+    per_file: dict[str, list[dict]] = {}
+    for lf, item, info in targets:
+        item["evidence_status"] = QUARANTINE_STATUS
+        item[QUARANTINE_REASON_FIELD] = info["reason_code"]
+        item["evidence_quarantined_at"] = stamp
+        per_file.setdefault(lf.rel, []).append(info)
+    planned: list[tuple[LoadedJson, bytes, str]] = []
+    for lf in loaded:
+        if lf.rel not in per_file:
+            continue
+        new_bytes = _serialize_json(lf.data)
+        new_sha = _sha256_bytes(new_bytes)
+        if new_sha == lf.sha256:
+            raise ApplyError("内部不一致：隔离标注后内容哈希未变化，已中止", path=lf.rel)
+        planned.append((lf, new_bytes, new_sha))
+
+    backup_path = _claim_backup_dir(backup_root, backup_dir, data_dir, current)
+    try:
+        _backup_watch_files(data_dir, backup_path, loaded, operation="apply-quarantine-labels", now=current)
+    except BackupError as exc:
+        exc.details.setdefault("backup_dir", backup_path)
+        raise
+
+    for lf in loaded:
+        if not lf.exists:
+            continue
+        try:
+            current_sha = _sha256_file(lf.abs_path)
+        except OSError as exc:
+            raise ApplyError(f"备份后复核源文件失败 {lf.rel}: {exc}；未写入任何数据", path=lf.rel, backup_dir=backup_path) from exc
+        if current_sha != lf.sha256:
+            raise ApplyError(f"源文件在备份后发生变化，已中止写入: {lf.rel}", path=lf.rel, backup_dir=backup_path)
+
+    written: list[tuple[LoadedJson, bytes, str]] = []
+    try:
+        for lf, new_bytes, new_sha in planned:
+            _atomic_write_bytes(lf.abs_path, new_bytes)
+            written.append((lf, new_bytes, new_sha))
+            actual_sha = _sha256_file(lf.abs_path)
+            if actual_sha != new_sha:
+                raise ApplyError(f"写入后哈希校验失败: {lf.rel}", path=lf.rel, expected_sha256=new_sha, actual_sha256=actual_sha)
+    except Exception as exc:
+        restore_errors: list[str] = []
+        for lf, _nb, _ns in reversed(written):
+            try:
+                original = _read_bytes(_abs_for_rel(backup_path, lf.rel))
+                if _sha256_bytes(original) != lf.sha256:
+                    raise BackupError(f"备份副本哈希与清单不一致: {lf.rel}", path=lf.rel)
+                _atomic_write_bytes(lf.abs_path, original)
+            except Exception as restore_exc:  # noqa: BLE001
+                restore_errors.append(f"{lf.rel}: {type(restore_exc).__name__}: {restore_exc}")
+        message = str(exc) if isinstance(exc, MigrationError) else f"写入失败: {type(exc).__name__}: {exc}"
+        details: dict[str, Any] = {"backup_dir": backup_path}
+        if restore_errors:
+            details["restore_errors"] = restore_errors
+        elif written:
+            details["restored_from_backup"] = [e[0].rel for e in reversed(written)]
+        raise ApplyError(f"{message}；备份保留在 {backup_path}", **details) from exc
+
+    changed_files = []
+    applied_items: list[dict] = []
+    for lf, new_bytes, new_sha in planned:
+        changed_files.append({
+            "path": lf.rel,
+            "before_sha256": lf.sha256,
+            "after_sha256": new_sha,
+            "before_bytes": lf.size,
+            "after_bytes": len(new_bytes),
+            "entries": len(lf.data),
+            "applied": len(per_file.get(lf.rel, [])),
+        })
+        applied_items.extend(per_file.get(lf.rel, []))
+    report = {
+        "ok": True, "tool": TOOL_NAME, "schema_version": SCHEMA_VERSION,
+        "operation": "apply-quarantine-labels", "mode": "apply", "status": "applied",
+        "generated_at": stamp, "data_dir": data_dir, "backup_dir": backup_path,
+        "manifest": os.path.join(backup_path, MANIFEST_NAME),
+        "apply_report": os.path.join(backup_path, APPLY_REPORT_NAME),
+        "reasons": list(allowed),
+        "before": before_counts,
+        "after": {"eligible": eligible_total, "already_labeled": eligible_total, "to_apply": 0},
+        "applied": len(targets),
+        "applied_items": applied_items,
+        "already_labeled_items": already_labeled,
+        "skipped_other_reasons": dict(sorted(skipped_other.items())),
+        "changed_files": changed_files,
+        "policy": POLLUTION_POLICY,
+        "note": "只在选中的记录上新增 evidence_status/evidence_quarantine_reason/evidence_quarantined_at 三个字段；未删除、未移动、未改动其它字段；可用 --rollback 还原",
+    }
+    try:
+        _atomic_write_bytes(os.path.join(backup_path, APPLY_REPORT_NAME), _serialize_json(report))
+    except OSError as exc:
+        raise ApplyError(
+            f"数据已标注，但 apply-report.json 写入失败: {exc}；备份保留在 {backup_path}，可用 --rollback 还原",
+            path=backup_path, backup_dir=backup_path,
+        ) from exc
+    return report
+
+
 # ── 回滚 ────────────────────────────────────────────────────────────────────
 
 
@@ -1082,10 +1301,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--data-dir", help="插件数据目录（只操作该目录；回滚时可选，默认取 manifest）")
     parser.add_argument("--output", help="把 JSON 结果额外写入该报告文件（不写数据目录）")
-    parser.add_argument("--apply", action="store_true", help="显式确认写入（仅配合 --apply-watch-ids 或 --rollback）")
+    parser.add_argument("--apply", action="store_true", help="显式确认写入（配合 --apply-watch-ids / --apply-quarantine-labels / --rollback）")
     parser.add_argument(
         "--apply-watch-ids", action="store_true",
         help="仅给可确定性的旧 watch_log 记录补 legacy watch_id；必须同时给 --apply 与备份位置",
+    )
+    parser.add_argument(
+        "--apply-quarantine-labels", action="store_true",
+        help="仅给 preview_record / empty_content 的污染记录加隔离标记（不删除、不移动）；必须同时给 --apply 与备份位置",
     )
     parser.add_argument("--backup-root", help="备份父目录；实际备份写入 <backup-root>/bili-legacy-migration-<时间戳>/")
     parser.add_argument("--backup-dir", help="显式指定完整备份目录（不得已存在；与 --backup-root 二选一）")
@@ -1106,8 +1329,8 @@ def _error_report(exc: MigrationError, now: datetime | None = None) -> dict:
 def _dispatch(args: argparse.Namespace) -> dict:
     current = _now_local()
     if args.rollback:
-        if args.apply_watch_ids:
-            raise UsageError("--rollback 不能与 --apply-watch-ids 同时使用")
+        if args.apply_watch_ids or args.apply_quarantine_labels:
+            raise UsageError("--rollback 不能与 --apply-watch-ids / --apply-quarantine-labels 同时使用")
         if args.backup_root or args.backup_dir:
             raise UsageError("--rollback 不使用 --backup-root/--backup-dir")
         return rollback(args.rollback, data_dir=args.data_dir, apply=args.apply, now=current)
@@ -1124,12 +1347,24 @@ def _dispatch(args: argparse.Namespace) -> dict:
         return apply_watch_ids(
             args.data_dir, backup_root=args.backup_root, backup_dir=args.backup_dir, now=current
         )
+    if args.apply_quarantine_labels:
+        if args.apply_watch_ids:
+            raise UsageError("--apply-watch-ids 与 --apply-quarantine-labels 一次只能指定一个")
+        if not args.apply:
+            raise UsageError("--apply-quarantine-labels 需要同时显式提供 --apply 才会写入")
+        if not args.backup_root and not args.backup_dir:
+            raise BackupRequiredError("--apply 写入前必须提供 --backup-root 或 --backup-dir")
+        if args.backup_root and args.backup_dir:
+            raise UsageError("--backup-root 与 --backup-dir 只能提供其一")
+        return apply_quarantine_labels(
+            args.data_dir, backup_root=args.backup_root, backup_dir=args.backup_dir, now=current
+        )
     if args.apply:
         raise UsageError(
-            "--apply 需要配合 --apply-watch-ids 或 --rollback；本工具不提供污染记录自动删除或标注"
+            "--apply 需要配合 --apply-watch-ids、--apply-quarantine-labels 或 --rollback"
         )
     if args.backup_root or args.backup_dir:
-        raise UsageError("--backup-root/--backup-dir 只能与 --apply --apply-watch-ids 一起使用")
+        raise UsageError("--backup-root/--backup-dir 只能与 --apply --apply-watch-ids 或 --apply --apply-quarantine-labels 一起使用")
     return plan(args.data_dir, now=current)
 
 
