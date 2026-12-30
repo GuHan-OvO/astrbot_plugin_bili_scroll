@@ -1146,34 +1146,61 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         if dead_reason:
             media_failure(video_info, "vision_config", f"视觉模型此前已判定不可用，跳过整段分析: {dead_reason}", self.config)
             return None
+        video_path = None
+        borrowed_source = ""
+        segments = []
         if local_media:
             video_path = local_media
         else:
-            video_path = await self._download_video(bvid, duration=video_info.get("duration"))
-        if not video_path:
-            media_failure(video_info, "download", get_call_diagnostic().get("reason") or "未取得视频文件", self.config)
-            return None
-
-        segments = []
+            # B3：同一次分享里发送已经下好的原片，可以借给分析当只读源。
+            # 这不是本地视频：不写 _media_path，字幕/热评联合上下文照常构建。
+            borrowed_source = str(video_info.get("_prefetched_video_path") or "").strip()
+            if borrowed_source and os.path.isfile(borrowed_source):
+                video_path = borrowed_source
+            else:
+                borrowed_source = ""
+                video_path = await self._download_video(bvid, duration=video_info.get("duration"))
+            if not video_path:
+                media_failure(video_info, "download", get_call_diagnostic().get("reason") or "未取得视频文件", self.config)
+                return None
         try:
             # 切片（短视频返回单段，长视频返回多段）
             segment_sec, max_segments = self._segment_limits(video_info)
-            segments = await self._slice_video_segments(video_path, segment_sec=segment_sec, max_segments=max_segments)
-            if not segments:
+            sliced = await self._slice_video_segments(
+                video_path,
+                segment_sec=segment_sec,
+                max_segments=max_segments,
+                keep_source=bool(borrowed_source),
+                with_offsets=True,
+            )
+            segment_entries = []
+            for position, item in enumerate(sliced or []):
+                # 段起点跟着实际切片走：中间某段切失败时，后面段的偏移不会跟着错位。
+                if (
+                    isinstance(item, (tuple, list))
+                    and len(item) == 2
+                    and isinstance(item[1], (int, float))
+                ):
+                    seg_path, seg_offset = str(item[0]), float(item[1])
+                else:
+                    seg_path, seg_offset = str(item), float(position * segment_sec)
+                segments.append(seg_path)
+                segment_entries.append((seg_path, seg_offset))
+            if not segment_entries:
                 media_failure(video_info, "slice", "切片未返回可用文件", self.config)
                 return None
 
             segment_analyses = []
             timelines = []
             frame_stats = {"planned": 0, "actual": 0}
-            for idx, seg_path in enumerate(segments):
+            for idx, (seg_path, seg_offset) in enumerate(segment_entries):
                 if self._video_vision_dead_reason(vision_key):
                     logger.warning(f"[BiliBot] 📹 视觉模型不可用，跳过剩余 {len(segments) - idx} 段")
                     break
                 label = f"第{idx+1}/{len(segments)}段" if len(segments) > 1 else ""
                 # 把这一段的字幕配给它：画面给「看到什么」，字幕给「在说什么」，
                 # 两条证据对齐之后描述才不用靠猜（原先把整份字幕截成开头一段全局给）。
-                seg_start = idx * segment_sec if len(segments) > 1 else 0
+                seg_start = seg_offset
                 try:
                     total_duration = float(video_info.get("duration", 0) or 0)
                 except (TypeError, ValueError):
@@ -1191,6 +1218,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                     subtitle_slice=subtitle_slice,
                     span=segment_span_text(seg_start, seg_end),
                     segment_seconds=seg_seconds,
+                    segment_start=seg_start,
                 )
                 if result:
                     impression, timeline = split_watch(result)
@@ -1237,9 +1265,17 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             logger.warning(f"[BiliBot] 视频媒体分析失败({bvid})：{exception_detail(e, self.config)}")
             return None
         finally:
-            # 清理所有切片和帧
+            # 清理所有切片和帧；借来的原片是只读的，不归分析删。
             for seg in segments:
-                self._cleanup_video_artifacts(seg)
+                keep_video = bool(borrowed_source) and os.path.abspath(seg) == os.path.abspath(borrowed_source)
+                self._cleanup_video_artifacts(seg, keep_video=keep_video)
+            if not local_media and not borrowed_source and video_path and video_path not in segments:
+                # 自己下载的源片在切片失败/取消时也要清掉，不留给下一轮。
+                try:
+                    if os.path.isfile(video_path):
+                        os.remove(video_path)
+                except OSError:
+                    pass
 
     async def _try_video_direct(self, seg_path, text_prompt, fmt, provider_id, client, model, video_info, label="", *, persona_hint="", static_prefix=""):
         """尝试视频直读，返回文本；不可用时返回 None 交由调用方回退截帧。
@@ -1314,7 +1350,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         media_failure(video_info, "video_model", last_reason or "视频直读返回空内容", self.config)
         return None
 
-    async def _analyze_single_segment(self, seg_path, video_info, fmt, provider_id, client, model, label="", *, persona_hint="", subtitle_slice="", span="", segment_seconds=None):
+    async def _analyze_single_segment(self, seg_path, video_info, fmt, provider_id, client, model, label="", *, persona_hint="", subtitle_slice="", span="", segment_seconds=None, segment_start=None):
         """分析单个视频片段，返回文本结果。"""
         frames = []
         try:
@@ -1351,35 +1387,60 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             moments = []
             if self.config.get("FRAME_PICK_BY_SUBTITLE", True):
                 moments = await self._pick_frame_moments(subtitle_slice, frames_per_seg)
+            # 段落在整条视频里的起点：优先用调用方透传的数字，其次从 span 文本解析
+            # （兼容中文「N分M秒」和「m:ss」两种写法）。
+            try:
+                if segment_start is not None:
+                    whole_start = max(0.0, float(segment_start))
+                else:
+                    whole_start = float(self._segment_start_seconds(span))
+            except (TypeError, ValueError):
+                whole_start = float(self._segment_start_seconds(span))
             frames = await self._extract_video_frames(
                 seg_path, count=frames_per_seg, scale_px=depth_frame_scale(self._depth_config(video_info)),
-                time_offset=self._segment_start_seconds(span), moments=moments,
+                timeline_offset=whole_start, file_seek_offset=0.0, moments=moments,
             )
             if not frames:
                 media_failure(video_info, "frames", "没有提取到视频画面", self.config)
                 return None
-            # 每帧落在整条视频的哪个秒数：抽帧本身就是按 duration*(i+1)/(count+1) 取点，
-            # 把同一套算法算出的时间点写进提示词，模型才能说「第 3 分 40 秒出现了…」。
+            # 每帧落在整条视频的哪个秒数：用抽帧实际保留下来的绝对时间（去噪补位后
+            # 也是真实位置），模型才能说「第 3 分 40 秒出现了…」。
+            sample = getattr(self, "_last_frame_sample", None) or {}
             frame_times = []
-            if segment_seconds:
+            raw_times = sample.get("times") or []
+            if raw_times and len(raw_times) == len(frames):
+                try:
+                    frame_times = [int(float(t)) for t in raw_times]
+                except (TypeError, ValueError):
+                    frame_times = []
+            if not frame_times and segment_seconds:
                 try:
                     total_seconds = float(segment_seconds)
                 except (TypeError, ValueError):
                     total_seconds = 0.0
                 if total_seconds > 0:
                     frame_times = [
-                        int(total_seconds * (i + 1) / (len(frames) + 1))
+                        int(whole_start + total_seconds * (i + 1) / (len(frames) + 1))
                         for i in range(len(frames))
                     ]
-            sample = getattr(self, "_last_frame_sample", None) or {}
             frame_note = ""
             if sample.get("actual"):
-                frame_note = (
-                    f"本段计划取 {sample.get('planned')} 帧、实际取得 {sample.get('actual')} 帧；"
-                    "每帧左上角烧着它在整条视频中的时间码，直接读那个数字，不要自己推算。"
-                    "没有给到画面的时段不要臆测内容。"
-                )
-            if frame_times:
+                actual_frames = int(sample.get("actual") or 0)
+                stamped_frames = int(sample.get("stamped") or 0)
+                if stamped_frames >= actual_frames > 0:
+                    frame_note = (
+                        f"本段计划取 {sample.get('planned')} 帧、实际取得 {actual_frames} 帧；"
+                        "每帧左上角烧着它在整条视频中的时间码，直接读那个数字，不要自己推算。"
+                        "没有给到画面的时段不要臆测内容。"
+                    )
+                else:
+                    position_hint = "画面帧的位置以上面列出的原视频秒数为准，" if frame_times else ""
+                    frame_note = (
+                        f"本段计划取 {sample.get('planned')} 帧、实际取得 {actual_frames} 帧；"
+                        f"部分帧未烧录时间码，{position_hint}不要自己推算。"
+                        "没有给到画面的时段不要臆测内容。"
+                    )
+            if frame_times or frame_note:
                 text_prompt = build_segment_prompt(
                     video_info,
                     label=label,
@@ -1822,74 +1883,135 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         except ValueError:
             return 0.0
 
-    async def _compress_video(self, input_path, timeout=300):
-        """压缩单段视频，AI分析用，极速编码优先。"""
+    async def _compress_video(self, input_path, timeout=300, *, keep_source=False):
+        """压缩单段视频，AI分析用，极速编码优先。
+
+        ``keep_source=True`` 时不删输入文件：借来的原片归原主清理。
+        """
         output_path = input_path.rsplit(".", 1)[0] + "_compressed.mp4"
-        code, _, stderr = await self._run_process(
-            "ffmpeg", "-y", "-i", input_path,
-            "-vf", "scale=360:-2", "-an",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
-            output_path, timeout=timeout,
-        )
+        try:
+            code, _, stderr = await self._run_process(
+                "ffmpeg", "-y", "-i", input_path,
+                "-vf", "scale=360:-2", "-an",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
+                output_path, timeout=timeout,
+            )
+        except BaseException:
+            # 取消/失败只清本轮自己的压缩产物，不碰输入文件。
+            try:
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+            except OSError:
+                pass
+            raise
         if code != 0 or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
             logger.warning(f"[BiliBot] 视频压缩失败或输出为空，回退原视频: {stderr[:160] if stderr else ''}")
+            try:
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+            except OSError:
+                pass
             return input_path
-        try:
-            os.remove(input_path)
-        except OSError:
-            pass
+        if not keep_source:
+            try:
+                os.remove(input_path)
+            except OSError:
+                pass
         return output_path
 
-    async def _slice_video_segments(self, video_path, segment_sec=300, max_segments=10):
+    async def _slice_video_segments(self, video_path, segment_sec=300, max_segments=10, *, keep_source=False, with_offsets=False):
         """将长视频切成多个片段，每段 segment_sec 秒，最多 max_segments 段，返回片段路径列表。
-        短视频（<=segment_sec）直接压缩返回单段。"""
+        短视频（<=segment_sec）直接压缩返回单段。
+
+        ``keep_source=True`` 时保留输入原片（借来的源由原主清理）。
+        ``with_offsets=True`` 时返回 ``[(段文件, 整片段起点秒), ...]``，偏移按实际
+        产出的切片记录，不靠列表下标反推。
+        """
+        def _pack(pairs):
+            if with_offsets:
+                return [(path, start) for path, start in pairs]
+            return [path for path, _ in pairs]
+
         duration = await self._get_video_duration(video_path)
         if duration <= 0:
             duration = segment_sec  # 拿不到时长就当一段处理
 
         if duration <= segment_sec:
             # 短视频：直接压缩整段；压缩时限跟着时长放宽，否则长单段会被 300 秒砍掉
-            compressed = await self._compress_video(video_path, timeout=max(300, int(duration)))
-            return [compressed]
+            compressed = await self._compress_video(
+                video_path, timeout=max(300, int(duration)), keep_source=keep_source
+            )
+            return _pack([(compressed, 0.0)])
 
         # 长视频：切片
         segments = []
         num_segments = min(int(duration // segment_sec) + (1 if duration % segment_sec > 10 else 0), max_segments)
         base = video_path.rsplit(".", 1)[0]
-        for i in range(num_segments):
-            start = i * segment_sec
-            seg_path = f"{base}_seg{i}.mp4"
-            code, _, stderr = await self._run_process(
-                "ffmpeg", "-y", "-ss", str(start), "-i", video_path,
-                "-t", str(segment_sec),
-                "-vf", "scale=360:-2", "-an",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
-                seg_path, timeout=max(300, int(segment_sec)),
-            )
-            if code == 0 and os.path.exists(seg_path):
-                segments.append(seg_path)
-            else:
-                logger.warning(f"[BiliBot] 切片{i}失败: {stderr[:100] if stderr else 'unknown'}")
-        # 清理原始文件
         try:
-            os.remove(video_path)
-        except OSError:
-            pass
+            for i in range(num_segments):
+                start = i * segment_sec
+                seg_path = f"{base}_seg{i}.mp4"
+                code, _, stderr = await self._run_process(
+                    "ffmpeg", "-y", "-ss", str(start), "-i", video_path,
+                    "-t", str(segment_sec),
+                    "-vf", "scale=360:-2", "-an",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
+                    seg_path, timeout=max(300, int(segment_sec)),
+                )
+                if code == 0 and os.path.exists(seg_path):
+                    segments.append((seg_path, float(start)))
+                else:
+                    logger.warning(f"[BiliBot] 切片{i}失败: {stderr[:100] if stderr else 'unknown'}")
+        except BaseException:
+            # 失败/取消只清本轮已经产出的切片；原片由调用方按归属清理。
+            for seg_path, _ in segments:
+                try:
+                    if os.path.isfile(seg_path):
+                        os.remove(seg_path)
+                except OSError:
+                    pass
+            raise
+        # 清理原始文件（借来的只读源不删）
+        if not keep_source:
+            try:
+                os.remove(video_path)
+            except OSError:
+                pass
         if not segments:
             logger.warning("[BiliBot] 所有切片均失败")
-        return segments
+        return _pack(segments)
 
     @staticmethod
     def _segment_start_seconds(span):
-        """从「m:ss-m:ss」里取段起点秒数；解析不出来就当 0。"""
-        head = str(span or "").split("-")[0].strip()
+        """从段落位置文本里取段起点秒数；解析不出来就当 0。
+
+        支持 ``segment_span_text`` 生成的中文「第 N分M秒 到第 …」以及
+        ``m:ss-m:ss`` / ``h:mm:ss-…`` 两种写法。
+        """
+        text = str(span or "").strip()
+        if not text:
+            return 0.0
+        match = re.search(r"第\s*(\d+)\s*分\s*(\d+(?:\.\d+)?)\s*秒", text)
+        if not match:
+            match = re.search(r"(\d+)\s*分\s*(\d+(?:\.\d+)?)\s*秒", text)
+        if match:
+            try:
+                return float(int(match.group(1)) * 60) + float(match.group(2))
+            except (TypeError, ValueError):
+                return 0.0
+        head = re.split(r"[-–—~至到]", text)[0].strip()
         if ":" not in head:
             return 0.0
+        parts = head.split(":")
+        if len(parts) not in (2, 3):
+            return 0.0
         try:
-            minutes, seconds = head.split(":")[:2]
-            return float(int(minutes) * 60 + int(seconds))
+            numbers = [float(part.strip()) for part in parts]
         except (TypeError, ValueError):
             return 0.0
+        if len(numbers) == 3:
+            return numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+        return numbers[0] * 60 + numbers[1]
 
     @staticmethod
     def _stamp_frame_times(frames, seconds):
@@ -2040,12 +2162,22 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 return False, "near_duplicate", pixels
         return True, "ok", pixels
 
-    async def _extract_video_frames(self, video_path, count=5, *, scale_px=360, time_offset=0.0, stamp=True, moments=None):
+    async def _extract_video_frames(self, video_path, count=5, *, scale_px=360, timeline_offset=0.0, file_seek_offset=0.0, window_duration=None, stamp=True, moments=None, time_offset=None):
         """抽帧并（默认）把整条视频时间码烧在帧上。
 
-        ``time_offset`` 是本段在整条视频里的起始秒数：帧上写的是**绝对时间**，
-        与提示词里的「第 N 秒」对齐，避免模型把段内时间当成整条视频时间。
+        两套秒数显式分开：
+
+        - ``file_seek_offset`` + 窗口内相对秒 ``ts`` = 传给 ffmpeg 的**文件内 seek 秒**；
+        - ``timeline_offset`` + ``ts`` = 该帧在**整条视频里的绝对秒**，用于烧录时间码、
+          记录 ``_last_frame_sample["times"]`` 和提示词里的「原视频第 N 秒」。
+
+        实体切片文件从整片段起点开始，调用方传 ``file_seek_offset=0``、
+        ``timeline_offset=段起点``；若直接对整片文件抽某一段（纯抽帧），则传
+        ``file_seek_offset=段起点``、``timeline_offset=段起点`` 并给 ``window_duration``。
+        ``time_offset`` 仅作旧调用方的 ``timeline_offset`` 别名。
         """
+        if time_offset is not None:
+            timeline_offset = time_offset
         frame_dir = video_path.rsplit(".", 1)[0] + "_frames"
         os.makedirs(frame_dir, exist_ok=True)
         code, stdout, _ = await self._run_process(
@@ -2055,9 +2187,15 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             video_path, timeout=60,
         )
         try:
-            duration = float(stdout.strip()) if code == 0 and stdout.strip() else 30.0
+            probed_duration = float(stdout.strip()) if code == 0 and stdout.strip() else 30.0
         except ValueError:
-            duration = 30.0
+            probed_duration = 30.0
+        duration = probed_duration
+        if window_duration is not None:
+            try:
+                duration = max(0.0, float(window_duration))
+            except (TypeError, ValueError):
+                duration = probed_duration
         # 有挑出来的时刻就按它取，否则回退均匀抽（P4）。
         want = max(1, int(count))
         points = []
@@ -2087,8 +2225,9 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             if len(frames) >= want:
                 break
             frame_path = os.path.join(frame_dir, f"frame_{len(frames)}.jpg")
+            file_seek_seconds = float(file_seek_offset or 0.0) + ts
             code, _, _ = await self._run_process(
-                "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", video_path,
+                "ffmpeg", "-y", "-ss", f"{file_seek_seconds:.2f}", "-i", video_path,
                 "-vframes", "1", "-vf", f"scale={max(144, int(scale_px))}:-2",
                 # q:v 3（旧 8）是为了读清画面上的字：分辨率提上去了，压缩率还停在
                 # 8 等于白提。代价是单帧 base64 变大，但帧数已同步减半。
@@ -2109,14 +2248,22 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
                 if fingerprint is not None:
                     accepted.append(fingerprint)
             frames.append(frame_path)
-            abs_times.append(float(time_offset or 0.0) + ts)
+            abs_times.append(float(timeline_offset or 0.0) + ts)
+        stamped = 0
         if stamp and frames and abs_times:
-            self._stamp_frame_times(frames, abs_times)
+            try:
+                stamped = int(self._stamp_frame_times(frames, abs_times) or 0)
+            except Exception as exc:
+                # 烧录只是增强：失败时保留原始画面，提示词仍给绝对秒数并说明没烧录。
+                stamped = 0
+                logger.warning(f"[BiliBot] 帧时间码烧录失败，回退纯提示词时间：{exc}")
         # 计划 vs 实际：缺帧的时段不许在时间线里被写出内容。
         self._last_frame_sample = {
             "planned": want,
             "actual": len(frames),
             "dropped": len(dropped),
+            "times": [float(t) for t in abs_times],
+            "stamped": stamped,
         }
         if dropped:
             logger.debug(
@@ -2124,10 +2271,11 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             )
         return frames
 
-    def _cleanup_video_artifacts(self, video_path, frames=None):
+    def _cleanup_video_artifacts(self, video_path, frames=None, *, keep_video=False):
         paths = list(frames or [])
         if video_path:
-            paths.append(video_path)
+            if not keep_video:
+                paths.append(video_path)
             frame_dir = video_path.rsplit(".", 1)[0] + "_frames"
         else:
             frame_dir = ""
