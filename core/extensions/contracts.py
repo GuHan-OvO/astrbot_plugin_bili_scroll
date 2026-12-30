@@ -21,6 +21,8 @@ HOST_VERSION = re.search(
     (Path(__file__).resolve().parents[2] / "metadata.yaml").read_text(encoding="utf-8-sig"),
     re.MULTILINE,
 ).group(1)
+CREATOR_SIGNALS = CONTRACT.get("creator_signals") or {}
+CREATOR_SIGNAL_FIELDS = tuple((CREATOR_SIGNALS.get("fields") or {}).keys())
 
 
 def _valid_id(value: Any) -> bool:

@@ -1,8 +1,10 @@
 """Capability-limited façade exposed to one discovered extension."""
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
+import math
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -33,6 +35,89 @@ def _read_json(path: str | Path, default: Any) -> Any:
         return value
     except Exception:
         return default
+
+
+def _signal_text(value: Any, limit: int) -> str:
+    """只接受标量文本；dict/list 等结构不拼成 repr 混进对外字段。"""
+    if value is None or isinstance(value, (bool, dict, list, tuple, set)):
+        return ""
+    return str(value).strip()[:limit]
+
+
+def _signal_first_text(item: dict[str, Any], keys: tuple[str, ...], limit: int) -> str:
+    for key in keys:
+        text = _signal_text(item.get(key), limit)
+        if text:
+            return text
+    return ""
+
+
+def _signal_number(value: Any) -> float:
+    """非法、NaN/Infinity、布尔值一律按 0.0，避免一条坏记录打断整个列表。"""
+    if value is None or isinstance(value, bool):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _signal_tokens(value: Any, *, max_items: int, max_length: int) -> list[str]:
+    if isinstance(value, str):
+        text = value.strip()[:max_length]
+        return [text] if text else []
+    if not isinstance(value, (list, tuple)):
+        return []
+    tokens: list[str] = []
+    for entry in value:
+        if len(tokens) >= max_items:
+            break
+        if not isinstance(entry, str):
+            continue
+        text = entry.strip()[:max_length]
+        if text:
+            tokens.append(text)
+    return tokens
+
+
+def _signal_summary(item: dict[str, Any]) -> str:
+    """在摘要类文本里取最长的一条（video_memory 的 analysis 通常长于 summary）。"""
+    longest = ""
+    for key in ("summary", "analysis", "review", "reason"):
+        text = _signal_text(item.get(key), 600)
+        if len(text) > len(longest):
+            longest = text
+    return longest
+
+
+def _signal_source_ref(item: dict[str, Any], source: str, ref_key: str, title: str, captured_at: str) -> str:
+    """生成稳定且非空的 source_ref，旧日志缺编号时按内容生成确定摘要。"""
+    ref = _signal_first_text(item, (ref_key, "bvid", "id"), 200)
+    if not ref and source == "bangumi":
+        season = _signal_text(item.get("season_id"), 80)
+        episode = _signal_text(item.get("ep_index"), 40)
+        if season and episode:
+            ref = f"{season}:{episode}"
+        elif season:
+            ref = f"season:{season}"
+    if ref:
+        return ref
+    basis = "\x1f".join(
+        (
+            source,
+            captured_at,
+            title,
+            _signal_text(item.get("text"), 400),
+            _signal_text(item.get("image_prompt"), 200),
+            _signal_text(item.get("summary"), 400),
+        )
+    )
+    return f"{source}-{hashlib.sha1(basis.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _signal_value_empty(value: Any) -> bool:
+    return value in (None, "", [], 0.0)
 
 
 class BiliBotExtensionHostAPI:
@@ -147,66 +232,83 @@ class BiliBotExtensionHostAPI:
         for path, source, ref_key in sources:
             data = _read_json(path, [])
             if isinstance(data, dict):
+                if path != VIDEO_MEMORY_FILE:
+                    # 仅 video_memory 以 bvid 为键存对象；其余日志按列表读取，字典视为格式异常。
+                    continue
                 data = [
-                    {**item, "bvid": item.get("bvid") or key} if path == VIDEO_MEMORY_FILE else item
-                    for key, item in data.items() if isinstance(item, dict)
+                    {**item, "bvid": item.get("bvid") or key}
+                    for key, item in data.items()
+                    if isinstance(item, dict)
                 ]
             for item in data if isinstance(data, list) else []:
-                if not isinstance(item, dict): continue
+                if not isinstance(item, dict):
+                    continue
                 if path == VIDEO_MEMORY_FILE and (
                     item.get("content_analyzed") is False
                     or (item.get("source") == "group_share" and not item.get("content_analyzed"))
                     or str(item.get("record_kind") or "") in {"preview", "metadata_only", "legacy_untagged"}
                 ):
                     continue
-                title = str(item.get("title") or item.get("video_title") or item.get("season_title") or item.get("summary") or item.get("text") or "").strip()
-                if not title: continue
+                title = _signal_first_text(item, ("title", "video_title", "season_title", "summary", "text"), 240)
+                if not title:
+                    continue
+                captured_at = _signal_first_text(item, ("time", "created_at"), 80)
+                score = _signal_number(item.get("score"))
                 rows.append({
-                    "title": title[:240],
-                    "summary": str(item.get("summary") or item.get("analysis") or item.get("review") or item.get("reason") or "")[:600],
+                    "title": title,
+                    "summary": _signal_summary(item),
                     "source": f"bilibot-{source}",
-                    "source_ref": str(item.get(ref_key) or item.get("bvid") or item.get("id") or ""),
-                    "tags": [str(v)[:40] for v in list(item.get("tags") or [])[:12]],
-                    "heat_score": float(item.get("score") or 0),
-                    "captured_at": str(item.get("time") or item.get("created_at") or ""),
+                    "source_ref": _signal_source_ref(item, source, ref_key, title, captured_at),
+                    "tags": _signal_tokens(item.get("tags"), max_items=12, max_length=40),
+                    "captured_at": captured_at,
+                    "heat_score": score,
                     # A browsing pass already scored the video and wrote down what it
                     # thought; passing only the summary made extensions re-watch to
                     # recover judgement this side had produced and thrown away.
-                    "score": float(item.get("score") or 0),
-                    "mood": str(item.get("mood") or "")[:40],
-                    "review": str(item.get("review") or "")[:320],
-                    "up_name": str(item.get("up_name") or item.get("owner_name") or "")[:120],
-                    "up_mid": str(item.get("up_mid") or item.get("owner_mid") or ""),
-                    "tname": str(item.get("tname") or "")[:80],
-                    "pic": str(item.get("pic") or "")[:400],
+                    "score": score,
+                    "mood": _signal_text(item.get("mood"), 40),
+                    "review": _signal_text(item.get("review"), 320),
+                    "up_name": _signal_first_text(item, ("up_name", "owner_name"), 120),
+                    "up_mid": _signal_first_text(item, ("up_mid", "owner_mid"), 80),
+                    "tname": _signal_text(item.get("tname"), 80),
+                    "pic": _signal_text(item.get("pic"), 400),
                     # The score drives real interactions (点赞 6 / 评论 7 / 投币 8 /
                     # 收藏 8 / 关注 9). Spending a coin or a favourite slot is a scarce
                     # commitment, so this says more about interest than the score.
-                    "actions": [str(v)[:40] for v in list(item.get("actions") or [])[:12]],
+                    "actions": _signal_tokens(item.get("actions"), max_items=12, max_length=40),
                 })
-        merged: dict[str, dict[str, Any]] = {}
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
         loose: list[dict[str, Any]] = []
         for row in rows:
             ref = row.get("source_ref") or ""
             if not ref:
                 loose.append(row)
                 continue
-            current = merged.get(ref)
+            # watch_log 与 video_memory 同属 bilibot-watch，按 source_ref 合并成一条；
+            # 番剧、动态各自命名空间，避免同号误并。
+            merge_key = (row.get("source") or "", ref)
+            current = merged.get(merge_key)
             if current is None:
-                merged[ref] = row
+                merged[merge_key] = row
                 continue
             # Keep whichever field is actually populated: neither source has all of
             # them, and an empty string must never overwrite real content.
             for key, value in row.items():
-                if value in (None, "", [], 0.0) or key == "source_ref":
+                if _signal_value_empty(value) or key in {"source_ref", "source"}:
                     continue
-                if current.get(key) in (None, "", [], 0.0):
+                if _signal_value_empty(current.get(key)):
                     current[key] = value
                 elif key == "summary" and len(str(value)) > len(str(current[key])):
                     current[key] = value
         combined = list(merged.values()) + loose
         combined.sort(key=lambda item: item.get("captured_at", ""), reverse=True)
-        return combined[:max(1, min(int(limit or 20), 100))]
+        try:
+            cap = int(limit if limit is not None else 20)
+        except (TypeError, ValueError):
+            cap = 20
+        if cap <= 0:
+            cap = 20
+        return combined[:max(1, min(cap, 100))]
 
     def list_creator_opportunities(self, *, limit: int = 20) -> list[dict[str, Any]]:
         self._require("opportunities.read")

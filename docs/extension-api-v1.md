@@ -130,6 +130,18 @@ score  mood  review  up_name  up_mid  tname  pic  actions
 两者描述同一个 bvid，因此按 `source_ref` 合并成一条：空值不覆盖有值，
 `summary` 取更长的那个。
 
+字段名、字段类型与来源以协议文件 `core/extensions/extension_api_v1.json` 的
+`creator_signals` 段为准：
+
+- 每条信号固定返回上列 15 个字段（字符串 / 数值 / 字符串数组），没有值的字段返回空串、空数组或 `0.0`；
+  非法的评分/热度（非数字、NaN、Infinity、布尔）按 `0.0` 处理，坏记录不再打断整次读取。
+- `source` 取 `bilibot-watch`、`bilibot-bangumi`、`bilibot-dynamic`。`watch_log.json` 与
+  `video_memory.json` 同属 `bilibot-watch`，按 `source_ref`（bvid）合并；番剧与动态在各自来源内去重。
+- `source_ref` 必须非空：观看取 `bvid`（新增的 `watch_id`、`attempt_id` 等字段不替代它），
+  番剧优先 `episode_id`，旧记录缺编号时用 `season_id:ep_index`；动态优先 `dynamic_id`，
+  旧日志缺编号时用时间与正文生成稳定摘要。
+- 只在 Host 侧产生的内部字段（`watch_id`、`comment`、`cookie` 等）不进入信号；`actions` 是唯一的互动记录出口。
+
 ## 兼容与维护
 
 Creator 仓库维护同名 `contracts/extension_api_v1.json`。修改协议时必须：
@@ -138,3 +150,6 @@ Creator 仓库维护同名 `contracts/extension_api_v1.json`。修改协议时�
 2. 保持协议文件使用 LF 换行时的相同 SHA-256；
 3. 更新两端测试和文档；
 4. 对破坏性变更升级 `extension_api` 主版本。
+
+当前协议文件按 LF 规范化后的 SHA-256 为
+`cffc2e35d54705592050c335b3ddf7e81fa60e2cbc284bd955e3577fe543291b`，由两端测试分别锁定。
