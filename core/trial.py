@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from .safe_logger import logger
+from .action_rules import action_plan
 from .evidence import has_watchable_evidence
 from .identity import (
     is_watch_id, new_attempt_id, new_request_id, watch_account_from_plugin,
@@ -64,18 +65,8 @@ def _candidate(video: dict) -> dict:
 
 
 def _plan(plugin) -> dict:
-    """按当前配置推演「正式跑会做什么」，只是文字，不执行。"""
-    items = []
-    for key, default, label in ACTION_THRESHOLDS:
-        enabled = _bool_config(plugin, key.replace("_MIN_SCORE", ""), True)
-        items.append(
-            {
-                "action": label,
-                "enabled": enabled,
-                "threshold": _int_config(plugin, key, default),
-                "config_key": key,
-            }
-        )
+    """按当前配置推演「正式跑会做什么」：只走统一纯规则，不执行、不扣额、不写计数。"""
+    items = action_plan(plugin.config)
     return {
         "actions": items,
         "proactive_enabled": _bool_config(plugin, "ENABLE_PROACTIVE", False),

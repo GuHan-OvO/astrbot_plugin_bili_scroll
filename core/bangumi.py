@@ -10,7 +10,8 @@ from .config import (
     WATCH_LOG_FILE,
 )
 from .content_protocol import ContentProtocolError, parse_bangumi_evaluation
-from .write_result import WriteResult, classify_write_exception
+from .action_rules import decide_action
+from .write_result import WriteResult, classify_write_exception, receipt_rpid
 
 
 class BangumiMixin:
@@ -631,7 +632,7 @@ want_continue：是否值得继续追，烂番可以果断弃。
                 if not cookie_ok:
                     logger.warning("[BiliBot] ⚠️ Cookie 失效，跳过互动")
                     interaction_ok = False
-                if interaction_ok and score >= 6 and self.config.get("PROACTIVE_LIKE", True):
+                if interaction_ok and decide_action("like", score=score, config=self.config, scope="bangumi").allowed:
                     try:
                         if (
                             await self._execute_proactive_action(
@@ -647,7 +648,7 @@ want_continue：是否值得继续追，烂番可以果断弃。
                     except Exception:
                         interaction_ok = False
                 if interaction_ok:
-                    if score >= 8 and self.config.get("PROACTIVE_COIN", False):
+                    if decide_action("coin", score=score, config=self.config, scope="bangumi").allowed:
                         try:
                             if (
                                 await self._execute_proactive_action(
@@ -660,7 +661,7 @@ want_continue：是否值得继续追，烂番可以果断弃。
                                 actions.append("🪙投币")
                         except Exception:
                             pass
-                    if score >= 8 and self.config.get("PROACTIVE_FAV", True):
+                    if decide_action("favorite", score=score, config=self.config, scope="bangumi").allowed:
                         try:
                             if (
                                 await self._execute_proactive_action(
@@ -673,22 +674,17 @@ want_continue：是否值得继续追，烂番可以果断弃。
                                 actions.append("⭐收藏")
                         except Exception:
                             pass
-                    daily_comment_limit = max(0, int(self.config.get("PROACTIVE_COMMENT_DAILY_LIMIT", 2) or 0))
                     daily_comment_count = self._today_proactive_comment_count(
                         self._load_json(WATCH_LOG_FILE, []),
                         self._load_json(PROACTIVE_LOG_FILE, []),
                     ) if hasattr(self, "_today_proactive_comment_count") else 0
-                    allow_per_video_comment = max(0, int(self.config.get("PROACTIVE_COMMENT_COUNT", 1) or 0)) > 0
-                    if (
-                        score >= 6
-                        and comment
-                        and allow_per_video_comment
-                        and daily_comment_limit > daily_comment_count
-                        and self.config.get("BANGUMI_COMMENT", True)
-                    ):
+                    comment_decision = decide_action(
+                        "comment", score=score, config=self.config, scope="bangumi",
+                        daily_used=daily_comment_count, per_video_used=0,
+                    )
+                    if comment and comment_decision.allowed:
                         try:
-                            if (
-                                await self._execute_proactive_action(
+                            comment_outcome = await self._execute_proactive_action(
                                     f"bangumi_comment:{episode_key}",
                                     "proactive_comment",
                                     episode_key,
@@ -696,11 +692,18 @@ want_continue：是否值得继续追，烂番可以果断弃。
                                         aid, comment, oid_type=1
                                     ),
                                 )
-                            ).success:
+                            if comment_outcome.success:
                                 actions.append("💬评论")
                                 logger.info(f"[BiliBot] 💬 番剧评论：{comment}")
                                 pl = self._load_json(PROACTIVE_LOG_FILE, [])
-                                pl.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "type": "bangumi", "title": f"《{season_info['title']}》第{ep_index}话", "comment": comment})
+                                pl.append({
+                                    "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                    "type": "bangumi",
+                                    "title": f"《{season_info['title']}》第{ep_index}话",
+                                    "comment": comment,
+                                    "rpid": receipt_rpid(comment_outcome.value),
+                                    "action_key": f"bangumi_comment:{episode_key}",
+                                })
                                 self._save_json(PROACTIVE_LOG_FILE, pl[-100:])
                         except Exception as e:
                             logger.warning(f"[BiliBot] 番剧评论失败: {e}")
@@ -709,7 +712,16 @@ want_continue：是否值得继续追，烂番可以果断弃。
             logger.info(f"[BiliBot] 📊 互动：{action_str}")
 
             # 评分高自动追番
-            if interaction_ok and score >= 7 and self.config.get("BANGUMI_AUTO_FOLLOW", True):
+            follow_signal = (
+                evaluation.get("want_follow")
+                if "want_follow" in evaluation
+                else evaluation.get("want_continue")
+            )
+            follow_decision = decide_action(
+                "follow", score=score, config=self.config, scope="bangumi",
+                want_follow=follow_signal,
+            )
+            if interaction_ok and follow_decision.allowed:
                 try:
                     if (
                         await self._execute_proactive_action(

@@ -24,6 +24,7 @@ from .video_evaluation import (
 from .video_discovery import EXPLORATION_QUERIES, prepare_discovery_queries
 from .mention import build_mention_map, compose_comment
 from .pc_bridge import share_via_pc
+from .action_rules import decide_action, public_write_allowed
 from .write_result import WriteResult, receipt_rpid, result_state
 from .dedup import dedupe_by_bvid, dedupe_similar_titles
 from .watch_log import append_watch_entry, update_watch_entry
@@ -224,6 +225,32 @@ class ProactiveMixin:
             return max(0, min(10, int(self.config.get(key, default))))
         except (TypeError, ValueError):
             return default
+
+    def _action_decision(
+        self, action, *, score, evaluation=None, video=None, daily_used=0,
+        per_video_used=0, daily_limit=None, per_video_limit=None,
+        scope="proactive", dry_run=False,
+    ):
+        """统一动作门槛（A7）：普通、特关、预演共用 core/action_rules.decide_action。
+
+        门槛配置键：PROACTIVE_LIKE_MIN_SCORE / PROACTIVE_COIN_MIN_SCORE /
+        PROACTIVE_FAV_MIN_SCORE / PROACTIVE_COMMENT_MIN_SCORE / PROACTIVE_FOLLOW_MIN_SCORE。
+        """
+        info = evaluation if isinstance(evaluation, dict) else {}
+        return decide_action(
+            action,
+            score=score,
+            config=self.config,
+            want_follow=info.get("want_follow"),
+            daily_used=daily_used,
+            per_video_used=per_video_used,
+            daily_limit=daily_limit,
+            per_video_limit=per_video_limit,
+            target_id=str((video or {}).get("up_mid", "") or ""),
+            owner_mid=str(self.config.get("OWNER_MID", "") or ""),
+            scope=scope,
+            dry_run=dry_run,
+        )
 
     # ── 视频池配置解析 ──
 
@@ -2384,7 +2411,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 if not cookie_ok:
                     logger.warning("[BiliBot] ⚠️ Cookie 已失效，跳过本轮所有互动操作")
                     interaction_failed = True
-                elif score >= self._proactive_score_threshold("PROACTIVE_LIKE_MIN_SCORE", 6) and self.config.get("PROACTIVE_LIKE", True):
+                elif self._action_decision("like", score=score, evaluation=evaluation, video=video).allowed:
                     if (
                         await self._execute_proactive_action(
                             f"proactive_like:{watch_id}",
@@ -2404,7 +2431,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     and self._can_recommend_owner(evaluation, score, owner_recommend_count)
                 )
                 if not interaction_failed or owner_recommend_ready:
-                    if not interaction_failed and score >= self._proactive_score_threshold("PROACTIVE_COIN_MIN_SCORE", 8) and self.config.get("PROACTIVE_COIN", False):
+                    if not interaction_failed and self._action_decision("coin", score=score, evaluation=evaluation, video=video).allowed:
                         if (
                             await self._execute_proactive_action(
                                 f"proactive_coin:{watch_id}",
@@ -2415,7 +2442,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                         ).success:
                             actions.append("🪙投币")
                             logger.info("[BiliBot] 🪙 投币成功")
-                    if not interaction_failed and score >= self._proactive_score_threshold("PROACTIVE_FAV_MIN_SCORE", 8) and self.config.get("PROACTIVE_FAV", True):
+                    if not interaction_failed and self._action_decision("favorite", score=score, evaluation=evaluation, video=video).allowed:
                         if (
                             await self._execute_proactive_action(
                                 f"proactive_favorite:{watch_id}",
@@ -2426,7 +2453,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                         ).success:
                             actions.append("⭐收藏")
                             logger.info("[BiliBot] ⭐ 收藏成功")
-                    if not interaction_failed and per_video_comment and score >= self._proactive_score_threshold("PROACTIVE_COMMENT_MIN_SCORE", 7) and comment_count < daily_comment_limit and self.config.get("PROACTIVE_COMMENT", True):
+                    if not interaction_failed and self._action_decision("comment", score=score, evaluation=evaluation, video=video, daily_used=comment_count, per_video_used=0, daily_limit=daily_comment_limit, per_video_limit=per_video_comment, scope="proactive").allowed:
                         proactive_comment = await self._generate_proactive_comment(analysis_info, video_description)
                         comment_outcome = None
                         if proactive_comment:
@@ -2589,18 +2616,17 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                                 logger.warning(f"[BiliBot] 主人推荐内容无效: {e}")
                         except Exception as e:
                             logger.warning(f"[BiliBot] 生成或发送主人推荐失败: {e}")
-            if not interaction_failed and score >= self._proactive_score_threshold("PROACTIVE_FOLLOW_MIN_SCORE", 9) and self.config.get("PROACTIVE_FOLLOW", True):
-                if str(video.get("up_mid", "")) != str(self.config.get("OWNER_MID", "")):
-                    if (
-                        await self._execute_proactive_action(
-                            f"proactive_follow:{video['up_mid']}",
-                            "follow",
-                            video["up_mid"],
-                            lambda: self._follow_user(video["up_mid"]),
-                        )
-                    ).success:
-                        actions.append("➕关注")
-                        logger.info(f"[BiliBot] ➕ 关注了 {video.get('up_name', '')}")
+            if not interaction_failed and self._action_decision("follow", score=score, evaluation=evaluation, video=video).allowed:
+                if (
+                    await self._execute_proactive_action(
+                        f"proactive_follow:{video['up_mid']}",
+                        "follow",
+                        video["up_mid"],
+                        lambda: self._follow_user(video["up_mid"]),
+                    )
+                ).success:
+                    actions.append("➕关注")
+                    logger.info(f"[BiliBot] ➕ 关注了 {video.get('up_name', '')}")
             recommended_at = (
                 getattr(self, "_owner_last_recommended_at", "")
                 if any(self._is_owner_recommend_action(action) for action in actions)
@@ -2912,7 +2938,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 if not cookie_ok:
                     logger.warning("[BiliBot] ⚠️ Cookie 已失效，跳过互动")
                     interaction_failed = True
-                elif score >= self._proactive_score_threshold("PROACTIVE_LIKE_MIN_SCORE", 6) and self.config.get("PROACTIVE_LIKE", True):
+                elif self._action_decision("like", score=score, evaluation=evaluation, video=video, scope="special_follow").allowed:
                     if (
                         await self._execute_proactive_action(
                             f"special_follow_like:{watch_id}",
@@ -2925,7 +2951,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     else:
                         interaction_failed = True
                 if not interaction_failed:
-                    if score >= self._proactive_score_threshold("PROACTIVE_COIN_MIN_SCORE", 8) and self.config.get("PROACTIVE_COIN", False):
+                    if self._action_decision("coin", score=score, evaluation=evaluation, video=video, scope="special_follow").allowed:
                         if (
                             await self._execute_proactive_action(
                                 f"special_follow_coin:{watch_id}",
@@ -2935,7 +2961,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             )
                         ).success:
                             actions.append("🪙投币")
-                    if score >= self._proactive_score_threshold("PROACTIVE_FAV_MIN_SCORE", 8) and self.config.get("PROACTIVE_FAV", True):
+                    if self._action_decision("favorite", score=score, evaluation=evaluation, video=video, scope="special_follow").allowed:
                         if (
                             await self._execute_proactive_action(
                                 f"special_follow_favorite:{watch_id}",
@@ -2945,7 +2971,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             )
                         ).success:
                             actions.append("⭐收藏")
-                    if per_video_comment and score >= self._proactive_score_threshold("PROACTIVE_COMMENT_MIN_SCORE", 7) and comment_count < daily_comment_limit and self.config.get("PROACTIVE_COMMENT", True):
+                    if self._action_decision("comment", score=score, evaluation=evaluation, video=video, daily_used=comment_count, per_video_used=0, daily_limit=daily_comment_limit, per_video_limit=per_video_comment, scope="special_follow").allowed:
                         proactive_comment = await self._generate_proactive_comment(analysis_info, video_description)
                         comment_outcome = None
                         if proactive_comment:
