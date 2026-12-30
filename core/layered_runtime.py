@@ -39,6 +39,7 @@ from .storage import (
     Database, FeedbackStore, MediaStore, MemoryStore, PreferenceStore, ProfileStore,
     SeenVideoStore, now,
 )
+from .watch_lease import recover_watch_leases
 
 
 # 说明：_WRITE_TOOLS 里的 bili_parse_video 有意不加管理员守卫（只把视频送进当前会话、
@@ -102,6 +103,7 @@ class LayeredRuntime:
     async def open(self) -> None:
         await self.db.open()
         await self._recover_interrupted_actions()
+        await recover_watch_leases(self)
         # Create the initial state eagerly so WebUI never has to guess whether the
         # persona layer exists. Day-plan generation remains lazy and side-effect free.
         await self.persona.snapshot()

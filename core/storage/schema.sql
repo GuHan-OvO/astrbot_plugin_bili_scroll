@@ -70,6 +70,26 @@ CREATE TABLE IF NOT EXISTS actions (
 );
 CREATE INDEX IF NOT EXISTS idx_actions_state ON actions (state, created_at);
 
+-- 观看租约（A3）：一次观看 = 账号 + 稿件 + 分P，同一 scope 同时只有一个执行者。
+-- state: active / done / pending_evaluation / released / unknown；budget 保存本次占额用于明确失败时退一次。
+CREATE TABLE IF NOT EXISTS watch_leases (
+    scope_key  TEXT PRIMARY KEY,
+    watch_id   TEXT NOT NULL,
+    attempt_id TEXT NOT NULL DEFAULT '',
+    account    TEXT NOT NULL DEFAULT '',
+    bvid       TEXT NOT NULL DEFAULT '',
+    part       INTEGER NOT NULL DEFAULT 1,
+    source     TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT 'active',
+    budget     TEXT NOT NULL DEFAULT '[]',
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_watch_leases_state ON watch_leases(state, updated_at);
+CREATE INDEX IF NOT EXISTS idx_watch_leases_watch_id ON watch_leases(watch_id);
+
 -- ---------------------------------------------------------------- 存储层
 -- 记忆主表。正文与向量分离：embedding 单独一张表，避免读记忆时把
 -- 1024 维 float 一起载入（旧实现把 embedding 存在 memory.json 里整文件重写）。

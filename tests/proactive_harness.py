@@ -6,6 +6,7 @@ FlowBot 继承真实的 ProactiveMixin：动作门槛、预算意图、动作运
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import types
 from unittest.mock import AsyncMock, patch
@@ -62,6 +63,7 @@ class FlowBot(ProactiveMixin, VideoMixin):
         analysis_basis="video_media",
         analysis_fails=False,
         eval_fails=False,
+        analysis_delay=0.0,
         write_result: WriteResult | None = None,
     ):
         self.config = {
@@ -117,6 +119,10 @@ class FlowBot(ProactiveMixin, VideoMixin):
         self.eval_fails = eval_fails
         self.write_result = write_result or WriteResult.success(rpid=7001)
         self.cookie_ok = True
+        self._memory = []
+        self.analysis_delay = float(analysis_delay or 0.0)
+        self.analysis_waiter = None
+        self.analysis_started = None
 
         self.analysis_calls = 0
         self.eval_calls = 0
@@ -177,7 +183,21 @@ class FlowBot(ProactiveMixin, VideoMixin):
         return self.video.get("oid", 4242)
 
     async def _get_video_info(self, oid):
-        return {}
+        video = self.video
+        return {
+            "bvid": video.get("bvid", ""),
+            "title": video.get("title", ""),
+            "desc": "制作抽屉的完整过程",
+            "owner_name": video.get("up_name", ""),
+            "owner_mid": str(video.get("up_mid", "")),
+            "tname": video.get("tname", ""),
+            "duration": video.get("duration", 0),
+            "pic": video.get("pic", ""),
+            "cid": video.get("cid", 2),
+        }
+
+    async def _seen_video_record(self, bvid):
+        return None
 
     async def _analyze_video_with_vision(self, info):
         self.analysis_calls += 1
@@ -185,6 +205,12 @@ class FlowBot(ProactiveMixin, VideoMixin):
             info.setdefault("_media_diagnostics", []).append({"stage": "analysis", "reason": "injected"})
             return "视频信息获取失败"
         info["analysis_basis"] = self.analysis_basis
+        if self.analysis_started is not None:
+            self.analysis_started.set()
+        if self.analysis_waiter is not None:
+            await self.analysis_waiter()
+        if self.analysis_delay:
+            await asyncio.sleep(self.analysis_delay)
         return self.analysis_text
 
     async def _evaluate_video(self, info, description):

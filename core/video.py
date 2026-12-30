@@ -1,4 +1,5 @@
 """视频分析：内容概括、媒体处理、视频/动态上下文构建。"""
+import asyncio
 import os
 import base64
 import json
@@ -16,6 +17,13 @@ from .identity import (
     new_attempt_id, new_watch_id, normalize_part, watch_account_from_plugin,
 )
 from .watch_log import append_watch_entry
+from .watch_lease import (
+    DONE as LEASE_DONE,
+    PENDING_EVALUATION as LEASE_PENDING_EVALUATION,
+    RELEASED as LEASE_RELEASED,
+    UNKNOWN as LEASE_UNKNOWN,
+    get_watch_lease_manager,
+)
 
 WATCH_FAILED_MESSAGE = "看视频时出错了"
 """聊天侧只发这一句；技术原因进日志和 error_detail，不外泄（见审计 A12-04）。"""
@@ -176,6 +184,59 @@ class VideoMixin(VideoInspectionMixin):
         )
         return any(marker in text for marker in markers)
 
+    async def _watch_result_from_cache(self, vi, actual_bvid, oid, w_id, att_id, request_id, memory_source="tool_watch"):
+        """复用其他执行者/既有缓存已取得的内容结果：不重新分析、不重新评分、不新落观看记录。"""
+        video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
+        if not isinstance(video_cache, dict):
+            return None
+        cached = video_cache.get(actual_bvid, {})
+        if not isinstance(cached, dict):
+            return None
+        cached_analysis = str(cached.get("analysis", "") or "").strip()
+        cached_summary = str(cached.get("summary", "") or "").strip()
+        if not ((cached_analysis or cached_summary) and has_watchable_evidence(cached)):
+            return None
+        basis = str(cached.get("analysis_basis") or "").strip().lower() or "legacy"
+        video_description = self._clip_media_text(cached_analysis or cached_summary, 1600)
+        score = cached.get("score")
+        score_reason = str(cached.get("score_reason", "") or "")
+        mood = cached.get("mood", "平静")
+        review = self._clip_media_text(cached.get("review", "") or "完整分析已清理，仅保留简短摘要", 320)
+        faded = cached.get("memory_stage") == "faded"
+        partial = bool(cached.get("partial")) or is_partial_analysis(cached_analysis or cached_summary)
+        evaluation_failed = cached.get("evaluation_status") == "failed" or score is None
+        analysis_info = {
+            "bvid": actual_bvid, "title": vi.get("title", ""), "desc": vi.get("desc", ""),
+            "up_name": vi.get("owner_name", ""), "up_mid": vi.get("owner_mid", ""),
+            "tname": vi.get("tname", ""), "duration": vi.get("duration", 0),
+            "pic": vi.get("pic", ""), "cid": vi.get("cid", 0), "oid": oid,
+            "watch_id": w_id, "attempt_id": att_id, "request_id": request_id,
+            "_depth_source": "share",
+        }
+        await self._mark_video_seen(
+            actual_bvid, analysis_info, source=memory_source, increment=False, watch_id=w_id
+        )
+        link = f"https://www.bilibili.com/video/{actual_bvid}"
+        memory_note = "记忆已老化，仅保留摘要与当时感受，未重新观看。\n" if faded else ""
+        message = (
+            f"[已从记忆读取视频]\n标题：{vi.get('title', '')}\n{memory_note}"
+            f"UP主：{vi.get('owner_name', '')}(UID:{vi.get('owner_mid', '')}) | 分区：{vi.get('tname', '')}\n"
+            f"链接：{link}\n视频简介：{str(vi.get('desc', '') or '')[:150]}\n"
+            f"内容详情：{video_description[:800]}\n我的感受：{review[:200]}\n"
+            f"个人评分：{str(score) + '/10' if score is not None else '未取得可靠评分，未评分'} | 心情：{mood}\n"
+            f"评分理由：{score_reason}\noid={oid}"
+        )
+        share_info = dict(vi)
+        share_info.update({"bvid": actual_bvid, "aid": oid, "oid": oid})
+        return {
+            "ok": True, "message": message, "video_info": share_info, "bvid": actual_bvid,
+            "from_cache": True, "basis": basis, "faded": bool(faded), "partial": bool(partial),
+            "evaluated": False, "summary": self._clip_media_text(video_description, 160),
+            "watch_id": w_id, "attempt_id": att_id, "request_id": request_id,
+            "seen_only": False, "evaluation_failed": bool(evaluation_failed),
+            "reused": True, "reused_state": LEASE_PENDING_EVALUATION if evaluation_failed else LEASE_DONE,
+        }
+
     async def _watch_video_and_save_memory(
         self,
         video_id,
@@ -186,6 +247,7 @@ class VideoMixin(VideoInspectionMixin):
         watch_id="",
         attempt_id="",
         part=None,
+        _lease_owned=False,
     ):
         """完整分析一个 BV/av 视频并写入统一视频记忆，供工具和私信共用。
 
@@ -196,6 +258,26 @@ class VideoMixin(VideoInspectionMixin):
         raw_id = str(video_id or "").strip()
         if not raw_id:
             return {"ok": False, "message": "没有找到要观看的视频编号"}
+        lease_owned_flag = bool(_lease_owned)
+        lease_watch_id = str(watch_id or "").strip()
+        lease_settled = False
+        content_ready = False
+        evaluated_ok = False
+
+        async def _settle_lease(state, reason=""):
+            nonlocal lease_settled
+            if not lease_owned_flag or lease_settled or not lease_watch_id:
+                return
+            lease_settled = True
+            try:
+                await get_watch_lease_manager(self).finish(
+                    self, lease_watch_id, state, reason=reason
+                )
+            except Exception as settle_exc:
+                logger.warning(
+                    f"[BiliBot] 记录观看租约状态失败 {lease_watch_id}({state}): {settle_exc}"
+                )
+
         try:
             if raw_id.lower().startswith("av") and raw_id[2:].isdigit():
                 oid = int(raw_id[2:])
@@ -311,6 +393,65 @@ class VideoMixin(VideoInspectionMixin):
                         "attempt_id": att_id,
                         "request_id": request_id,
                     }
+                # A3：真正要分析前才条件领取观看租约（同一账号+BV+分P 只有一个执行者）。
+                # 命中缓存/只有旧痕迹的分支不领取、不占观看额。
+                if not lease_owned_flag and not str(watch_id or "").strip():
+                    claim = await get_watch_lease_manager(self).acquire(
+                        self,
+                        account=account,
+                        bvid=actual_bvid,
+                        part=part_no,
+                        source=memory_source,
+                        force_rewatch=force_rewatch,
+                        request_id=request_id,
+                    )
+                    if not claim.acquired:
+                        if claim.state in {LEASE_DONE, LEASE_PENDING_EVALUATION} or claim.reused:
+                            reused_watch = claim.watch_id or w_id
+                            reused_attempt = claim.attempt_id or att_id
+                            reused = await self._watch_result_from_cache(
+                                vi, actual_bvid, oid, reused_watch, reused_attempt,
+                                request_id, memory_source,
+                            )
+                            if reused is not None:
+                                return reused
+                            return {
+                                "ok": False,
+                                "message": "这个视频刚由另一路看过，但内容缓存暂不可用，本次没有重复分析。",
+                                "bvid": actual_bvid,
+                                "watch_id": reused_watch,
+                                "reused": True,
+                                "state": claim.state,
+                            }
+                        if claim.state == LEASE_UNKNOWN:
+                            return {
+                                "ok": False,
+                                "message": "这个视频的上一次观看结果未知，保留占额，本次不自动重跑。",
+                                "bvid": actual_bvid,
+                                "watch_id": claim.watch_id or w_id,
+                                "state": LEASE_UNKNOWN,
+                                "unknown": True,
+                            }
+                        if claim.state == "budget_exhausted":
+                            return {
+                                "ok": False,
+                                "message": "今日主动观看额度已用完，本次没有分析视频。",
+                                "bvid": actual_bvid,
+                                "state": "budget_exhausted",
+                                "reason": claim.reason,
+                            }
+                        return {
+                            "ok": False,
+                            "message": "本次没有取得观看执行权，未重复分析。",
+                            "bvid": actual_bvid,
+                            "state": claim.state,
+                            "reason": claim.reason,
+                        }
+                    lease_owned_flag = True
+                    lease_watch_id = claim.watch_id
+                    w_id = claim.watch_id
+                    att_id = claim.attempt_id or new_attempt_id(w_id, "watch")
+                    analysis_info.update({"watch_id": w_id, "attempt_id": att_id})
                 logger.info(f"[BiliBot] 🎬 开始观看私信分享视频：《{vi.get('title', '')}》")
                 analysis_info["_force_rewatch"] = force_rewatch or removed_bad_cache
                 video_description = self._clip_media_text(
@@ -325,6 +466,7 @@ class VideoMixin(VideoInspectionMixin):
                         watch_id=w_id,
                         attempt_id=att_id,
                         part=part_no,
+                        _lease_owned=lease_owned_flag,
                     )
                 basis = str(analysis_info.get("analysis_basis") or "legacy").strip().lower()
                 if not basis:
@@ -345,6 +487,8 @@ class VideoMixin(VideoInspectionMixin):
                 from_cache = False
                 faded = False
                 evaluated = evaluation is not None
+                content_ready = bool(evidence)
+                evaluated_ok = bool(evaluated)
 
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
                 video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
@@ -449,6 +593,22 @@ class VideoMixin(VideoInspectionMixin):
                         logger.debug(f"[BiliBot] 写入观看记录失败: {exc}")
                 logger.info(f"[BiliBot] ✅ 私信分享视频已看完并写入短期缓存：{actual_bvid}")
 
+            # A3 失败/完成语义落定观看租约：
+            # - 未取得有效内容 → 退回这一次占额并释放领取（可重试）；
+            # - 取得内容但评价失败 → 看过待补评，保留消耗；
+            # - 取得内容且评价完成 → done，保留消耗。
+            if lease_owned_flag:
+                if from_cache:
+                    pending = cached.get("evaluation_status") == "failed" or cached.get("score") is None
+                    await _settle_lease(
+                        LEASE_PENDING_EVALUATION if pending else LEASE_DONE, "cached_result"
+                    )
+                elif not evidence:
+                    await _settle_lease(LEASE_RELEASED, "no_watchable_evidence")
+                elif not evaluated:
+                    await _settle_lease(LEASE_PENDING_EVALUATION, "evaluation_failed")
+                else:
+                    await _settle_lease(LEASE_DONE, "watch_completed")
             link = f"https://www.bilibili.com/video/{actual_bvid}"
             memory_note = "记忆已老化，仅保留摘要与当时感受，未重新观看。\n" if from_cache and faded else ""
             if from_cache:
@@ -488,7 +648,18 @@ class VideoMixin(VideoInspectionMixin):
                 "request_id": request_id,
                 "seen_only": False,
             }
+        except asyncio.CancelledError:
+            # 取消属于结果未知：保留占额，不自动重跑。
+            await _settle_lease(LEASE_UNKNOWN, "cancelled")
+            raise
         except Exception as exc:
+            if lease_owned_flag:
+                if evaluated_ok:
+                    await _settle_lease(LEASE_DONE, "watch_completed")
+                elif content_ready:
+                    await _settle_lease(LEASE_PENDING_EVALUATION, "evaluation_failed")
+                else:
+                    await _settle_lease(LEASE_RELEASED, "watch_failed")
             return watch_failure(exc)
 
     # ── 补充上下文（标签+热评+联网搜索） ──
