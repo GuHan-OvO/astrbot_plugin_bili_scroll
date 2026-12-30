@@ -714,7 +714,19 @@ class MemoryStore:
         }
 
     @staticmethod
-    def _upsert_legacy_sync(conn, row: dict[str, Any]) -> int:
+    def _write_generation_sync(conn, generation: int | None) -> None:
+        """在记忆写入的同一事务里记录已提交代次。"""
+        if generation is None:
+            return
+        conn.execute(
+            "INSERT INTO kv(key, value, updated_at, expires_at) VALUES(?,?,?,NULL) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at, expires_at=NULL",
+            ("unified_memory_generation", json.dumps(int(generation)), now()),
+        )
+
+    @staticmethod
+    def _upsert_legacy_sync(conn, row: dict[str, Any], generation: int | None = None) -> int:
         mapped = conn.execute(
             "SELECT memory_id FROM legacy_memory_map WHERE legacy_key=?",
             (row["legacy_key"],),
@@ -759,14 +771,19 @@ class MemoryStore:
             )
         else:
             conn.execute("DELETE FROM memory_vectors WHERE memory_id=?", (memory_id,))
+        MemoryStore._write_generation_sync(conn, generation)
         return memory_id
 
-    async def upsert_legacy(self, record: dict[str, Any]) -> int:
+    async def upsert_legacy(
+        self, record: dict[str, Any], generation: int | None = None
+    ) -> int:
         """将一条兼容记录幂等写入 SQLite，向量单独保存。"""
         row = self._legacy_row(record)
-        return int(await self._db.run(self._upsert_legacy_sync, row))
+        return int(await self._db.run(self._upsert_legacy_sync, row, generation))
 
-    async def replace_legacy(self, records: list[dict[str, Any]]) -> int:
+    async def replace_legacy(
+        self, records: list[dict[str, Any]], generation: int | None = None
+    ) -> int:
         """以 records 原子替换旧版兼容记忆，不影响原生 SQLite 记录。"""
         rows = [self._legacy_row(record) for record in records]
 
@@ -787,6 +804,7 @@ class MemoryStore:
                     "DELETE FROM memories WHERE id=?",
                     ((memory_id,) for memory_id in stale_ids),
                 )
+            MemoryStore._write_generation_sync(conn, generation)
             return len(rows)
 
         return int(await self._db.run(_replace))

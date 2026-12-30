@@ -9,10 +9,15 @@ import asyncio
 import hashlib
 import re
 import json
+from array import array
 from datetime import datetime
 from .safe_logger import logger
 from .security import readable_scopes
 from .evidence import has_watchable_evidence, is_preview_record
+from .memory_backup import (
+    DB_GENERATION_KEY,
+    MemoryBackupCoordinator,
+)
 from .config import (
     MAX_SEMANTIC_RESULTS, MEMORY_FILE, MEMORY_SYNC_STATE_FILE, PERMANENT_MEMORY_FILE,
     THREAD_COMPRESS_THRESHOLD,
@@ -182,51 +187,192 @@ class MemoryMixin:
             result.append(clean)
         return result
 
+    def _memory_backup_coordinator(self):
+        """返回本实例的唯一备份协调器（懒创建；路径变化时重建）。"""
+        coordinator = getattr(self, "_memory_backup_state", None)
+        if (
+            coordinator is None
+            or coordinator.memory_file != str(MEMORY_FILE)
+            or coordinator.state_file != str(MEMORY_SYNC_STATE_FILE)
+        ):
+            coordinator = MemoryBackupCoordinator(
+                self, MEMORY_FILE, MEMORY_SYNC_STATE_FILE
+            )
+            self._memory_backup_state = coordinator
+        return coordinator
+
+    def _checkpoint_memory_backup(self, reason=""):
+        """同步检查点：已持有统一记忆写锁时直接复用，不重入异步锁、不做 await。"""
+        return self._memory_backup_coordinator().checkpoint(
+            self._memory_backup_records(self._memory), reason
+        )
+
+    def _begin_memory_backup_pending(self, reason=""):
+        """日终开始：先确保 JSON 恢复基线不早于已提交 DB 代次，再置 pending。"""
+        return self._memory_backup_coordinator().begin_pending_sync(
+            self._memory_backup_records(self._memory), reason
+        )
+
+    def _load_legacy_memory_json(self):
+        """SQLite 不可用时的兼容降级：从 memory.json 载入内存视图。"""
+        self._memory = [
+            self._normalize_memory_entry(item)
+            for item in self._load_json(MEMORY_FILE, [])
+            if isinstance(item, dict)
+        ]
+        return self._memory
+
+    @staticmethod
+    def _canonical_legacy_view(item):
+        """按 SQLite load_legacy 的规范字段投影已准备记录（避免二次全表重建）。"""
+        rec = dict(item)
+        rec.pop("_sqlite_id", None)
+        rec["rpid"] = str(rec.get("rpid") or "")
+        rec["text"] = str(rec.get("text") or "").strip()
+        rec["scope"] = str(rec.get("scope") or "bili_comment")
+        rec["memory_type"] = str(rec.get("memory_type") or "chat")
+        rec["level"] = str(rec.get("level") or "recent")
+        try:
+            importance = int(rec.get("importance", 5))
+        except (TypeError, ValueError, OverflowError):
+            importance = 5
+        rec["importance"] = max(1, min(10, importance))
+        try:
+            rec["value_score"] = float(rec.get("value_score", 0.5))
+        except (TypeError, ValueError, OverflowError):
+            rec["value_score"] = 0.5
+        try:
+            rec["privacy"] = int(rec.get("privacy", 0))
+        except (TypeError, ValueError, OverflowError):
+            rec["privacy"] = 0
+        try:
+            rec["confidence"] = float(rec.get("confidence", 0.5))
+        except (TypeError, ValueError, OverflowError):
+            rec["confidence"] = 0.5
+        try:
+            rec["created_at"] = float(rec.get("created_at"))
+        except (TypeError, ValueError, OverflowError):
+            rec["created_at"] = MemoryMixin._memory_timestamp(rec.get("time"))
+        embedding = rec.get("embedding")
+        if isinstance(embedding, (list, tuple)) and embedding:
+            try:
+                values = array("f", (float(value) for value in embedding))
+                rec["embedding"] = [float(value) for value in values]
+                rec["embedding_model"] = str(rec.get("embedding_model") or "legacy")
+            except (TypeError, ValueError, OverflowError):
+                rec.pop("embedding", None)
+        else:
+            rec.pop("embedding", None)
+        return rec
+
     def _mark_memory_sync_pending(self, reason=""):
-        self._save_json(
-            MEMORY_SYNC_STATE_FILE,
-            {
-                "pending": True,
-                "reason": str(reason or "")[:300],
-                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            },
+        """降级标记：经协调器先落当前记忆 JSON 恢复基线，再写 pending。"""
+        return self._memory_backup_coordinator().mark_pending_sync(
+            self._memory_backup_records(self._memory), reason
         )
 
     def _clear_memory_sync_pending(self):
-        self._save_json(
-            MEMORY_SYNC_STATE_FILE,
-            {
-                "pending": False,
-                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            },
-        )
+        return self._memory_backup_coordinator().clear_pending_sync()
 
     async def _initialize_unified_memory(self):
-        """首次导入旧 JSON；此后 SQLite 为主库，JSON 只保留兼容备份。"""
+        """统一记忆启动：先判定权威来源，再只加载一次。
+
+        - 首次/旧库映射为空：把 memory.json 作为旧数据源原子迁入 SQLite，随后直接
+          使用已准备记录，不再 load_legacy 全表重建覆写；
+        - pending 且其代次高于已提交 DB 代次：JSON 是较新恢复基线，原子替换旧 DB；
+        - 其余正常启动：SQLite 为规范库，只加载一次，不先读 JSON；若 JSON 备份
+          与 DB 同代次且内容/文件未变则不重写它。
+        """
         layered = getattr(self, "layered_runtime", None)
         if layered is None or not layered.is_open:
             return False
-        legacy = [
-            self._prepare_memory_entry(item)
-            for item in list(self._memory)
-            if isinstance(item, dict) and str(item.get("text") or "").strip()
-        ]
-        sync_state = self._load_json(MEMORY_SYNC_STATE_FILE, {})
-        migrated = bool(await layered.db.kv_get("unified_memory_v2_ready", False))
-        mapped_count = await layered.memories.legacy_count()
-        if (
-            not migrated
-            or bool(sync_state.get("pending"))
-            or (bool(legacy) and mapped_count == 0)
-        ):
-            await layered.memories.replace_legacy(legacy)
-            await layered.db.kv_set("unified_memory_v2_ready", True)
-        self._memory = [
-            self._normalize_memory_entry(item)
-            for item in await layered.memories.load_legacy()
-        ]
-        await asyncio.to_thread(self._save_json, MEMORY_FILE, self._memory_backup_records(self._memory))
-        self._clear_memory_sync_pending()
+        lock = getattr(self, "_memory_write_lock", None)
+        if lock is None:
+            lock = self._memory_write_lock = asyncio.Lock()
+        async with lock:
+            coordinator = self._memory_backup_coordinator()
+            await coordinator.aload(layered)
+            db_generation = coordinator.db_generation
+            state_generation = coordinator.state_generation
+            pending = coordinator.pending
+            migrated = bool(await layered.db.kv_get("unified_memory_v2_ready", False))
+            mapped_count = await layered.memories.legacy_count()
+            replay_pending = bool(
+                pending and (db_generation <= 0 or db_generation < state_generation)
+            )
+            # 旧版状态没有 generation：pending 且 DB 没有已提交代次时沿用旧恢复语义。
+            needs_legacy_source = bool(
+                replay_pending or (not migrated) or (migrated and mapped_count == 0)
+            )
+            prepared = []
+            if needs_legacy_source:
+                raw = self._memory if self._memory else self._load_json(MEMORY_FILE, [])
+                if not isinstance(raw, list):
+                    raw = []
+                prepared = [
+                    self._prepare_memory_entry(item)
+                    for item in raw
+                    if isinstance(item, dict) and str(item.get("text") or "").strip()
+                ]
+                prepared.sort(key=lambda item: item.get("created_at", 0.0))
+
+            migrate_now = bool(
+                replay_pending
+                or (not migrated)
+                or (migrated and mapped_count == 0 and prepared)
+            )
+            if migrate_now:
+                if replay_pending and state_generation > db_generation:
+                    generation = state_generation
+                    coordinator.ensure_generation_at_least(generation)
+                else:
+                    generation = coordinator.next_generation()
+                    if generation <= db_generation:
+                        generation = db_generation + 1
+                await layered.memories.replace_legacy(prepared, generation=generation)
+                await layered.db.kv_set("unified_memory_v2_ready", True)
+                self._memory = [
+                    self._normalize_memory_entry(self._canonical_legacy_view(item))
+                    for item in prepared
+                ]
+                backup_payload = self._memory_backup_records(self._memory)
+                await coordinator.acommit_success(backup_payload, generation)
+                logger.info(
+                    f"[BiliBot] 统一记忆库已就绪: SQLite {len(self._memory)} 条；"
+                    "memory.json 保留为兼容备份"
+                )
+                return True
+
+            # SQLite 是规范库：只加载这一次。
+            self._memory = [
+                self._normalize_memory_entry(item)
+                for item in await layered.memories.load_legacy()
+            ]
+            backup_payload = self._memory_backup_records(self._memory)
+            target_generation = db_generation
+            matches = bool(
+                target_generation > 0
+                and coordinator.backup_matches(
+                    backup_payload, target_generation, allow_pending=True
+                )
+            )
+            if matches:
+                if pending:
+                    await coordinator.aclear_pending(
+                        target_generation, reason="pending already covered by db"
+                    )
+            else:
+                if target_generation <= 0 or target_generation < coordinator.backup_generation:
+                    target_generation = coordinator.next_generation()
+                    if target_generation <= db_generation:
+                        target_generation = db_generation + 1
+                    try:
+                        await layered.db.kv_set(DB_GENERATION_KEY, target_generation)
+                    except Exception as exc:
+                        logger.warning(
+                            f"[BiliBot] 记录规范记忆代次失败，仍以 DB 内容修复备份: {exc}"
+                        )
+                await coordinator.acommit_success(backup_payload, target_generation)
         logger.info(
             f"[BiliBot] 统一记忆库已就绪: SQLite {len(self._memory)} 条；"
             "memory.json 保留为兼容备份"
@@ -430,20 +576,26 @@ class MemoryMixin:
         self._memory = [m for m in self._memory if str(m.get("rpid")) != key]
         self._memory.append(rec)
         layered = getattr(self, "layered_runtime", None)
+        coordinator = self._memory_backup_coordinator()
+        await coordinator.aload()
+        generation = coordinator.next_generation()
+        snapshot = self._memory_backup_records(self._memory)
         try:
             if layered is None or not layered.is_open:
                 raise RuntimeError("SQLite memory store is unavailable")
-            sync_state = self._load_json(MEMORY_SYNC_STATE_FILE, {})
-            if bool(sync_state.get("pending")):
-                await layered.memories.replace_legacy(self._memory)
+            if coordinator.pending:
+                await layered.memories.replace_legacy(
+                    self._memory, generation=generation
+                )
             else:
-                await layered.memories.upsert_legacy(rec)
-            self._clear_memory_sync_pending()
+                await layered.memories.upsert_legacy(rec, generation=generation)
         except Exception as exc:
-            # 保留旧文件兜底，并明确标记；下次 SQLite 成功启动会自动补同步。
-            self._mark_memory_sync_pending(exc)
-            logger.warning(f"[BiliBot] 统一记忆写入失败，已保留 JSON 待同步: {exc}")
-        await asyncio.to_thread(self._save_json, MEMORY_FILE, self._memory_backup_records(self._memory))
+            # 统一提交顺序：先把待恢复快照落到 JSON，落地后再标 pending 及其代次；
+            # JSON 未落盘时不标 pending，若两份都写失败则抛错显式暴露双重失败。
+            logger.warning(f"[BiliBot] 统一记忆写入失败，准备落 JSON 恢复基线: {exc}")
+            await coordinator.afail_and_mark_pending(snapshot, generation, exc)
+            return
+        await coordinator.acommit_success(snapshot, generation)
 
     async def _replace_memory_snapshot(self, assume_locked=False):
         lock = getattr(self, "_memory_write_lock", None)
@@ -465,15 +617,20 @@ class MemoryMixin:
         unique = {str(item["rpid"]): item for item in prepared}
         self._memory = list(unique.values())
         layered = getattr(self, "layered_runtime", None)
+        coordinator = self._memory_backup_coordinator()
+        await coordinator.aload()
+        generation = coordinator.next_generation()
+        snapshot = self._memory_backup_records(self._memory)
         try:
             if layered is None or not layered.is_open:
                 raise RuntimeError("SQLite memory store is unavailable")
-            await layered.memories.replace_legacy(self._memory)
-            self._clear_memory_sync_pending()
+            await layered.memories.replace_legacy(self._memory, generation=generation)
         except Exception as exc:
-            self._mark_memory_sync_pending(exc)
-            logger.warning(f"[BiliBot] 统一记忆快照同步失败，已保留 JSON 待同步: {exc}")
-        await asyncio.to_thread(self._save_json, MEMORY_FILE, self._memory_backup_records(self._memory))
+            # 整库替换失败与单条失败同序：先写 JSON 恢复基线，再标 pending 代次。
+            logger.warning(f"[BiliBot] 统一记忆快照同步失败，准备落 JSON 恢复基线: {exc}")
+            await coordinator.afail_and_mark_pending(snapshot, generation, exc)
+            return
+        await coordinator.acommit_success(snapshot, generation)
 
     @staticmethod
     def _is_derived_memory(record):
