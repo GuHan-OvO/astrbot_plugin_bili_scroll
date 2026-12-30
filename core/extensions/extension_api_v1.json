@@ -48,5 +48,32 @@
     "GET extensions/page?extension_id={extension_id}&page_id={page_id}",
     "POST extensions/action",
     "POST extensions/refresh"
-  ]
+  ],
+  "creator_signals": {
+    "method": "list_creator_signals",
+    "result": "list",
+    "sources": [
+      "bilibot-watch",
+      "bilibot-bangumi",
+      "bilibot-dynamic"
+    ],
+    "merge_key": "source_ref",
+    "fields": {
+      "title": "string",
+      "summary": "string",
+      "source": "string",
+      "source_ref": "string",
+      "tags": "string[]",
+      "captured_at": "string",
+      "heat_score": "number",
+      "score": "number",
+      "mood": "string",
+      "review": "string",
+      "up_name": "string",
+      "up_mid": "string",
+      "tname": "string",
+      "pic": "string",
+      "actions": "string[]"
+    }
+  }
 }
