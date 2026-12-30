@@ -772,12 +772,22 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
             for item in state.get("pending_messages", [])
             if isinstance(item, dict) and str(item.get("msg_key") or "")
         ]
+        snapshot_keys = {str(item.get("msg_key") or "") for item in pending}
+        inflight = getattr(self, "_private_share_inflight", None)
+        if not isinstance(inflight, dict):
+            inflight = {}
+
+        def _inflight_task(msg_key):
+            task = inflight.get((self_uid, str(msg_key or "")))
+            return task if task is not None and not task.done() else None
+
         # 优先处理已经持久化且到期的消息。即使 B 站接口暂时 -509，或进程在抓取后
         # 重启，也可以继续完成本地待处理消息，而不依赖远端游标再次返回它们。
         due_pending = [
             item
             for item in pending
             if int(item.get("next_retry_at") or 0) <= now
+            and _inflight_task(item.get("msg_key")) is None
         ]
         if state.get("initialized") and due_pending:
             due_pending.sort(key=lambda item: (
@@ -899,22 +909,72 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
         state["account_uid"] = self_uid
         state["processed_keys"] = processed[-1000:]
         state["pending_messages"] = pending
-        # 本方法 load 与 save 之间有多次网络 await，期间 _reset_private_conversation
-        # 可能写入了新的 conversation_id，保存前合并磁盘上的最新值避免回滚
+        # 本方法 load 与 save 之间有多次网络 await：期间可能有后台任务完成并结清
+        # 待办、有失败重试写入新的 retry_count，或 _reset_private_conversation
+        # 写入新的 conversation_id。保存前合并磁盘最新值，避免把已结清的旧待办
+        # 写回来、覆盖失败退避，或回滚会话号。
         disk_state = self._load_json(PRIVATE_MESSAGE_STATE_FILE, {})
-        if isinstance(disk_state, dict) and isinstance(disk_state.get("conversation_ids"), dict):
-            merged_ids = dict(state.get("conversation_ids") or {})
-            merged_ids.update(disk_state["conversation_ids"])  # 磁盘上是 reset 刚写入的新值，优先
-            state["conversation_ids"] = merged_ids
+        if isinstance(disk_state, dict):
+            disk_account = str(disk_state.get("account_uid") or "")
+            same_account = disk_account == self_uid and bool(disk_state.get("initialized"))
+            if same_account:
+                disk_pending = [
+                    dict(item)
+                    for item in disk_state.get("pending_messages", [])
+                    if isinstance(item, dict) and str(item.get("msg_key") or "")
+                ]
+                disk_by_key = {
+                    str(item.get("msg_key")): item for item in disk_pending
+                }
+                merged_pending = []
+                merged_keys = set()
+                for item in pending:
+                    key = str(item.get("msg_key") or "")
+                    if key in snapshot_keys:
+                        # 轮询开始时已在盘的待办：若磁盘上已被后台任务结清就不再写回；
+                        # 仍在盘上则以磁盘版本为准（它可能有更新的重试计数）。
+                        if key not in disk_by_key:
+                            continue
+                        item = disk_by_key[key]
+                    elif key in disk_by_key:
+                        item = disk_by_key[key]
+                    if key in merged_keys:
+                        continue
+                    merged_keys.add(key)
+                    merged_pending.append(item)
+                for item in disk_pending:
+                    key = str(item.get("msg_key") or "")
+                    if key not in merged_keys:
+                        merged_keys.add(key)
+                        merged_pending.append(item)
+                state["pending_messages"] = merged_pending
+
+                merged_processed = [
+                    str(key) for key in disk_state.get("processed_keys", []) if str(key)
+                ]
+                seen_processed = set(merged_processed)
+                for key in state.get("processed_keys", []):
+                    key = str(key)
+                    if key and key not in seen_processed:
+                        merged_processed.append(key)
+                        seen_processed.add(key)
+                state["processed_keys"] = merged_processed[-1000:]
+                if isinstance(disk_state.get("failed_messages"), list):
+                    state["failed_messages"] = disk_state["failed_messages"][-100:]
+            if isinstance(disk_state.get("conversation_ids"), dict):
+                merged_ids = dict(state.get("conversation_ids") or {})
+                merged_ids.update(disk_state["conversation_ids"])  # 磁盘上是 reset 刚写入的新值，优先
+                state["conversation_ids"] = merged_ids
         self._save_json(PRIVATE_MESSAGE_STATE_FILE, state)
         return new_messages
 
-    def _finish_private_message(self, message, error=None):
+    def _finish_private_message(self, message, error=None, account_uid=None):
         """确认成功消息，或为失败消息安排有限重试。
 
         抓取阶段已经把完整消息写入 pending_messages，因此远端会话游标可以安全
         前进。只有处理成功才加入 processed_keys；连续失败三次后进入失败隔离记录，
-        避免一条坏消息永久阻塞收件箱。
+        避免一条坏消息永久阻塞收件箱。``account_uid`` 给出时按（账号, msg_key）
+        校验当前状态归属，旧账号后台任务的结清不会落到新账号的状态上。
         """
         self_uid = str(self.config.get("DEDE_USER_ID", "") or "").strip()
         state = self._load_json(
@@ -925,6 +985,12 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
             state = self._default_private_message_state(self_uid)
 
         msg_key = str(message.get("msg_key") or "")
+        if account_uid is not None and str(state.get("account_uid") or "") != str(account_uid):
+            logger.info(
+                f"[BiliBot] 忽略过期账号的私信结清：任务账号={account_uid} "
+                f"当前账号={state.get('account_uid') or ''} msg_key={msg_key}"
+            )
+            return "stale_account", 0
         pending = [
             dict(item)
             for item in state.get("pending_messages", [])
@@ -981,6 +1047,70 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
         state["processed_keys"] = processed[-1000:]
         self._save_json(PRIVATE_MESSAGE_STATE_FILE, state)
         return "retry", delay
+
+    async def _mark_private_event_failed(self, message, reason):
+        """处理器异常/被取消后把统一事件标成 FAILED，重试轮才允许重新领取。
+
+        事件运行时只在显式 FAILED 时放行 ``allow_retry_failed``；若异常后仍停在
+        PROCESSING，下一轮重试会被当成重复事件直接当成功收口，消息就丢了。
+        """
+        runtime = getattr(self, "event_runtime", None)
+        if runtime is None:
+            return
+        try:
+            runtime_event = self._private_runtime_event(message)
+            await runtime.transition(
+                runtime_event.key,
+                EventState.FAILED,
+                str(reason or "private_handler_error")[:300],
+            )
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 标记私信事件失败状态异常：{exc}")
+
+    async def _run_private_share_task(self, message, trusted_domains):
+        """后台跑视频分享私信；异常/取消先标事件 FAILED 再交给完成回调结清。"""
+        try:
+            return await self._handle_private_message(message, trusted_domains)
+        except asyncio.CancelledError:
+            await self._mark_private_event_failed(message, "cancelled")
+            raise
+        except Exception as exc:
+            await self._mark_private_event_failed(
+                message, f"handler_error: {type(exc).__name__}: {exc}"
+            )
+            raise
+
+    def _settle_private_share_task(self, message, account_uid, error=None):
+        """后台任务落定后按（账号, msg_key）走普通私信的确认/重试/隔离路径。"""
+        msg_key = str(message.get("msg_key") or "")
+        try:
+            outcome, value = self._finish_private_message(
+                message, error=error, account_uid=account_uid
+            )
+        except Exception as exc:
+            logger.warning(
+                f"[BiliBot] 私信视频分享后台任务结清待办失败（msg_key={msg_key}）：{exc}"
+            )
+            return
+        if outcome == "stale_account":
+            return
+        if error is None:
+            return
+        if outcome == "retry":
+            retry_at = time.monotonic() + value
+            self._private_message_next_poll_at = min(
+                float(getattr(self, "_private_message_next_poll_at", retry_at)),
+                retry_at,
+            )
+            logger.warning(
+                f"[BiliBot] 处理单条私信失败，将在约 {value} 秒后重试"
+                f"（发送者 {message.get('sender_uid')}）: {error}"
+            )
+        else:
+            logger.error(
+                f"[BiliBot] 单条私信连续失败 {value} 次，已写入失败隔离记录"
+                f"（发送者 {message.get('sender_uid')}）: {error}"
+            )
 
     def _record_private_block(self, message, reason, blocked):
         mid = str(message.get("sender_uid") or "")
@@ -1288,6 +1418,7 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
 
         messages.sort(key=private_sort_key)
         trusted_domains = self.config.get("PRIVATE_MESSAGE_TRUSTED_DOMAINS", []) or None
+        account_uid = str(self.config.get("DEDE_USER_ID", "") or "").strip()
         for message in messages:
             try:
                 # 视频分享的处理可能要下载+分析几十秒：放后台任务，别让同一轮其它私信排队（A11-05）
@@ -1296,26 +1427,50 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                     and self.config.get("PRIVATE_MESSAGE_AUTO_WATCH_VIDEO", True)
                 ):
                     task = asyncio.create_task(
-                        self._handle_private_message(message, trusted_domains)
+                        self._run_private_share_task(message, trusted_domains)
                     )
                     tasks = getattr(self, "_private_share_tasks", None)
                     if tasks is None:
                         tasks = set()
                         self._private_share_tasks = tasks
                     tasks.add(task)
-                    def _on_done(t, _s=tasks):
+                    msg_key = str(message.get("msg_key") or "")
+                    inflight = getattr(self, "_private_share_inflight", None)
+                    if not isinstance(inflight, dict):
+                        inflight = {}
+                        self._private_share_inflight = inflight
+                    inflight[(account_uid, msg_key)] = task
+
+                    def _on_done(t, _s=tasks, _message=message, _account=account_uid, _key=msg_key):
                         _s.discard(t)
+                        _inflight = getattr(self, "_private_share_inflight", None)
+                        if isinstance(_inflight, dict) and _inflight.get((_account, _key)) is t:
+                            _inflight.pop((_account, _key), None)
                         if t.cancelled():
+                            self._settle_private_share_task(
+                                _message, _account, error=RuntimeError("cancelled")
+                            )
                             return
                         exc = t.exception()
                         if exc is not None:
                             logger.warning(f"[BiliBot] 私信视频分享的后台处理异常：{exc}")
+                            self._settle_private_share_task(_message, _account, error=exc)
+                            return
+                        if t.result() is False:
+                            err = RuntimeError("消息处理未完成")
+                            logger.warning(f"[BiliBot] 私信视频分享的后台处理异常：{err}")
+                            self._settle_private_share_task(_message, _account, error=err)
+                            return
+                        self._settle_private_share_task(_message, _account, error=None)
                     task.add_done_callback(_on_done)
                     continue
                 handled = await self._handle_private_message(message, trusted_domains)
                 if handled is False:
                     raise RuntimeError("消息处理未完成")
             except Exception as e:
+                await self._mark_private_event_failed(
+                    message, f"handler_error: {type(e).__name__}: {e}"
+                )
                 outcome, value = self._finish_private_message(message, error=e)
                 if outcome == "retry":
                     retry_at = time.monotonic() + value

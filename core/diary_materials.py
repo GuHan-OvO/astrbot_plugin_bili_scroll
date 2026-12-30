@@ -58,7 +58,18 @@ def _clip(value, limit=MAX_TEXT):
     return text[: max(0, int(limit))]
 
 
-def _recent_rows(plugin, path, cutoff):
+def _row_local_day(row):
+    """取记录自带的本地日期；无日期、空日期或解析不了的记录返回 None。"""
+    text = str(row.get("time") or "").strip()
+    if len(text) < 10:
+        return None
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _recent_rows(plugin, path, start_day, end_day):
     rows = plugin._load_json(path, [])
     if not isinstance(rows, list):
         return []
@@ -66,9 +77,10 @@ def _recent_rows(plugin, path, cutoff):
     for row in rows:
         if not isinstance(row, dict):
             continue
-        when = str(row.get("time") or "")[:10]
-        # 没时间字段的老数据也算进来：宁可多一条，别把今天的记录漏掉。
-        if when and when < cutoff:
+        # 日记只认本地自然日：当天零点（含）到次日零点（不含）。
+        # 无日期、坏日期、昨天整天和未来记录都不归入今天。
+        day = _row_local_day(row)
+        if day is None or day < start_day or day > end_day:
             continue
         out.append(row)
     return out
@@ -76,11 +88,12 @@ def _recent_rows(plugin, path, cutoff):
 
 def collect_diary_materials(plugin, days=1):
     """把今天（或近 N 天）发生过的事摊成素材目录。"""
-    cutoff = (datetime.now() - timedelta(days=max(1, int(days)))).strftime("%Y-%m-%d")
+    end_day = datetime.now().date()
+    start_day = end_day - timedelta(days=max(1, int(days)) - 1)
     materials = []
 
     # ① 看视频：她自己的动作，最可信
-    for row in _recent_rows(plugin, WATCH_LOG_FILE, cutoff):
+    for row in _recent_rows(plugin, WATCH_LOG_FILE, start_day, end_day):
         title = _clip(row.get("title"), 40)
         if not title:
             continue
@@ -116,7 +129,7 @@ def collect_diary_materials(plugin, days=1):
         })
 
     # ② 评论 / 私信：她跟人说过的话
-    for row in _recent_rows(plugin, REPLY_LOG_FILE, cutoff):
+    for row in _recent_rows(plugin, REPLY_LOG_FILE, start_day, end_day):
         reply = _clip(row.get("reply"), 90)
         if not reply:
             continue
@@ -142,7 +155,7 @@ def collect_diary_materials(plugin, days=1):
         })
 
     # ③ 自己发的动态
-    for row in _recent_rows(plugin, DYNAMIC_LOG_FILE, cutoff):
+    for row in _recent_rows(plugin, DYNAMIC_LOG_FILE, start_day, end_day):
         text = _clip(row.get("text"), 120)
         if not text:
             continue

@@ -56,6 +56,9 @@ VERIFY_PAGE_FALLBACK_MAX = 2
 VERIFY_CONCURRENCY = 3
 """同时在途的复核任务上限，控制风控面。"""
 
+VERIFY_PENDING_GRACE_SECONDS = 3600
+"""待复核记录的续查宽限：确认时点过后再留 1 小时，仍视为有效期内。"""
+
 VERIFY_OID_MIN_INTERVAL = 5.0
 """同一个评论区两次复核的最小间隔（秒）。"""
 
@@ -89,6 +92,7 @@ _SELF_ONLY_ATTR_BITS = (17, 21, 22)
 
 _inflight = 0
 _last_oid_check: dict[str, float] = {}
+_resumed_active: set[tuple] = set()
 
 
 # ── 配置读取（都从 plugin.config 取，热生效） ──
@@ -505,12 +509,19 @@ def _pending_file():
     return os.path.join(os.path.dirname(VERIFY_LOG_FILE), "verify_pending.json")
 
 
-def _remember_pending(plugin, oid, rpid, kind, type_id, root_rpid):
+def _as_number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _remember_pending(plugin, oid, rpid, kind, type_id, root_rpid, *, schedule=None):
     try:
         data = plugin._load_json(_pending_file(), {})
         if not isinstance(data, dict):
             data = {}
-        data[str(rpid)] = {
+        entry = {
             "oid": oid,
             "rpid": rpid,
             "kind": kind,
@@ -518,9 +529,28 @@ def _remember_pending(plugin, oid, rpid, kind, type_id, root_rpid):
             "root_rpid": root_rpid,
             "since": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
+        if isinstance(schedule, dict):
+            entry.update(schedule)
+        data[str(rpid)] = entry
         plugin._save_json(_pending_file(), data)
     except Exception as exc:
         logger.debug(f"[BiliBot] 记待复核失败：{exc}")
+
+
+def _update_pending(plugin, rpid, **fields):
+    try:
+        data = plugin._load_json(_pending_file(), {})
+        if not isinstance(data, dict):
+            return False
+        item = data.get(str(rpid))
+        if not isinstance(item, dict):
+            return False
+        item.update(fields)
+        plugin._save_json(_pending_file(), data)
+        return True
+    except Exception as exc:
+        logger.debug(f"[BiliBot] 更新待复核失败：{exc}")
+        return False
 
 
 def _forget_pending(plugin, rpid):
@@ -534,37 +564,94 @@ def _forget_pending(plugin, rpid):
         logger.debug(f"[BiliBot] 清待复核失败：{exc}")
 
 
+def _record_interrupted(plugin, item) -> None:
+    _record(plugin, {
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "oid": item.get("oid"),
+        "rpid": item.get("rpid"),
+        "kind": item.get("kind", "comment"),
+        "has_at": False,
+        "phase": "restart",
+        "state": STATE_UNVERIFIED,
+        "error": "interrupted_by_restart",
+        "since": item.get("since", ""),
+    })
+
+
 def recover_interrupted_verifications(plugin) -> int:
-    """把上次进程结束前没跑完的复核记成 interrupted_by_restart 并清空待办。"""
+    """重启恢复：有效期内的待复核按上次保存的时点续查，过期/旧记录记中断。
+
+    恢复只继续只读查询，不会触发评论重发。没有事件循环、功能关闭或记录缺少
+    续查时点（旧版本落盘的遗留格式）时保持原行为：记 interrupted_by_restart
+    并清掉待办，避免留下永远不会被执行的挂起记录。
+    """
+    global _inflight
     try:
         data = plugin._load_json(_pending_file(), {})
     except Exception:
         return 0
     if not isinstance(data, dict) or not data:
         return 0
-    count = 0
-    for item in list(data.values()):
+    now = time.time()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    can_schedule = loop is not None and verify_enabled(plugin)
+    keep: dict = {}
+    interrupted = 0
+    resumed = 0
+    resumable = []
+    for key, item in list(data.items()):
         if not isinstance(item, dict):
             continue
-        _record(plugin, {
-            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "oid": item.get("oid"),
-            "rpid": item.get("rpid"),
-            "kind": item.get("kind", "comment"),
-            "has_at": False,
-            "phase": "restart",
-            "state": STATE_UNVERIFIED,
-            "error": "interrupted_by_restart",
-            "since": item.get("since", ""),
-        })
-        count += 1
+        next_check = _as_number(item.get("next_check_at"))
+        expires = _as_number(item.get("expires_at"))
+        rpid = item.get("rpid")
+        if (
+            not can_schedule
+            or next_check is None
+            or expires is None
+            or rpid is None
+            or item.get("oid") is None
+            or now >= expires
+        ):
+            _record_interrupted(plugin, item)
+            interrupted += 1
+            continue
+        resumable.append((str(key), item))
+    for key, item in resumable:
+        rpid = item.get("rpid")
+        token = (id(plugin), str(rpid), float(_as_number(item.get("scheduled_at")) or 0.0))
+        if token in _resumed_active:
+            keep[str(rpid)] = item
+            continue
+        try:
+            task = loop.create_task(_resume_pending_verification(plugin, dict(item)))
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 恢复复核排程失败：{exc}")
+            _record_interrupted(plugin, item)
+            interrupted += 1
+            continue
+        _resumed_active.add(token)
+        _inflight += 1
+
+        def _done(_task, _token=token):
+            _resumed_active.discard(_token)
+            _release_slot(_task)
+
+        task.add_done_callback(_done)
+        keep[str(rpid)] = item
+        resumed += 1
     try:
-        plugin._save_json(_pending_file(), {})
+        plugin._save_json(_pending_file(), keep)
     except Exception:
         pass
+    count = resumed + interrupted
     if count:
         logger.info(
-            f"[BiliBot] 上次有 {count} 条评论复核在重启前未完成，已记为 interrupted_by_restart"
+            f"[BiliBot] 评论复核重启恢复：{resumed} 条在有效期内续查，"
+            f"{interrupted} 条记为 interrupted_by_restart"
         )
     return count
 
@@ -636,11 +723,8 @@ async def _throttle_oid(oid):
 # ── 调度 ──
 
 
-async def verify_later(
-    plugin, oid, rpid, *, delay=None, kind="comment", has_at=False, confirm_delay=None,
-    type_id=1, root_rpid=0,
-):
-    """等 ``delay`` 秒后复核一次；仍是 pending 就再等到确认时点。返回最终状态。"""
+def _resolve_delays(plugin, delay, has_at, confirm_delay):
+    """把「首次复核延迟 / 确认时点延迟」解析成具体秒数，调度与执行共用。"""
     if delay is None:
         delay = _config_int(plugin, "COMMENT_VERIFY_DELAY_SECONDS", VERIFY_DELAY_SECONDS)
     if has_at:
@@ -649,6 +733,15 @@ async def verify_later(
         confirm_delay = _config_int(
             plugin, "COMMENT_VERIFY_CONFIRM_DELAY_SECONDS", VERIFY_CONFIRM_DELAY_SECONDS
         )
+    return max(0, int(delay)), max(0, int(confirm_delay))
+
+
+async def verify_later(
+    plugin, oid, rpid, *, delay=None, kind="comment", has_at=False, confirm_delay=None,
+    type_id=1, root_rpid=0,
+):
+    """等 ``delay`` 秒后复核一次；仍是 pending 就再等到确认时点。返回最终状态。"""
+    delay, confirm_delay = _resolve_delays(plugin, delay, has_at, confirm_delay)
     started = time.monotonic()
     cancelled = False
     try:
@@ -663,6 +756,14 @@ async def verify_later(
         if first["state"] != STATE_PENDING:
             return first["state"]
 
+        next_check = time.time() + max(0, confirm_delay)
+        _update_pending(
+            plugin, rpid,
+            phase="confirm",
+            next_check_at=next_check,
+            confirm_due_at=next_check,
+            expires_at=next_check + VERIFY_PENDING_GRACE_SECONDS,
+        )
         await asyncio.sleep(max(0, confirm_delay))
         await _throttle_oid(oid)
         second = await check_visibility(
@@ -694,8 +795,77 @@ async def verify_later(
             _forget_pending(plugin, rpid)
 
 
+async def _resume_pending_verification(plugin, entry):
+    """重启后从上次保存的阶段/时点继续只读复核；不会重发任何评论。"""
+    oid = entry.get("oid")
+    rpid = entry.get("rpid")
+    kind = entry.get("kind", "comment")
+    type_id = entry.get("type_id", 1)
+    root_rpid = entry.get("root_rpid", 0)
+    has_at = bool(entry.get("has_at", False))
+    started = time.monotonic()
+    cancelled = False
+    try:
+        phase = str(entry.get("phase") or "optimistic")
+        due = _as_number(entry.get("next_check_at")) or 0.0
+        if phase != "confirm":
+            await asyncio.sleep(max(0.0, due - time.time()))
+            await _throttle_oid(oid)
+            first = await check_visibility(
+                plugin, oid, rpid, kind=kind, phase="optimistic",
+                type_id=type_id, root_rpid=root_rpid,
+            )
+            record = _entry(oid, rpid, kind, has_at, "optimistic", first, time.monotonic() - started)
+            _record(plugin, record)
+            _report(record)
+            if first["state"] != STATE_PENDING:
+                return first["state"]
+            confirm_delay = max(0.0, _as_number(entry.get("confirm_delay")) or 0.0)
+            next_check = time.time() + confirm_delay
+            _update_pending(
+                plugin, rpid,
+                phase="confirm",
+                next_check_at=next_check,
+                confirm_due_at=next_check,
+                expires_at=next_check + VERIFY_PENDING_GRACE_SECONDS,
+            )
+            await asyncio.sleep(max(0.0, confirm_delay))
+        else:
+            await asyncio.sleep(max(0.0, due - time.time()))
+        await _throttle_oid(oid)
+        second = await check_visibility(
+            plugin, oid, rpid, kind=kind, phase="confirm",
+            type_id=type_id, root_rpid=root_rpid,
+        )
+        record = _entry(oid, rpid, kind, has_at, "confirm", second, time.monotonic() - started)
+        _record(plugin, record)
+        _report(record)
+        return second["state"]
+    except asyncio.CancelledError:
+        # 任务再次被取消（关停/热重载）：待办保持原样，下次启动仍可续查
+        cancelled = True
+        raise
+    except Exception as exc:
+        logger.debug(f"[BiliBot] 续查任务异常（oid={oid} rpid={rpid}）：{exc}")
+        _record(plugin, {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "oid": oid,
+            "rpid": rpid,
+            "kind": kind,
+            "has_at": has_at,
+            "phase": "error",
+            "state": STATE_UNVERIFIED,
+            "error": f"verify_error: {exc}"[:200],
+        })
+        return STATE_UNVERIFIED
+    finally:
+        if not cancelled:
+            _forget_pending(plugin, rpid)
+
+
 def schedule_verify(
-    plugin, oid, rpid, *, delay=None, kind="comment", has_at=False, type_id=1, root_rpid=0
+    plugin, oid, rpid, *, delay=None, kind="comment", has_at=False, type_id=1, root_rpid=0,
+    confirm_delay=None,
 ) -> bool:
     """排一次后台复核。没有 rpid / 没有事件循环 / 并发满时安静跳过。"""
     global _inflight
@@ -716,15 +886,28 @@ def schedule_verify(
     except RuntimeError:
         logger.debug("[BiliBot] 当前没有事件循环，跳过评论复核")
         return False
+    delay, confirm_delay = _resolve_delays(plugin, delay, has_at, confirm_delay)
+    now = time.time()
+    first_due = now + delay
+    confirm_due = first_due + confirm_delay
+    schedule = {
+        "scheduled_at": now,
+        "delay": delay,
+        "confirm_delay": confirm_delay,
+        "next_check_at": first_due,
+        "confirm_due_at": confirm_due,
+        "expires_at": confirm_due + VERIFY_PENDING_GRACE_SECONDS,
+        "phase": "optimistic",
+    }
     _inflight += 1
     task = loop.create_task(
         verify_later(
             plugin, oid, rpid_int, delay=delay, kind=kind, has_at=has_at,
-            type_id=type_id, root_rpid=root_rpid,
+            type_id=type_id, root_rpid=root_rpid, confirm_delay=confirm_delay,
         )
     )
     task.add_done_callback(_release_slot)
-    _remember_pending(plugin, oid, rpid_int, kind, type_id, root_rpid)
+    _remember_pending(plugin, oid, rpid_int, kind, type_id, root_rpid, schedule=schedule)
     return True
 
 
