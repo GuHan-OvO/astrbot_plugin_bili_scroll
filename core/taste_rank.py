@@ -51,6 +51,7 @@ def build_index(plugin: Any) -> dict[str, Any]:
         "tname_to_tid": {},
         "interests": [],
         "negative": set(),
+        "owner_downweights": [],
     }
     try:
         index["tids"] = set(plugin._get_taste_tids() or [])
@@ -93,6 +94,14 @@ def build_index(plugin: Any) -> dict[str, Any]:
     except Exception:
         pass
 
+    # 主人明确要求“最近少刷点这个”时，只在到期前临时降权（不写入她的口味画像）。
+    try:
+        from .owner_feedback import owner_rank_downweights
+
+        index["owner_downweights"] = owner_rank_downweights(plugin)
+    except Exception:
+        index["owner_downweights"] = []
+
     return index
 
 
@@ -129,6 +138,17 @@ def score_video(video: dict[str, Any], index: dict[str, Any]) -> tuple[float, st
                 score -= PENALTY_DISLIKE
                 reasons.append(f"避开:{topic}")
             break
+
+    for item in index.get("owner_downweights") or []:
+        try:
+            from .owner_feedback import owner_downweight_matches
+
+            if owner_downweight_matches(video, item):
+                score -= float(item.get("penalty") or 0.40)
+                reasons.append(f"少刷:{str(item.get('label') or '').strip()}")
+                break
+        except Exception:
+            continue
 
     if not reasons:
         return score, ""

@@ -145,4 +145,5 @@ DEFAULT_DYNAMIC_TOPICS = [
 ]
 
 OWNER_RECOMMEND_LOG_FILE = os.path.join(DATA_DIR, "owner_recommend_log.json")
+OWNER_FEEDBACK_FILE = os.path.join(DATA_DIR, "owner_feedback.json")
 CEP_LINK_STATE_FILE = os.path.join(DATA_DIR, "cep_link_state.json")

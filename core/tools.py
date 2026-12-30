@@ -754,6 +754,21 @@ def create_tools(plugin):
                     sent_at = time.monotonic()
                     private_share_last_sent[key] = sent_at
                     private_share_last_sent[actual_key] = sent_at
+                    try:
+                        from .owner_feedback import remember_owner_share
+
+                        info = result.get("video_info") or {}
+                        remember_owner_share(plugin, {
+                            "share_id": result.get("watch_id") or f"bvid:{result['bvid']}",
+                            "watch_id": result.get("watch_id") or "",
+                            "bvid": result["bvid"],
+                            "title": info.get("title") or "",
+                            "up_mid": info.get("owner_mid") or info.get("up_mid") or "",
+                            "up_name": info.get("owner_name") or info.get("up_name") or "",
+                            "tname": info.get("tname") or "",
+                        })
+                    except Exception as exc:
+                        logger.debug(f"[BiliBot] 记录私信分享上下文失败（不影响分享）：{type(exc).__name__}")
                     return (
                         f"[已看完并私信分享给主人]\n"
                         f"视频：{result['video_info'].get('title', result['bvid'])}\n"

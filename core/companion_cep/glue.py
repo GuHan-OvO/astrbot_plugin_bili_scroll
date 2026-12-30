@@ -194,7 +194,28 @@ async def after_watch(plugin: Any, *, watch_item: Mapping[str, Any], evaluation:
     client = get_cep_client(plugin)
     # ① C-3 push：只在本地高分判定成立、且旧账本没推荐过时才形成候选。
     try:
-        if watch_recommendable(plugin, evaluation, score) and not _legacy_recommended(plugin, bvid):
+        # 主人已明确暂停这类分享时，不把候选交给陪伴插件；不影响 F1 观看事实。
+        owner_veto = False
+        gate = getattr(plugin, "_owner_share_gate", None)
+        if callable(gate):
+            try:
+                item = watch_item if isinstance(watch_item, Mapping) else {}
+                evaluation_map = evaluation if isinstance(evaluation, Mapping) else {}
+                decision = gate(
+                    {
+                        "bvid": bvid,
+                        "title": title,
+                        "up_mid": str(item.get("up_mid") or ""),
+                        "up_name": item.get("up_name") or "",
+                        "tname": evaluation_map.get("partition") or item.get("tname") or "",
+                    },
+                    evaluation=evaluation_map,
+                    watch_id=str(item.get("watch_id") or ""),
+                )
+                owner_veto = bool((decision or {}).get("veto"))
+            except Exception:
+                owner_veto = False
+        if watch_recommendable(plugin, evaluation, score) and not _legacy_recommended(plugin, bvid) and not owner_veto:
             now = float(client._clock())
             candidate = build_watch_candidate(
                 plugin, bvid=bvid, title=title, score=score, review=review,
