@@ -59,7 +59,7 @@
 - **C1-06 疲劳与不喜欢分开（`core/taste_rank.py`）**：手动画像不喜欢（−0.50）> 生命周期 dislike（−0.50）> 未过期 fatigue（−0.30）固定优先级只扣一次，理由分别标明「避开」「疲劳」；疲劳到期（`expires_at`，缺省按阶段 7/21/90 天）不扣分不列理由；同对象多条不叠扣，不再凭主题名里「厌/疲劳」猜类型；不新增决策调用。
 - **C1-07 主人反馈只改对应对象（`core/owner_feedback.py` + `owner_feedback.json`）**：主人明示的「多给我发这种」「最近别给我推这个 UP/题材」「你最近少刷点这个」「这条挺有意思」分别只影响主人接收偏好、暂时暂停/退回或当条反馈；不改她的观看口味/画像（「少刷点」只是独立到期降权层，0.40，过期恢复）；仅主人本人/绑定管理员私聊生效，群友与歧义「这个」不生效或只澄清；按消息幂等，可撤销或到期恢复。新增 `OWNER_FEEDBACK_PAUSE_DAYS=7`、`OWNER_FEEDBACK_ROLE_DAYS=7`、`OWNER_FEEDBACK_BOOST_DAYS=30`；新增 `/bili反馈 [撤销 <编号>]` 与只读 HTTP `GET /astrbot_plugin_bili_scroll/feedback`、`POST .../feedback/undo`（无前端改动）；主动推荐、公开额度、CEP push 前均查偏好，手动分享工具只记上下文。
 - **C1-08 话题追踪与续集提案（`core/topic_tracking.py` + `topic_tracking.json`）**：看过的系列/上下集/教程分P按确定性线索建追踪（仅真实观看且有证据/评价成功），候选遇到同 UP 同主题的真正续集才标注 `_sequel_of`/`_sequel_hook`；同名不同 UP/无关内容不接；同 BV 不重复提醒、不写已看、不耗额度、不新增模型决策调用；可暂停/结束/30 天无进展自动归档；续集被看完记入 `seen_sequels` 并按收尾线索结束；原主人拒收门生效，不因“续集”重新推给主人。
-- **A1/A5 离线迁移（`core/legacy_migration.py`）**：默认 dry-run 输出只读规划；显式 `--apply --apply-watch-ids --backup-root D:\Backup` 才给可确定性的旧 watch_log 记录补 `legacy:` watch_id，写前备份并校验 SHA、原子替换、幂等，可 `--rollback` 还原；污染记录只出只读清单（不删除、不标注、不移动）。本次在 65535 实例回填 467 条，0 ambiguous。
+- **A1/A5 离线迁移（`core/legacy_migration.py`）**：默认 dry-run 输出只读规划；显式 `--apply --apply-watch-ids --backup-root <备份目录>` 才给可确定性的旧 watch_log 记录补 `legacy:` watch_id，写前备份并校验 SHA、原子替换、幂等，可 `--rollback` 还原；污染记录只出只读清单（不删除、不标注、不移动）。本次在 65535 实例回填 467 条，0 ambiguous。
 - **D0 余项（前端，非观感）**：首屏去掉 `studio.css`、`motion-pro.css` 同步 `<link>` 改为按需加载；`.gitignore`/`.gitattributes` 让 `pages/bilibot` 的 `*.bak*` 与草稿不进入发布物；补 Node 12 项与 Python 4 项测试；README/CHANGELOG 未发布说明同步。D1–D5 观感/重构未做。
 
 ### 同批未推的界面与分享修复（2026-12-18–19，7 个提交）
