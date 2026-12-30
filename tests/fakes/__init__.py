@@ -11,12 +11,13 @@
                        （协商、注册、窗口授权、撤销、重载）。
 """
 
-from .companion_host import FakeCompanionHost
+from .companion_host import FakeCompanionHost, ForkCompanionHost
 from .http import FakeHttp, HttpOutcome, install_fake_http
 from .storage import FaultyDatabase, FaultyConnection
 
 __all__ = [
     "FakeCompanionHost",
+    "ForkCompanionHost",
     "FakeHttp",
     "FaultyConnection",
     "FaultyDatabase",

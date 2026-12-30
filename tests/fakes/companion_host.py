@@ -37,13 +37,18 @@
   入队成功只表示通过校验，不能证明真实可送达。
 
 它**不是**协议真源：真接口以目标版本的源码与文档为准。
+
+``ForkCompanionHost`` 是同一门面在 ``feat/cep-extension-life@aa17aec2`` 的超集：
+额外声明并实现 F1 ``record_video_watch``（``role_activities.write``）与 F2
+``routine.register`` / ``unregister_routine`` / ``list_routines``（含窗口能力
+``routine.execute``）。默认 ``FakeCompanionHost`` 不声明、不实现这些能力。
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import inspect
@@ -53,6 +58,7 @@ import re
 import secrets
 import time
 from typing import Any
+from uuid import uuid4
 
 
 #: 7.6.7 ``extension_access.WINDOW_CAPABILITIES``（原样抄录，2026-12-30 对基线核对）。
@@ -297,6 +303,10 @@ class _WindowGrant:
 
 class FakeCompanionHost:
     """模拟陪伴端 ``extension_api``（金标准：PC 7.6.7 / origin-main 72384a1a）。"""
+
+    #: 本替身默认是 7.6.7 的能力集；``ForkCompanionHost`` 才扩展 F1/F2。
+    _window_capabilities = WINDOW_CAPABILITIES
+    _allowed_capabilities = ALLOWED_EXTENSION_DATA_CAPABILITIES
 
     api_version = "companion.product.v1"
     product_id = "private_companion.v2"
@@ -648,8 +658,7 @@ class FakeCompanionHost:
             raise ValueError(f"{label} contains invalid characters or exceeds {max_len} chars")
         return text
 
-    @staticmethod
-    def _normalize_capability_set(raw: Any) -> frozenset:
+    def _normalize_capability_set(self, raw: Any) -> frozenset:
         if raw is None:
             return frozenset()
         if isinstance(raw, str):
@@ -663,7 +672,7 @@ class FakeCompanionHost:
             if not isinstance(item, str):
                 raise ValueError("capability must be a string")
             cleaned = item.strip().lower()
-            if cleaned not in ALLOWED_EXTENSION_DATA_CAPABILITIES:
+            if cleaned not in self._allowed_capabilities:
                 raise ValueError(f"unsupported extension capability '{cleaned}'")
             out.add(cleaned)
         return frozenset(out)
@@ -811,7 +820,7 @@ class FakeCompanionHost:
         reg = self._registrations.get(extension_id)
         if reg is None:
             raise PermissionError("unregistered_extension")
-        requested = set(reg.capabilities) & set(WINDOW_CAPABILITIES)
+        requested = set(reg.capabilities) & set(self._window_capabilities)
         if capabilities is None:
             caps = set(requested)
         else:
@@ -951,7 +960,7 @@ class FakeCompanionHost:
             }
             if any(value and identity.get(key) != value for key, value in ids.items()):
                 continue
-            allowed = sorted(entry.capabilities & WINDOW_CAPABILITIES & set(row.capabilities))
+            allowed = sorted(entry.capabilities & self._window_capabilities & set(row.capabilities))
             if allowed:
                 matches.append((row, allowed))
         if not matches:
@@ -1406,3 +1415,298 @@ class FakeCompanionHost:
         signal_id = contact.get("signal_id")
         if signal_id:
             self._consumed_signal_ids.add(str(signal_id))
+
+
+# ── 以下为 fork（feat/cep-extension-life@aa17aec2）新增的 F1/F2 能力替身 ──────
+FORK_ROLE_WORK_CAPABILITIES = frozenset({"role_activities.write", "routine.register", "routine.execute"})
+FORK_WINDOW_CAPABILITIES = WINDOW_CAPABILITIES | {"role_activities.write", "routine.execute"}
+FORK_ALLOWED_CAPABILITIES = ALLOWED_EXTENSION_DATA_CAPABILITIES | FORK_ROLE_WORK_CAPABILITIES
+FORK_V2_PRIMITIVES = _CEP_V2_PRIMITIVES + (
+    "record_video_watch", "register_routine", "unregister_routine", "list_routines",
+)
+VIDEO_WATCH_SCHEMA = "companion.video-watch.v1"
+ROUTINE_SCHEMA = "companion.external-routine.v1"
+
+
+def _watch_result(*, ok: bool, status: str, recorded: bool, duplicate: bool, ingested: bool,
+                  activity_id: str, receipt_id: str, error: str = "") -> dict:
+    payload = {
+        "ok": ok, "schema": VIDEO_WATCH_SCHEMA, "status": status, "recorded": recorded,
+        "duplicate": duplicate, "ingested": bool(ingested), "activity_id": activity_id,
+        "receipt_id": receipt_id, "ingest_state": "ingested" if ingested else "pending",
+    }
+    if error:
+        payload["error"] = error
+        payload["reason"] = error
+    return payload
+
+
+class ForkCompanionHost(FakeCompanionHost):
+    """``feat/cep-extension-life@aa17aec2`` 的新增能力：F1 record_video_watch 与 F2 routine.register。
+
+    仅作 C-4 插件侧契约替身：默认 7.6.7 的 ``FakeCompanionHost`` 仍然不声明、不响应这些能力。
+    真实宿主还做 role_life_operations 两跳账本、记忆摄取、窗口级 routine.execute 派发校验与
+    领取幂等；这里只复刻客户端可见的声明、校验顺序与返回形状。
+    """
+
+    external_proactive_api_version = "companion.external-proactive.v1"
+    video_watch_api_version = "companion.video-watch.v1"
+    external_routine_api_version = "companion.external-routine.v1"
+    _window_capabilities = FORK_WINDOW_CAPABILITIES
+    _allowed_capabilities = FORK_ALLOWED_CAPABILITIES
+
+    def __init__(self, *, version: str = "7.6.7"):
+        super().__init__(version=version)
+        self._video_watches: dict[tuple[str, str, str, str], dict] = {}
+        self._routines: dict[str, dict] = {}
+        self._routine_owners: dict[str, str] = {}
+
+    def _capabilities_dto(self) -> dict:
+        dto = super()._capabilities_dto()
+        dto["extension_data_capabilities"] = sorted(self._allowed_capabilities)
+        dto["cep_v2_primitives"] = list(FORK_V2_PRIMITIVES)
+        protocols = dict(dto["protocols"])
+        protocols["video_watch"] = self.video_watch_api_version
+        protocols["external_routine"] = self.external_routine_api_version
+        dto["protocols"] = protocols
+        dto["video_watch"] = self.video_watch_api_version
+        dto["external_routine"] = self.external_routine_api_version
+        return dto
+
+    # ── F1：record_video_watch（签名对齐 integration_registry.py:2066-2141） ──
+
+    def record_video_watch(self, watch_id: str, *, extension_id: str = "",
+                           extension_token: str = "", authorization_version: str = "",
+                           user_id: str = "", account_id: str = "", role_id: str = "",
+                           window_id: str = "", video_ref: str = "", watched_at=None,
+                           evidence: str = "full", title: str = "", summary: str = "",
+                           reflection: str = "") -> dict:
+        self.call_log.append("record_video_watch")
+
+        def _deny(code: str) -> dict:
+            return {
+                "ok": False, "schema": VIDEO_WATCH_SCHEMA, "status": "rejected",
+                "recorded": False, "duplicate": False, "ingested": False,
+                "activity_id": "", "receipt_id": "", "error": code, "reason": code,
+            }
+
+        if self._stopped:
+            return _deny("lifecycle_stopped")
+        if not isinstance(watch_id, str) or not watch_id.strip() or len(watch_id.strip()) > 120:
+            return _deny("invalid_watch_id")
+        receipt, err = self._resolve_target(
+            extension_id=extension_id, extension_token=extension_token,
+            authorization_version=authorization_version,
+            capability="role_activities.write",
+            user_id=user_id, account_id=account_id, role_id=role_id, window_id=window_id,
+        )
+        if err is not None or receipt is None:
+            return _deny(err or "target_not_found")
+
+        clean_watch_id = watch_id.strip()
+        clean_ref = _clean_text(video_ref, 200)
+        if not clean_ref:
+            return _deny("invalid_video_ref")
+        clean_title = _clean_text(title, 80)
+        clean_summary = _clean_text(summary, 160)
+        clean_reflection = _clean_text(reflection, 80)
+        if not (clean_summary or clean_title):
+            return _deny("empty_summary")
+        clean_evidence = evidence.strip().lower() if isinstance(evidence, str) else ""
+        if clean_evidence not in {"full", "partial", "subtitles", "audio"}:
+            return _deny("invalid_evidence")
+        if isinstance(watched_at, str):
+            try:
+                watched_raw = datetime.fromisoformat(watched_at.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return _deny("invalid_watched_at")
+        elif isinstance(watched_at, datetime):
+            watched_raw = watched_at
+        else:
+            return _deny("invalid_watched_at")
+        if watched_raw.tzinfo is None:
+            return _deny("invalid_watched_at")
+        observed_at = watched_raw.astimezone(timezone.utc)
+        now_dt = datetime.fromtimestamp(self._now, timezone.utc)
+        if observed_at > now_dt + timedelta(seconds=300):
+            return _deny("watched_at_in_future")
+        if observed_at.year < 2000:
+            return _deny("invalid_watched_at")
+
+        identity = [extension_id, receipt["user_id"], receipt["role_id"], receipt["window_id"]]
+        activity_id = "video-watch-" + _digest([*identity, "video-watch", clean_watch_id])[:52]
+        receipt_id = "video-watch-done-" + _digest([activity_id, "completed"])[:48]
+        marker = _digest([clean_ref, clean_title, observed_at.isoformat(), clean_evidence])
+        key = (receipt["user_id"], receipt["role_id"], receipt["window_id"], clean_watch_id)
+        existing = self._video_watches.get(key)
+        if existing is not None:
+            if existing["marker"] != marker or existing["observed_at"] != observed_at.isoformat():
+                return _watch_result(
+                    ok=False, status="conflict", recorded=False, duplicate=False, ingested=False,
+                    activity_id=activity_id, receipt_id=receipt_id, error="activity_conflict",
+                )
+            return _watch_result(
+                ok=True, status="duplicate", recorded=False, duplicate=True, ingested=True,
+                activity_id=activity_id, receipt_id=receipt_id,
+            )
+        self._video_watches[key] = {
+            "extension_id": extension_id, "watch_id": clean_watch_id,
+            "video_ref": clean_ref, "title": clean_title, "summary": clean_summary,
+            "reflection": clean_reflection, "evidence": clean_evidence,
+            "observed_at": observed_at.isoformat(), "marker": marker,
+            "activity_id": activity_id, "receipt_id": receipt_id,
+        }
+        return _watch_result(
+            ok=True, status="recorded", recorded=True, duplicate=False, ingested=True,
+            activity_id=activity_id, receipt_id=receipt_id,
+        )
+
+    @property
+    def recorded_watches(self) -> list[dict]:
+        return [dict(item) for item in self._video_watches.values()]
+
+    # ── F2：routine.register / unregister_routine / list_routines ──────────────
+
+    @staticmethod
+    def _routine_text(value: Any, *, label: str, limit: int, required: bool = False) -> str:
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValueError(f"{label} must be a string")
+        cleaned = " ".join(value.replace("\x00", " ").split())
+        if required and not cleaned:
+            raise ValueError(f"{label} is required")
+        if len(cleaned) > limit:
+            raise ValueError(f"{label} exceeds {limit} characters")
+        return cleaned
+
+    @staticmethod
+    def _routine_minutes(value: Any, *, label: str, default: int) -> int:
+        if value is None:
+            return int(default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{label} must be an integer")
+        if not 1 <= value <= 240:
+            raise ValueError(f"{label} must be between 1 and 240 minutes")
+        return int(value)
+
+    def _routine_live(self, routine: dict) -> bool:
+        if self._closed or self._stopped:
+            return False
+        reg, _err = self.authenticate(
+            routine["extension_id"], extension_token=routine["extension_token"],
+        )
+        if reg is None or reg.token != routine["extension_token"]:
+            return False
+        return self._check_is_active(routine.get("is_active"))
+
+    def _routine_ready(self, routine: dict) -> bool:
+        return self._routine_live(routine) and self._check_is_active(routine.get("is_available"))
+
+    def register_routine(self, routine_id: str, *, extension_id: str = "",
+                         extension_token: str = "", title: str = "", detail: str = "",
+                         presence: str = "", description: str = "", min_minutes=None,
+                         max_minutes=None, runner=None, executor=None, is_available=None,
+                         available=None, is_active=None) -> str:
+        self.call_log.append("register_routine")
+        if self._stopped:
+            raise ValueError("extension host is stopped")
+        entry, auth_err = self._validate_caller(extension_id, extension_token, "routine.register")
+        if entry is None:
+            self._raise_cep_v2_error(auth_err)
+        if runner is None:
+            runner = executor
+        if is_available is None:
+            is_available = available
+        if not isinstance(routine_id, str):
+            raise ValueError("routine_id must be a string")
+        clean_id = routine_id.strip()
+        if not re.fullmatch(r"^[a-z][a-z0-9_.-]{0,47}$", clean_id):
+            raise ValueError("routine_id must match ^[a-z][a-z0-9_.-]{0,47}$")
+        if clean_id in {"reading", "writing", "phone"}:
+            raise ValueError("routine_id is reserved by a built-in routine")
+        if not callable(runner):
+            raise ValueError("runner must be callable")
+        if is_active is not None and not callable(is_active):
+            raise ValueError("is_active must be callable or None")
+        if is_available is not None and not callable(is_available):
+            raise ValueError("is_available must be callable or None")
+        clean_title = self._routine_text(title, label="title", limit=80, required=True)
+        clean_detail = self._routine_text(detail, label="detail", limit=500)
+        clean_description = self._routine_text(description, label="description", limit=240)
+        clean_presence = self._routine_text(presence, label="presence", limit=8)
+        clean_min = self._routine_minutes(min_minutes, label="min_minutes", default=5)
+        clean_max = self._routine_minutes(max_minutes, label="max_minutes", default=60)
+        if clean_min > clean_max:
+            raise ValueError("min_minutes must not exceed max_minutes")
+        previous_owner = self._routine_owners.get(clean_id)
+        if previous_owner is not None and previous_owner != entry.extension_id:
+            raise PermissionError("routine_id_conflict")
+        existing = self._routines.get(clean_id)
+        if existing is not None and self._routine_live(existing):
+            raise ValueError("routine_already_registered")
+        token = f"rou:{clean_id}:{uuid4().hex}"
+        self._routines[clean_id] = {
+            "routine_id": clean_id, "token": token, "extension_id": entry.extension_id,
+            "extension_token": str(extension_token),
+            "title": clean_title, "detail": clean_detail, "presence": clean_presence,
+            "description": clean_description, "min_minutes": clean_min,
+            "max_minutes": clean_max, "runner": runner, "is_available": is_available,
+            "is_active": is_active,
+        }
+        self._routine_owners[clean_id] = entry.extension_id
+        return token
+
+    def unregister_routine(self, token_or_id: str, *, extension_id: str = "",
+                           extension_token: str = "") -> bool:
+        self.call_log.append("unregister_routine")
+        if not isinstance(token_or_id, str) or not token_or_id.strip() or self._closed:
+            return False
+        raw = token_or_id.strip()
+        for rid, routine in tuple(self._routines.items()):
+            if raw.isascii() and hmac.compare_digest(routine["token"], raw):
+                if extension_id and extension_id.strip() != routine["extension_id"]:
+                    raise PermissionError("routine_not_owned")
+                self._routines.pop(rid, None)
+                return True
+        routine = self._routines.get(raw.lower())
+        if routine is None:
+            return False
+        if not extension_id or not extension_token:
+            raise PermissionError("extension_credential_required")
+        reg, _err = self.authenticate(extension_id, extension_token=extension_token)
+        if reg is None:
+            raise PermissionError("extension_credential_mismatch")
+        if reg.extension_id != routine["extension_id"]:
+            raise PermissionError("routine_not_owned")
+        self._routines.pop(routine["routine_id"], None)
+        return True
+
+    def list_routines(self) -> list[dict]:
+        if self._stopped or self._closed:
+            return []
+        result = []
+        for entry in sorted(self._routines.values(), key=lambda item: item["routine_id"]):
+            if not self._routine_live(entry):
+                continue
+            result.append({
+                "routine_id": entry["routine_id"], "extension_id": entry["extension_id"],
+                "title": entry["title"], "detail": entry["detail"],
+                "presence": entry["presence"], "description": entry["description"],
+                "min_minutes": entry["min_minutes"], "max_minutes": entry["max_minutes"],
+                "is_available": self._check_is_active(entry.get("is_available")),
+                "active": True,
+            })
+        return result
+
+    async def invoke_routine(self, request: dict) -> Any:
+        """测试辅助：按宿主派发契约检查存活/可用后调用 runner（不模拟窗口级 routine.execute）。"""
+        routine = self._routines.get(str(request.get("routine_id") or ""))
+        if routine is None or not self._routine_live(routine):
+            return {"status": "routine_unavailable"}
+        if not self._check_is_active(routine.get("is_available")):
+            return {"status": "routine_unavailable"}
+        result = routine["runner"](request)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
