@@ -658,16 +658,48 @@ class BilibiliAPIMixin:
             pass
         return ""
 
-    async def _get_video_info(self, oid):
+    async def _get_video_info(self, video_id):
+        """按 aid / av号 / BV号 取视频详情，一次请求取齐并带上 oid。
+
+        旧实现只收 aid，调用方得先 ``_get_video_oid`` 再取详情（同一份 view 数据
+        打两次接口）；返回值也没有 oid，后续热评/联合上下文还要再解析一遍。
+        """
+        if video_id is None or isinstance(video_id, bool):
+            return None
+        params = None
+        requested_oid = None
+        if isinstance(video_id, int):
+            requested_oid = video_id
+            params = {"aid": requested_oid}
+        else:
+            text = str(video_id).strip()
+            if not text:
+                return None
+            lowered = text.lower()
+            if lowered.startswith("av") and text[2:].isdigit():
+                requested_oid = int(text[2:])
+                params = {"aid": requested_oid}
+            elif text.isdigit():
+                requested_oid = int(text)
+                params = {"aid": requested_oid}
+            elif text.startswith("BV") and len(text) >= 10:
+                params = {"bvid": text}
+            else:
+                return None
         try:
-            d, _ = await self._http_get("https://api.bilibili.com/x/web-interface/view", params={"aid": oid})
-            if d["code"] == 0:
-                v = d["data"]
+            d, _ = await self._http_get("https://api.bilibili.com/x/web-interface/view", params=params)
+            if isinstance(d, dict) and d.get("code") == 0:
+                v = d.get("data") or {}
+                oid = v.get("aid") or requested_oid
+                try:
+                    oid = int(oid)
+                except (TypeError, ValueError):
+                    oid = requested_oid
                 return {
                     "bvid": v.get("bvid", ""), "title": v.get("title", ""), "desc": v.get("desc", ""),
                     "owner_name": v.get("owner", {}).get("name", ""), "owner_mid": v.get("owner", {}).get("mid", ""),
                     "tname": v.get("tname", ""), "duration": v.get("duration", 0), "pic": v.get("pic", ""),
-                    "cid": v.get("cid", 0),
+                    "cid": v.get("cid", 0), "oid": oid,
                 }
         except Exception as e:
             logger.error(f"[BiliBot] 获取视频信息失败：{e}")
