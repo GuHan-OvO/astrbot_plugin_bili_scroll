@@ -129,6 +129,7 @@ class VideoRecallTests(unittest.IsolatedAsyncioTestCase):
         bot = Bot()
         bot.files[config.EXTERNAL_MEMORY_FILE] = {BV: {
             "description": "旧分析榫卯结构", "score": 7.8, "review": "讲解很细",
+            "analysis_basis": "video_media", "content_analyzed": True,
             "watched_at": (datetime.now() - timedelta(days=20)).strftime("%Y-%m-%d %H:%M"),
         }}
         result = await bot._watch_video_and_save_memory(BV)
@@ -246,7 +247,7 @@ class PostingAndRatingTests(unittest.IsolatedAsyncioTestCase):
         bot._owner_recommendation_context = AsyncMock(return_value="")
         bot._lifecycle_preference_items = lambda: []
         bot._llm_call = AsyncMock(return_value=None)
-        await ProactiveMixin._evaluate_video(bot, {"title": "木工"}, "具体内容")
+        await ProactiveMixin._evaluate_video(bot, {"title": "木工", "analysis_basis": "video_media"}, "具体内容")
         prompt = bot._llm_call.call_args.args[0]
         self.assertNotIn("大部分视频应该落在5-7分", prompt)
         self.assertIn("具体亮点或问题", prompt)

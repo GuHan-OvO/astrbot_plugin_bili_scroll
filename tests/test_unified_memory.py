@@ -429,6 +429,9 @@ class UnifiedMemoryTests(unittest.IsolatedAsyncioTestCase):
                 "bvid": f"BV{index:010d}",
                 "title": f"视频{index}",
                 "time": "2026-01-01 12:00",
+                "analysis_basis": "video_media",
+                "content_analyzed": True,
+                "content_summary": f"视频{index}的具体内容摘要",
             }
             for index in range(205)
         ]
@@ -461,6 +464,8 @@ class UnifiedMemoryTests(unittest.IsolatedAsyncioTestCase):
                 "video_title": "守塔人",
                 "owner_mid": "100",
                 "owner_name": "测试UP",
+                "analysis_basis": "video_media",
+                "content_analyzed": True,
                 "score": 8.6,
                 "score_reason": "喜欢克制叙事",
                 "preference_signals": [{

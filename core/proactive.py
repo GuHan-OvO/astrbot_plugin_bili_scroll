@@ -27,6 +27,12 @@ from .pc_bridge import share_via_pc
 from .dedup import dedupe_by_bvid, dedupe_similar_titles
 from .watch_log import append_watch_entry, update_watch_entry
 from .request_context import inject_temp_context
+from .evidence import has_watchable_evidence
+from .identity import (
+    new_attempt_id, new_request_id, new_watch_id, normalize_part,
+    watch_account_from_plugin,
+)
+from .intent import detect_refusal
 from .security.redact import wrap_untrusted
 from .content_protocol import (
     ContentProtocolError, PROACTIVE_COMMENT_SCHEMA_PROMPT,
@@ -141,6 +147,60 @@ class ProactiveMixin:
                 logger.info(f"[BiliBot] ♻️ 观看未完成，已退回当天额度：{bvid}（{reason}）")
         except Exception as exc:
             logger.warning(f"[BiliBot] 退回额度失败 {bvid}: {exc}")
+
+    def _persist_watch_content_cache(
+        self, bvid, video, analysis_info, video_description, evidence_basis,
+        watch_id, attempt_id, evaluation=None,
+    ):
+        """把已取得的真实内容依据写进视频缓存（供记忆读取与补评复用，不重下）。
+
+        评价失败时也保存内容（score=None, evaluation_status=failed），补评只用
+        这份依据重新评价；没有正向证据（metadata/legacy）时不写内容缓存。
+        """
+        try:
+            vc = self._load_json(VIDEO_MEMORY_FILE, {})
+            if not isinstance(vc, dict):
+                vc = {}
+            entry = {
+                "bvid": bvid,
+                "title": analysis_info.get("title", video.get("title", "")),
+                "desc": str(analysis_info.get("desc", video.get("desc", "")) or "")[:200],
+                "owner_name": analysis_info.get("up_name", video.get("up_name", "")),
+                "owner_mid": str(analysis_info.get("up_mid", video.get("up_mid", ""))),
+                "tname": analysis_info.get("tname", ""),
+                "analysis": video_description,
+                "summary": self._clip_media_text(video_description, 220),
+                "timeline": str(analysis_info.get("_timeline") or ""),
+                "timeline_source": str(analysis_info.get("_timeline_source") or ""),
+                "subtitle_chars": int(analysis_info.get("_subtitle_chars") or 0),
+                "analysis_basis": evidence_basis,
+                "content_analyzed": True,
+                "record_kind": "watch_content",
+                "watch_id": watch_id,
+                "last_attempt_id": attempt_id,
+                "source": "proactive_watch",
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "evaluation_status": "ok" if evaluation is not None else "failed",
+            }
+            if evaluation is not None:
+                try:
+                    score = round(max(1.0, min(10.0, float(evaluation.get("score", 5)))), 1)
+                except (TypeError, ValueError):
+                    score = 5.0
+                entry.update({
+                    "score": score,
+                    "score_reason": str(evaluation.get("score_reason") or ""),
+                    "mood": evaluation.get("mood", "平静"),
+                    "review": self._clip_media_text(evaluation.get("review", ""), 120),
+                    "preference_signals": list(evaluation.get("preference_signals") or []),
+                    "search_keywords": list(evaluation.get("search_keywords") or []),
+                })
+            else:
+                entry["score"] = None
+            vc[bvid] = entry
+            self._save_json(VIDEO_MEMORY_FILE, vc)
+        except Exception as exc:
+            logger.debug(f"[BiliBot] 写入视频内容缓存失败: {exc}")
 
     def _proactive_score_threshold(self, key, default):
         """Read an administrator-controlled action threshold in the 0-10 range."""
@@ -1369,8 +1429,15 @@ UP主：{video.get('up_name', '')}
 
     async def _evaluate_video_inner(self, video_info, video_description):
         video_info.pop("_evaluation_diagnostic", None)
-        if video_info.get("analysis_basis") in {"metadata", "seen_only"}:
-            reason = "只有标题/简介，未取得可靠字幕或画面" if video_info.get("analysis_basis") == "metadata" else "仅剩旧观看痕迹，未重新观看，不生成新评分"
+        basis = str(video_info.get("analysis_basis") or "").strip().lower()
+        if not has_watchable_evidence({**video_info, "content_summary": video_description}):
+            if basis == "seen_only":
+                reason = "仅剩旧观看痕迹，未重新观看，不生成新评分"
+            elif basis in {"subtitles", "video_media"}:
+                reason = "内容摘要为空或只有痕迹，未取得可靠字幕或画面依据，不生成新评分"
+            else:
+                # 无标签 legacy / 仅标题简介一律拦下：没有正向内容证据不评分、不互动。
+                reason = "只有标题/简介或旧的无标签摘要，未取得可靠字幕或画面"
             evaluation_failure(video_info, "content", reason, self.config)
             logger.info(f"[BiliBot] 暂不评分: {reason}")
             return None
@@ -1756,6 +1823,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         msg = event.message_str or ""
         if not msg.strip() or not self._has_cookie():
             return
+        if detect_refusal(msg):
+            return
         if not await self._should_trigger_proactive_from_text(msg):
             return
         sender_name = event.get_sender_name() or "用户"
@@ -1903,11 +1972,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             logger.warning(f"[BiliBot] 看视频被拦后的提示发送失败: {exc}")
 
     # ── 主流程 ──
-    async def _run_proactive(self, max_watch=None, max_comment=None, notify_umo=""):
+    async def _run_proactive(self, max_watch=None, max_comment=None, notify_umo="", request_id=""):
+        request_id = str(request_id or "").strip() or new_request_id("proactive")
         if hasattr(self, "_set_cross_platform_activity"):
             self._set_cross_platform_activity("proactive", "正在挑选视频")
         try:
-            skipped = await self._run_proactive_inner(max_watch=max_watch, max_comment=max_comment)
+            skipped = await self._run_proactive_inner(
+                max_watch=max_watch, max_comment=max_comment, request_id=request_id
+            )
             if skipped:
                 await self._notify_proactive_skipped(notify_umo, skipped)
         except asyncio.CancelledError:
@@ -1918,7 +1990,9 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             if hasattr(self, "_clear_cross_platform_activity"):
                 self._clear_cross_platform_activity("proactive")
 
-    async def _run_proactive_inner(self, max_watch=None, max_comment=None):
+    async def _run_proactive_inner(self, max_watch=None, max_comment=None, request_id=""):
+        request_id = str(request_id or "").strip() or new_request_id("proactive")
+        account = watch_account_from_plugin(self)
         # 顺手看一眼登录态（节流 6 小时）：SESSDATA 静默过期后的表现是「什么视频都
         # 拿不到」，会被记成内容断点，排查方向全错。失败不影响本次刷视频。
         try:
@@ -2143,6 +2217,9 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             )
             if not watch_reservation.success:
                 continue
+            part_no = normalize_part(video.get("part", 1))
+            watch_id = new_watch_id(account=account, bvid=bvid, part=part_no)
+            attempt_id = new_attempt_id(watch_id, "watch")
             if hasattr(self, "_set_cross_platform_activity"):
                 self._set_cross_platform_activity("proactive", "正在分析视频", title=video.get("title", ""), up_name=video.get("up_name", ""))
             source_note = {"fav": "收藏夹", "follow": "关注", "search": "搜索", "pool": "视频池"}.get(video.get("_source", ""), "候选")
@@ -2160,6 +2237,11 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 } if vi else {"bvid": bvid}),
             }
             analysis_info["_depth_source"] = "proactive"
+            analysis_info.update({
+                "account": account, "part": part_no,
+                "watch_id": watch_id, "attempt_id": attempt_id,
+                "request_id": request_id,
+            })
             video_description = await self._analyze_video_with_vision(analysis_info)
             if _analysis_failed(analysis_info):
                 # 该函数自己吞掉异常并返回兜底串，只能用诊断标记判断（复查12）
@@ -2167,23 +2249,45 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 await self._refund_proactive_watch(bvid, "analysis_failed")
                 continue
             logger.info(f"[BiliBot] 📝 分析：{video_description[:60]}...")
-            # 分析完成即算“看过”；即使后续评价或互动失败，也不能在旧流水
-            # 超过 200 条后被再次当成新视频下载分析。
-            if analysis_info.get("analysis_basis") != "metadata":
+            evidence_basis = str(analysis_info.get("analysis_basis") or "legacy").strip().lower()
+            evidence = has_watchable_evidence({
+                "analysis_basis": evidence_basis,
+                "content_analyzed": evidence_basis not in {"metadata", "seen_only"},
+                "content_summary": video_description,
+            })
+            # 只有拿到有效字幕/画面摘要才算“看过”；仅标题、仅痕迹不算。
+            if evidence:
                 await self._mark_video_seen(
-                    bvid, analysis_info, source=video.get("_source", "proactive")
+                    bvid, analysis_info, source=video.get("_source", "proactive"),
+                    watch_id=watch_id,
                 )
             evaluation = await self._evaluate_video(analysis_info, video_description)
             if not evaluation:
                 logger.warning("[BiliBot] 评价失败，跳过互动")
                 await self._refund_proactive_watch(bvid, "evaluation_failed")
-                watch_log.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid, "title": video.get("title", ""), "up_name": video.get("up_name", ""), "score": 0, "mood": "未知", "comment": "评价失败", "review": "", "actions": [], "pic": (analysis_info.get("pic") or video.get("pic", "")), "tname": analysis_info.get("tname", ""), "source": video.get("_source", ""), "source_detail": video.get("_source_detail", ""), "manual": is_manual})
-                watch_log[-1]["evaluation_status"] = "failed"
-                watch_log[-1]["diagnostic"] = analysis_info.get("_evaluation_diagnostic", {})
-                watch_log[-1]["content_analyzed"] = analysis_info.get("analysis_basis") != "metadata"
-                watch_log[-1]["analysis_basis"] = analysis_info.get("analysis_basis", "legacy")
-                watch_log[-1]["discovery_mode"] = "explore" if video.get("_exploration") else "interest"
-                watch_log = append_watch_entry(self, watch_log.pop())
+                failure_entry = {
+                    "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid,
+                    "title": video.get("title", ""), "up_name": video.get("up_name", ""),
+                    "score": 0, "mood": "未知", "comment": "评价失败", "review": "",
+                    "actions": [], "pic": (analysis_info.get("pic") or video.get("pic", "")),
+                    "tname": analysis_info.get("tname", ""), "source": video.get("_source", ""),
+                    "source_detail": video.get("_source_detail", ""), "manual": is_manual,
+                    "watch_id": watch_id, "attempt_id": attempt_id, "request_id": request_id,
+                    "account": account, "part": part_no,
+                    "evaluation_status": "failed",
+                    "diagnostic": analysis_info.get("_evaluation_diagnostic", {}),
+                    "content_analyzed": evidence,
+                    "analysis_basis": evidence_basis,
+                    "content_summary": self._clip_media_text(video_description, 360) if evidence else "",
+                    "discovery_mode": "explore" if video.get("_exploration") else "interest",
+                }
+                append_watch_entry(self, failure_entry)
+                if evidence:
+                    # 评价失败但内容已取得：把内容依据留在缓存里，补评可复用，不必重下。
+                    self._persist_watch_content_cache(
+                        bvid, video, analysis_info, video_description, evidence_basis,
+                        watch_id, attempt_id,
+                    )
                 watched_bvids.add(bvid)
                 watch_count += 1
                 continue
@@ -2201,11 +2305,19 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             logger.info(f"[BiliBot] ⭐ 评分：{score}/10 | 心情：{mood} | 短评：{comment}")
             actions = []
             interaction_failed = False
+            posted_comment = ""
+            comment_rpid = 0
+            comment_status = "not_attempted"
             # 先落账再互动：互动段若抛未捕获异常，至少「看过什么 + 分数 + 感想」已经写进
             # watch_log，用户不会完全看不到这一轮发生了什么。互动结果在下面补回同一条。
             log_entry = {
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "bvid": bvid,
+                "watch_id": watch_id,
+                "attempt_id": attempt_id,
+                "request_id": request_id,
+                "account": account,
+                "part": part_no,
                 "title": video.get("title", ""),
                 "up_name": video.get("up_name", ""),
                 "up_mid": str(video.get("up_mid", "")),
@@ -2224,7 +2336,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 "discovery_mode": "explore" if video.get("_exploration") else "interest",
                 "recommend_reason": evaluation.get("recommend_reason", ""),
                 "content_summary": self._clip_media_text(video_description, 360),
-                "analysis_basis": analysis_info.get("analysis_basis", "legacy"),
+                "analysis_basis": evidence_basis,
+                "content_analyzed": evidence,
                 "actions": [],
             }
             watch_log = append_watch_entry(self, log_entry)
@@ -2239,7 +2352,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 elif score >= self._proactive_score_threshold("PROACTIVE_LIKE_MIN_SCORE", 6) and self.config.get("PROACTIVE_LIKE", True):
                     if (
                         await self._execute_proactive_action(
-                            f"proactive_like:{bvid}",
+                            f"proactive_like:{watch_id}",
                             "like",
                             bvid,
                             lambda: self._like_video(oid),
@@ -2259,7 +2372,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     if not interaction_failed and score >= self._proactive_score_threshold("PROACTIVE_COIN_MIN_SCORE", 8) and self.config.get("PROACTIVE_COIN", False):
                         if (
                             await self._execute_proactive_action(
-                                f"proactive_coin:{bvid}",
+                                f"proactive_coin:{watch_id}",
                                 "coin",
                                 bvid,
                                 lambda: self._coin_video(oid),
@@ -2270,7 +2383,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     if not interaction_failed and score >= self._proactive_score_threshold("PROACTIVE_FAV_MIN_SCORE", 8) and self.config.get("PROACTIVE_FAV", True):
                         if (
                             await self._execute_proactive_action(
-                                f"proactive_favorite:{bvid}",
+                                f"proactive_favorite:{watch_id}",
                                 "favorite",
                                 bvid,
                                 lambda: self._fav_video(oid),
@@ -2280,16 +2393,25 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             logger.info("[BiliBot] ⭐ 收藏成功")
                     if not interaction_failed and per_video_comment and score >= self._proactive_score_threshold("PROACTIVE_COMMENT_MIN_SCORE", 7) and comment_count < daily_comment_limit and self.config.get("PROACTIVE_COMMENT", True):
                         proactive_comment = await self._generate_proactive_comment(analysis_info, video_description)
-                        if proactive_comment and (
-                            await self._execute_proactive_action(
-                                f"proactive_comment:{bvid}",
+                        comment_outcome = None
+                        if proactive_comment:
+                            comment_outcome = await self._execute_proactive_action(
+                                f"proactive_comment:{watch_id}",
                                 "proactive_comment",
                                 bvid,
                                 lambda: self._send_comment(oid, proactive_comment),
                             )
-                        ).success:
+                        if comment_outcome is not None and comment_outcome.success:
                             actions.append("💬评论")
                             comment_count += 1
+                            posted_comment = str(proactive_comment)
+                            comment_status = "accepted"
+                            value = comment_outcome.value
+                            comment_rpid = (
+                                int(value)
+                                if isinstance(value, int) and not isinstance(value, bool)
+                                else 0
+                            )
                             logger.info(f"[BiliBot] 💬 评论成功：{proactive_comment}")
                             commented_videos.add(bvid)
                             commented_videos |= set(self._load_json(COMMENTED_FILE, []))
@@ -2297,6 +2419,10 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             pl = self._load_json(PROACTIVE_LOG_FILE, [])
                             pl.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid, "title": video.get("title", ""), "comment": proactive_comment})
                             self._save_json(PROACTIVE_LOG_FILE, pl[-100:])
+                        elif comment_outcome is not None:
+                            comment_status = (
+                                "unknown" if str(comment_outcome.state) == "unknown" else "failed"
+                            )
                     if owner_recommend_ready:
                         on = self.config.get("OWNER_NAME", "") or "主人"
                         owner_mid = str(self.config.get("OWNER_MID", "") or "").strip()
@@ -2361,7 +2487,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                                     )
                                     if (
                                         await self._execute_proactive_action(
-                                            f"proactive_owner_private:{bvid}",
+                                            f"proactive_owner_private:{watch_id}",
                                             "proactive_owner_recommend",
                                             owner_mid,
                                             lambda: self._send_bili_private_message(
@@ -2392,7 +2518,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                                         )
                                     if (
                                         await self._execute_proactive_action(
-                                            f"proactive_owner_comment:{bvid}",
+                                            f"proactive_owner_comment:{watch_id}",
                                             "proactive_owner_recommend",
                                             bvid,
                                             lambda: self._send_comment(
@@ -2410,7 +2536,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             if delivery in {"qq_private", "bili_private_and_qq", "all"}:
                                 if (
                                     await self._execute_proactive_action(
-                                        f"proactive_owner_qq:{bvid}",
+                                            f"proactive_owner_qq:{watch_id}",
                                         "proactive_owner_recommend",
                                         bvid,
                                         lambda: self._send_owner_recommend_qq(rec_text, bvid),
@@ -2449,49 +2575,19 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 if any(self._is_owner_recommend_action(action) for action in actions)
                 else ""
             )
-            # 基础记录已在互动前落盘，这里只把互动结果补回去。
-            # 若那一步没写成（异常/文件不可写），退回整条追加，至少保证留一条。
-            if (
-                watch_log
-                and isinstance(watch_log[-1], dict)
-                and str(watch_log[-1].get("bvid")) == str(bvid)
-            ):
-                watch_log[-1].update(actions=actions, recommended_at=recommended_at)
-                if not update_watch_entry(
-                    self,
-                    watch_log[-1].get("bvid", ""),
-                    {"actions": actions, "recommended_at": recommended_at},
-                ):
-                    append_watch_entry(self, watch_log[-1])
-            else:
-                watch_log = self._append_json_list(
-                    WATCH_LOG_FILE,
-                    {
-                        "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                        "bvid": bvid,
-                        "title": video.get("title", ""),
-                        "up_name": video.get("up_name", ""),
-                        "up_mid": str(video.get("up_mid", "")),
-                        "score": score,
-                        "score_reason": score_reason,
-                        "mood": mood,
-                        "comment": comment,
-                        "review": review,
-                        "preference_signals": preference_signals,
-                        "search_keywords": search_keywords,
-                        "pic": (analysis_info.get("pic") or video.get("pic", "")),
-                        "tname": evaluation.get("partition") or analysis_info.get("tname", ""),
-                        "source": video.get("_source", ""),
-                        "source_detail": video.get("_source_detail", ""),
-                        "manual": is_manual,
-                        "discovery_mode": "explore" if video.get("_exploration") else "interest",
-                        "recommend_reason": evaluation.get("recommend_reason", ""),
-                        "content_summary": self._clip_media_text(video_description, 360),
-                        "analysis_basis": analysis_info.get("analysis_basis", "legacy"),
-                        "actions": actions,
-                        "recommended_at": recommended_at,
-                    },
-                )
+            # 基础记录已在互动前落盘，这里只按 watch_id 精确补回互动结果；
+            # 不再看「列表最后一条」猜是哪次观看，避免同 BV 并发/归档时改错人。
+            receipt_patch = {
+                "actions": actions,
+                "recommended_at": recommended_at,
+                "posted_comment": posted_comment,
+                "comment_rpid": comment_rpid,
+                "comment_status": comment_status,
+            }
+            if not update_watch_entry(self, bvid, receipt_patch, watch_id=watch_id):
+                fallback_entry = dict(log_entry)
+                fallback_entry.update(receipt_patch)
+                append_watch_entry(self, fallback_entry)
             recommended_by_private_message = "✉️私信推荐给主人" in actions
             recommended_by_comment = any(
                 action in {"📢推荐给主人", "📢评论区推荐给主人"}
@@ -2524,13 +2620,15 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     channels.append("视频评论区@对方")
                 memory_text += f" | 觉得不错，已通过{'、'.join(channels)}分享给{on}"
             if self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True):
-                await self._save_self_memory_record("proactive_watch", self._clip_media_text(memory_text, 520), memory_type="video", extra={"bvid": bvid, "owner_mid": str(video.get("up_mid", "")), "owner_name": video.get("up_name", ""), "video_title": video.get("title", ""), "tname": evaluation.get("partition") or analysis_info.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords, "frame_stats": analysis_info.get("_frame_stats") or {}, "timeline_source": analysis_info.get("_timeline_source") or "", "subtitle_chars": int(analysis_info.get("_subtitle_chars") or 0), "timeline_chars": len(str(analysis_info.get("_timeline") or ""))})
+                await self._save_self_memory_record("proactive_watch", self._clip_media_text(memory_text, 520), memory_type="video", extra={"bvid": bvid, "watch_id": watch_id, "analysis_basis": evidence_basis, "content_analyzed": True, "owner_mid": str(video.get("up_mid", "")), "owner_name": video.get("up_name", ""), "video_title": video.get("title", ""), "tname": evaluation.get("partition") or analysis_info.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords, "frame_stats": analysis_info.get("_frame_stats") or {}, "timeline_source": analysis_info.get("_timeline_source") or "", "subtitle_chars": int(analysis_info.get("_subtitle_chars") or 0), "timeline_chars": len(str(analysis_info.get("_timeline") or ""))})
             if bvid not in external_memory:
-                external_memory[bvid] = {"title": video.get("title", ""), "up_name": video.get("up_name", ""), "up_mid": str(video.get("up_mid", "")), "description": self._clip_media_text(video_description, 220), "score": score, "score_reason": score_reason, "mood": mood, "review": self._clip_media_text(review, 120), "preference_signals": preference_signals, "search_keywords": search_keywords, "watched_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "comments": []}
+                external_memory[bvid] = {"title": video.get("title", ""), "up_name": video.get("up_name", ""), "up_mid": str(video.get("up_mid", "")), "description": self._clip_media_text(video_description, 220), "analysis_basis": evidence_basis, "content_analyzed": True, "record_kind": "watch_content", "watch_id": watch_id, "score": score, "score_reason": score_reason, "mood": mood, "review": self._clip_media_text(review, 120), "preference_signals": preference_signals, "search_keywords": search_keywords, "watched_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "comments": []}
                 self._save_json(EXTERNAL_MEMORY_FILE, external_memory)
             # 写入与评论回复共用的视频分析缓存，避免同一视频被重复下载分析
             try:
                 vc = self._load_json(VIDEO_MEMORY_FILE, {})
+                if not isinstance(vc, dict):
+                    vc = {}
                 vc[bvid] = {
                     "bvid": bvid,
                     "title": analysis_info.get("title", video.get("title", "")),
@@ -2539,8 +2637,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     "owner_mid": str(analysis_info.get("up_mid", video.get("up_mid", ""))),
                     "tname": analysis_info.get("tname", ""),
                     "analysis": video_description,
-                    "analysis_basis": analysis_info.get("analysis_basis", "legacy"),
-                    "content_analyzed": analysis_info.get("analysis_basis") != "metadata",
+                    "analysis_basis": evidence_basis,
+                    "content_analyzed": True,
+                    "record_kind": "watch_content",
+                    "watch_id": watch_id,
+                    "last_attempt_id": attempt_id,
+                    "evaluation_status": "ok",
                     "summary": self._clip_media_text(video_description, 220),
                     "score": score,
                     "score_reason": score_reason,
@@ -2650,6 +2752,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         return saved
 
     async def _run_special_follow_inner(self):
+        request_id = new_request_id("special_follow")
+        account = watch_account_from_plugin(self)
         special_mids = self.config.get("PROACTIVE_FOLLOW_UIDS", [])
         if not special_mids:
             logger.info("[BiliBot] 特别关注列表为空，跳过")
@@ -2687,6 +2791,9 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             )
             if not watch_reservation.success:
                 continue
+            part_no = normalize_part(video.get("part", 1))
+            watch_id = new_watch_id(account=account, bvid=bvid, part=part_no)
+            attempt_id = new_attempt_id(watch_id, "watch")
             logger.info(f"[BiliBot] ⭐ 特关看视频：{video.get('up_name', '')} - {video['title']}")
             oid = video.get("oid") or await self._get_video_oid(bvid) or 0
             vi = await self._get_video_info(oid) if oid else None
@@ -2701,6 +2808,11 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 } if vi else {"bvid": bvid}),
             }
             analysis_info["_depth_source"] = "proactive"
+            analysis_info.update({
+                "account": account, "part": part_no,
+                "watch_id": watch_id, "attempt_id": attempt_id,
+                "request_id": request_id,
+            })
 
             video_description = await self._analyze_video_with_vision(analysis_info)
             if _analysis_failed(analysis_info):
@@ -2709,27 +2821,40 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 await self._refund_proactive_watch(bvid, "analysis_failed")
                 continue
             logger.info(f"[BiliBot] ⭐ 分析：{video_description[:60]}...")
-            if analysis_info.get("analysis_basis") != "metadata":
+            evidence_basis = str(analysis_info.get("analysis_basis") or "legacy").strip().lower()
+            evidence = has_watchable_evidence({
+                "analysis_basis": evidence_basis,
+                "content_analyzed": evidence_basis not in {"metadata", "seen_only"},
+                "content_summary": video_description,
+            })
+            if evidence:
                 await self._mark_video_seen(
-                    bvid, analysis_info, source="special_follow"
+                    bvid, analysis_info, source="special_follow", watch_id=watch_id
                 )
             evaluation = await self._evaluate_video(analysis_info, video_description)
 
             if not evaluation:
                 logger.warning("[BiliBot] ⭐ 评价失败，跳过互动")
                 await self._refund_proactive_watch(bvid, "evaluation_failed")
-                watch_log.append({
+                append_watch_entry(self, {
                     "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid,
+                    "watch_id": watch_id, "attempt_id": attempt_id,
+                    "request_id": request_id, "account": account, "part": part_no,
                     "title": video.get("title", ""), "up_name": video.get("up_name", ""),
                     "score": 0, "mood": "未知", "comment": "评价失败", "review": "",
                     "actions": [], "pic": (analysis_info.get("pic") or video.get("pic", "")), "tname": analysis_info.get("tname", ""),
                     "source": "special_follow",
                     "evaluation_status": "failed",
                     "diagnostic": analysis_info.get("_evaluation_diagnostic", {}),
-                    "content_analyzed": analysis_info.get("analysis_basis") != "metadata",
-                    "analysis_basis": analysis_info.get("analysis_basis", "legacy"),
+                    "content_analyzed": evidence,
+                    "analysis_basis": evidence_basis,
+                    "content_summary": self._clip_media_text(video_description, 360) if evidence else "",
                 })
-                watch_log = append_watch_entry(self, watch_log.pop())
+                if evidence:
+                    self._persist_watch_content_cache(
+                        bvid, video, analysis_info, video_description, evidence_basis,
+                        watch_id, attempt_id,
+                    )
                 watched_bvids.add(bvid)
                 watch_count += 1
                 continue
@@ -2748,6 +2873,9 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
 
             actions = []
             interaction_failed = False
+            posted_comment = ""
+            comment_rpid = 0
+            comment_status = "not_attempted"
             if oid:
                 cookie_ok, _ = await self.check_cookie()
                 if not cookie_ok:
@@ -2756,7 +2884,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 elif score >= self._proactive_score_threshold("PROACTIVE_LIKE_MIN_SCORE", 6) and self.config.get("PROACTIVE_LIKE", True):
                     if (
                         await self._execute_proactive_action(
-                            f"special_follow_like:{bvid}",
+                            f"special_follow_like:{watch_id}",
                             "like",
                             bvid,
                             lambda: self._like_video(oid),
@@ -2769,7 +2897,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     if score >= self._proactive_score_threshold("PROACTIVE_COIN_MIN_SCORE", 8) and self.config.get("PROACTIVE_COIN", False):
                         if (
                             await self._execute_proactive_action(
-                                f"special_follow_coin:{bvid}",
+                                f"special_follow_coin:{watch_id}",
                                 "coin",
                                 bvid,
                                 lambda: self._coin_video(oid),
@@ -2779,7 +2907,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     if score >= self._proactive_score_threshold("PROACTIVE_FAV_MIN_SCORE", 8) and self.config.get("PROACTIVE_FAV", True):
                         if (
                             await self._execute_proactive_action(
-                                f"special_follow_favorite:{bvid}",
+                                f"special_follow_favorite:{watch_id}",
                                 "favorite",
                                 bvid,
                                 lambda: self._fav_video(oid),
@@ -2788,16 +2916,25 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             actions.append("⭐收藏")
                     if per_video_comment and score >= self._proactive_score_threshold("PROACTIVE_COMMENT_MIN_SCORE", 7) and comment_count < daily_comment_limit and self.config.get("PROACTIVE_COMMENT", True):
                         proactive_comment = await self._generate_proactive_comment(analysis_info, video_description)
-                        if proactive_comment and (
-                            await self._execute_proactive_action(
-                                f"special_follow_comment:{bvid}",
+                        comment_outcome = None
+                        if proactive_comment:
+                            comment_outcome = await self._execute_proactive_action(
+                                f"special_follow_comment:{watch_id}",
                                 "proactive_comment",
                                 bvid,
                                 lambda: self._send_comment(oid, proactive_comment),
                             )
-                        ).success:
+                        if comment_outcome is not None and comment_outcome.success:
                             actions.append("💬评论")
                             comment_count += 1
+                            posted_comment = str(proactive_comment)
+                            comment_status = "accepted"
+                            value = comment_outcome.value
+                            comment_rpid = (
+                                int(value)
+                                if isinstance(value, int) and not isinstance(value, bool)
+                                else 0
+                            )
                             commented_videos.add(bvid)
                             commented_videos |= set(self._load_json(COMMENTED_FILE, []))
                             self._save_json(COMMENTED_FILE, list(commented_videos))
@@ -2810,9 +2947,15 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                                 "type": "special_follow",
                             })
                             self._save_json(PROACTIVE_LOG_FILE, pl[-100:])
+                        elif comment_outcome is not None:
+                            comment_status = (
+                                "unknown" if str(comment_outcome.state) == "unknown" else "failed"
+                            )
 
             log_entry = {
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid,
+                "watch_id": watch_id, "attempt_id": attempt_id,
+                "request_id": request_id, "account": account, "part": part_no,
                 "title": video.get("title", ""), "up_name": video.get("up_name", ""),
                 "up_mid": str(video.get("up_mid", "")), "score": score,
                 "score_reason": score_reason,
@@ -2821,9 +2964,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 "search_keywords": search_keywords,
                 "actions": actions, "pic": (analysis_info.get("pic") or video.get("pic", "")), "tname": evaluation.get("partition") or analysis_info.get("tname", ""),
                 "source": "special_follow",
+                "analysis_basis": evidence_basis, "content_analyzed": True,
+                "content_summary": self._clip_media_text(video_description, 360),
+                "posted_comment": posted_comment, "comment_rpid": comment_rpid,
+                "comment_status": comment_status,
             }
-            watch_log.append(log_entry)
-            watch_log = append_watch_entry(self, watch_log.pop())
+            append_watch_entry(self, log_entry)
 
             memory_text = (
                 f"[{log_entry['time']}] 特别关注看了视频《{video.get('title', '')}》"
@@ -2841,13 +2987,15 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             if self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True):
                 await self._save_self_memory_record(
                     "special_follow_watch", self._clip_media_text(memory_text, 520), memory_type="video",
-                    extra={"bvid": bvid, "owner_mid": str(video.get("up_mid", "")), "owner_name": video.get("up_name", ""), "video_title": video.get("title", ""), "tname": evaluation.get("partition") or analysis_info.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords},
+                    extra={"bvid": bvid, "watch_id": watch_id, "analysis_basis": evidence_basis, "content_analyzed": True, "owner_mid": str(video.get("up_mid", "")), "owner_name": video.get("up_name", ""), "video_title": video.get("title", ""), "tname": evaluation.get("partition") or analysis_info.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords},
                 )
 
             if bvid not in external_memory:
                 external_memory[bvid] = {
                     "title": video.get("title", ""), "up_name": video.get("up_name", ""),
                     "up_mid": str(video.get("up_mid", "")), "description": self._clip_media_text(video_description, 220),
+                    "analysis_basis": evidence_basis, "content_analyzed": True,
+                    "record_kind": "watch_content", "watch_id": watch_id,
                     "score": score, "score_reason": score_reason, "mood": mood, "review": self._clip_media_text(review, 120),
                     "preference_signals": preference_signals, "search_keywords": search_keywords,
                     "watched_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "comments": [],

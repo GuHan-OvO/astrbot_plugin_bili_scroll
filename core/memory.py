@@ -12,6 +12,7 @@ import json
 from datetime import datetime
 from .safe_logger import logger
 from .security import readable_scopes
+from .evidence import has_watchable_evidence, is_preview_record
 from .config import (
     MAX_SEMANTIC_RESULTS, MEMORY_FILE, MEMORY_SYNC_STATE_FILE, PERMANENT_MEMORY_FILE,
     THREAD_COMPRESS_THRESHOLD,
@@ -238,9 +239,9 @@ class MemoryMixin:
 
         def add(bvid, item=None, source="legacy"):
             data = item if isinstance(item, dict) else {}
-            if data.get("content_analyzed") is False or (
-                data.get("source") == "group_share" and not data.get("content_analyzed")
-            ):
+            # A1：旧数据导入只认正向内容证据（有效字幕/画面摘要）；预览卡、
+            # 仅标题/简介、无标签 legacy 摘要和仅痕迹账本不再算看过。
+            if not has_watchable_evidence(data):
                 return
             key = str(bvid or data.get("bvid") or "").strip()
             if len(key) < 4 or key[:2].lower() != "bv":
@@ -358,7 +359,7 @@ class MemoryMixin:
                      if item.get("bvid") == key), None)
 
     async def _mark_video_seen(
-        self, bvid, info=None, source="watch", *, increment=True
+        self, bvid, info=None, source="watch", *, increment=True, watch_id=None
     ):
         """Persist a watched BV before capped activity logs can forget it."""
         data = info if isinstance(info, dict) else {}
@@ -393,6 +394,8 @@ class MemoryMixin:
                 "tname": data.get("tname") or previous.get("tname", ""),
                 "source": source or previous.get("source", ""),
             }
+            if watch_id:
+                ledger[key]["last_watch_id"] = str(watch_id)
             self._save_json(SEEN_VIDEOS_FILE, ledger)
             layered = getattr(self, "layered_runtime", None)
             if layered is not None and layered.is_open:
@@ -644,6 +647,20 @@ class MemoryMixin:
             return True
         return self._normalize_memory_entry(memory).get("memory_type") in set(memory_types)
 
+    def _is_recallable_memory(self, memory):
+        """语义召回只读得到有正向证据的内容：预览卡、仅简介/仅痕迹不参与。"""
+        if not isinstance(memory, dict):
+            return False
+        rec = self._normalize_memory_entry(memory)
+        if is_preview_record(rec):
+            return False
+        mtype = str(rec.get("memory_type") or "").strip().lower()
+        if mtype in {"video_preview", "preview"}:
+            return False
+        if mtype == "video":
+            return has_watchable_evidence(rec)
+        return True
+
     @staticmethod
     def _reader_scope_for_channel(channel):
         return {
@@ -846,6 +863,7 @@ class MemoryMixin:
             if m.get("user_id") == str(user_id)
             and "embedding" in m
             and self._match_memory_type(m, memory_types or {"chat", "user_summary"})
+            and self._is_recallable_memory(m)
             and self._memory_visible_to(m, reader_scope, user_id)
         ]
         if not um:
@@ -875,7 +893,10 @@ class MemoryMixin:
             m for m in cands
             if self._memory_visible_to(m, reader_scope, str(user_id or ""))
         ]
-        cands = [self._normalize_memory_entry(m) for m in cands if self._match_memory_type(m, memory_types)]
+        cands = [
+            self._normalize_memory_entry(m) for m in cands
+            if self._match_memory_type(m, memory_types) and self._is_recallable_memory(m)
+        ]
         cands = [m for m in cands if "embedding" in m]
         if not cands:
             return []
@@ -1225,6 +1246,7 @@ class MemoryMixin:
             m for m in self._memory
             if "embedding" in m
             and (not current_oid_str or m.get("oid", "") != current_oid_str)
+            and self._is_recallable_memory(m)
             and self._memory_visible_to(m, reader_scope, user_id)
         ]
         if not cands:

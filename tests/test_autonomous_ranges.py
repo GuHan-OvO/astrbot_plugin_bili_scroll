@@ -146,11 +146,29 @@ class VideoProbe(VideoMixin):
         self.memory_writes = []
         self._memory = []
         self.seen = {}
+        self.watch_entries = []
+        self.external_memory = {}
 
     def _load_json(self, _path, default=None):
+        name = str(_path).replace("\\", "/").rsplit("/", 1)[-1]
+        if name == "watch_log.json":
+            return list(self.watch_entries) if self.watch_entries else default
+        if name == "external_memory.json":
+            return self.external_memory
+        if name == "seen_videos.json":
+            return {}
         return self.cache if isinstance(self.cache, dict) else default
 
     def _save_json(self, _path, value):
+        name = str(_path).replace("\\", "/").rsplit("/", 1)[-1]
+        if name == "watch_log.json":
+            self.watch_entries = value
+            return
+        if name == "external_memory.json":
+            self.external_memory = value
+            return
+        if name == "seen_videos.json":
+            return
         self.cache = value
 
     async def _get_video_oid(self, _bvid):
@@ -174,6 +192,7 @@ class VideoProbe(VideoMixin):
 
     async def _analyze_video_with_vision(self, _info):
         self.analysis_calls += 1
+        _info["analysis_basis"] = "video_media"
         return "重新分析后的正确内容"
 
     async def _evaluate_video(self, _info, _description):
@@ -191,7 +210,7 @@ class VideoProbe(VideoMixin):
     async def _seen_video_record(self, bvid):
         return self.seen.get(bvid)
 
-    async def _mark_video_seen(self, bvid, info=None, source="watch", *, increment=True):
+    async def _mark_video_seen(self, bvid, info=None, source="watch", *, increment=True, watch_id=None):
         previous = self.seen.get(bvid, {})
         self.seen[bvid] = {
             **previous,
@@ -814,6 +833,8 @@ class AsyncRegressionTests(unittest.IsolatedAsyncioTestCase):
                     "owner_mid": "1",
                     "tname": "动画",
                     "analysis": "已经应该淡忘的完整分析",
+                    "analysis_basis": "video_media",
+                    "content_analyzed": True,
                     "time": (
                         datetime.now() - timedelta(days=100)
                     ).strftime("%Y-%m-%d %H:%M"),
@@ -920,7 +941,7 @@ class ProactiveDiscoveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "recommend_reason": "实拍机关的做法让我很想分享", "partition": "影视",
             "preference_signals": [], "search_keywords": [],
         }, ensure_ascii=False))
-        result = await probe._evaluate_video({"title": "实拍幕后"}, "机关演示")
+        result = await probe._evaluate_video({"title": "实拍幕后", "analysis_basis": "video_media"}, "机关演示")
         self.assertEqual(result["score"], 9)
         self.assertTrue(result["recommend_owner"])
         self.assertEqual(result["recommend_reason"], "实拍机关的做法让我很想分享")

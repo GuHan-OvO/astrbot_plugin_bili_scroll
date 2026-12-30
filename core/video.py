@@ -11,6 +11,11 @@ from .safe_logger import logger
 from .network import download_proxy_args, redact_proxy_error
 from .video_inspection import VideoInspectionMixin
 from .config import VIDEO_MEMORY_FILE, TEMP_VIDEO_DIR, EXTERNAL_MEMORY_FILE
+from .evidence import has_watchable_evidence, is_partial_analysis
+from .identity import (
+    new_attempt_id, new_watch_id, normalize_part, watch_account_from_plugin,
+)
+from .watch_log import append_watch_entry
 
 WATCH_FAILED_MESSAGE = "看视频时出错了"
 """聊天侧只发这一句；技术原因进日志和 error_detail，不外泄（见审计 A12-04）。"""
@@ -100,25 +105,24 @@ class VideoMixin(VideoInspectionMixin):
         item = cache.get(bvid, {})
         if not isinstance(item, dict):
             item = {}
-        # Old QQ link previews were inferred from metadata, not watched content.
-        preview_only = item.get("content_analyzed") is False or (item.get("source") == "group_share" and not item.get("content_analyzed"))
-        if preview_only:
-            item = {}
+        # A1：只有正向内容证据（有效字幕/画面摘要）才是可信观看内容；
+        # 预览卡、仅简介、无标签 legacy 摘要一律不当成已看内容。
         text = item.get("analysis") or item.get("summary", "")
-        if self._analysis_has_subtitle_mismatch(text):
+        if item and (not has_watchable_evidence(item) or self._analysis_has_subtitle_mismatch(text)):
             item = {}
         if not item:
             external = self._load_json(EXTERNAL_MEMORY_FILE, {})
             old = external.get(bvid, {}) if isinstance(external, dict) else {}
-            if isinstance(old, dict) and old.get("content_analyzed") is not False and (old.get("description") or old.get("analysis")):
-                item = {**old, "bvid": bvid, "summary": old.get("description") or old.get("analysis"),
+            if isinstance(old, dict) and has_watchable_evidence(old):
+                item = {**old, "bvid": bvid,
+                        "summary": old.get("analysis") or old.get("summary") or old.get("description") or "",
                         "time": old.get("watched_at") or old.get("time", ""),
                         "owner_name": old.get("up_name", ""), "owner_mid": old.get("up_mid", ""),
                         "source": "external_memory"}
             else:
                 for old in reversed(getattr(self, "_memory", [])):
-                    if isinstance(old, dict) and old.get("bvid") == bvid and old.get("memory_type") == "video" and old.get("content_analyzed") is not False:
-                        item = {**old, "summary": old.get("video_summary") or old.get("text", ""),
+                    if isinstance(old, dict) and old.get("bvid") == bvid and old.get("memory_type") == "video" and has_watchable_evidence(old):
+                        item = {**old, "summary": old.get("video_summary") or old.get("analysis") or old.get("summary") or old.get("text", ""),
                                 "title": old.get("video_title", ""), "source": "semantic_memory"}
                         break
         if not item:
@@ -127,6 +131,8 @@ class VideoMixin(VideoInspectionMixin):
         self._compact_video_cache(compact)
         item = compact.get(bvid, {})
         if self._analysis_has_subtitle_mismatch(item.get("analysis") or item.get("summary")):
+            return None
+        if not has_watchable_evidence(item):
             return None
         if item.get("analysis") or item.get("summary"):
             cache[bvid] = item
@@ -171,9 +177,22 @@ class VideoMixin(VideoInspectionMixin):
         return any(marker in text for marker in markers)
 
     async def _watch_video_and_save_memory(
-        self, video_id, memory_source="tool_watch", *, force_rewatch=False
+        self,
+        video_id,
+        memory_source="tool_watch",
+        *,
+        force_rewatch=False,
+        request_id="",
+        watch_id="",
+        attempt_id="",
+        part=None,
     ):
-        """完整分析一个 BV/av 视频并写入统一视频记忆，供工具和私信共用。"""
+        """完整分析一个 BV/av 视频并写入统一视频记忆，供工具和私信共用。
+
+        返回结构化结果（A1/A5）：``basis``（subtitles/video_media/metadata/
+        seen_only/legacy）、``from_cache``、``faded``、``partial``、``evaluated``、
+        ``watch_id``、``attempt_id``。话术只消费本次结果，不再回读缓存猜结论。
+        """
         raw_id = str(video_id or "").strip()
         if not raw_id:
             return {"ok": False, "message": "没有找到要观看的视频编号"}
@@ -191,6 +210,12 @@ class VideoMixin(VideoInspectionMixin):
             if not vi:
                 return {"ok": False, "message": f"获取视频信息失败 {raw_id}"}
             actual_bvid = str(vi.get("bvid", "") or raw_id).strip()
+            account = watch_account_from_plugin(self)
+            part_no = normalize_part(part if part is not None else vi.get("part", 1))
+            w_id = str(watch_id or "").strip() or new_watch_id(
+                account=account, bvid=actual_bvid, part=part_no
+            )
+            att_id = str(attempt_id or "").strip() or new_attempt_id(w_id, "watch")
             analysis_info = {
                 "bvid": actual_bvid,
                 "title": vi.get("title", ""),
@@ -202,6 +227,10 @@ class VideoMixin(VideoInspectionMixin):
                 "pic": vi.get("pic", ""),
                 "cid": vi.get("cid", 0),
                 "oid": oid,
+                "part": part_no,
+                "watch_id": w_id,
+                "request_id": request_id,
+                "attempt_id": att_id,
                 # 分享看视频走「分享」那一档详细程度（T194）。
                 "_depth_source": "share",
             }
@@ -209,7 +238,11 @@ class VideoMixin(VideoInspectionMixin):
             if not force_rewatch:
                 self._cached_video_memory(actual_bvid)
             video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
+            if not isinstance(video_cache, dict):
+                video_cache = {}
             cached = video_cache.get(actual_bvid, {})
+            if not isinstance(cached, dict):
+                cached = {}
             cached_text = str(cached.get("analysis") or cached.get("summary") or "").strip()
             removed_bad_cache = False
             if self._analysis_has_subtitle_mismatch(cached_text):
@@ -222,23 +255,35 @@ class VideoMixin(VideoInspectionMixin):
             if self._compact_video_cache(video_cache) or removed_bad_cache:
                 self._save_json(VIDEO_MEMORY_FILE, video_cache)
             cached = video_cache.get(actual_bvid, {})
+            if not isinstance(cached, dict):
+                cached = {}
             cached_analysis = str(cached.get("analysis", "") or "").strip()
             cached_summary = str(cached.get("summary", "") or "").strip()
-            preview_only = cached.get("content_analyzed") is False or (cached.get("source") == "group_share" and not cached.get("content_analyzed"))
-            if (cached_analysis or cached_summary) and not force_rewatch and not preview_only:
+            cache_usable = bool(
+                (cached_analysis or cached_summary) and has_watchable_evidence(cached)
+            )
+            if cache_usable and not force_rewatch:
+                basis = str(cached.get("analysis_basis") or "").strip().lower() or "legacy"
                 video_description = self._clip_media_text(cached_analysis or cached_summary, 1600)
                 score = cached.get("score")
                 score_reason = str(cached.get("score_reason", "") or "")
                 mood = cached.get("mood", "平静")
                 review = self._clip_media_text(cached.get("review", "") or "完整分析已清理，仅保留简短摘要", 320)
                 from_cache = True
+                faded = cached.get("memory_stage") == "faded"
+                partial = bool(cached.get("partial")) or is_partial_analysis(
+                    cached_analysis or cached_summary
+                )
+                evidence = True
+                evaluated = False
                 await self._mark_video_seen(
-                    actual_bvid, analysis_info, source=memory_source, increment=False
+                    actual_bvid, analysis_info, source=memory_source,
+                    increment=False, watch_id=w_id,
                 )
                 logger.info(f"[BiliBot] 📹 私信看视频命中视频短期缓存/摘要索引：《{vi.get('title', '')}》")
             else:
                 seen_trace = await self._seen_video_record(actual_bvid)
-                if seen_trace and not force_rewatch and not preview_only:
+                if seen_trace and not force_rewatch:
                     link = f"https://www.bilibili.com/video/{actual_bvid}"
                     title = vi.get("title", "") or seen_trace.get("title", "")
                     owner_name = vi.get("owner_name", "") or seen_trace.get("owner_name", "")
@@ -246,7 +291,7 @@ class VideoMixin(VideoInspectionMixin):
                         "[曾经看过这个视频]\n"
                         f"标题：{title}\nUP主：{owner_name}\n链接：{link}\n"
                         "详细内容已经淡忘了。为了避免把旧视频重新当成新视频分析，"
-                        "只有主人明确要求“重新看一次”时才会重看。"
+                        "只有主人明确要求“重新看一次”时才会重看。本次没有重新观看，也不生成新评分。"
                     )
                     share_info = dict(vi)
                     share_info.update({"bvid": actual_bvid, "aid": oid, "oid": oid})
@@ -257,6 +302,14 @@ class VideoMixin(VideoInspectionMixin):
                         "bvid": actual_bvid,
                         "from_cache": True,
                         "seen_only": True,
+                        "basis": "seen_only",
+                        "faded": False,
+                        "partial": False,
+                        "evaluated": False,
+                        "summary": "",
+                        "watch_id": w_id,
+                        "attempt_id": att_id,
+                        "request_id": request_id,
                     }
                 logger.info(f"[BiliBot] 🎬 开始观看私信分享视频：《{vi.get('title', '')}》")
                 analysis_info["_force_rewatch"] = force_rewatch or removed_bad_cache
@@ -264,10 +317,25 @@ class VideoMixin(VideoInspectionMixin):
                     await self._analyze_video_with_vision(analysis_info), 1600
                 )
                 if analysis_info.get("_analysis_from_cache"):
-                    return await self._watch_video_and_save_memory(actual_bvid, memory_source=memory_source)
-                evaluation = await self._evaluate_video(
-                    analysis_info, video_description
-                )
+                    return await self._watch_video_and_save_memory(
+                        actual_bvid,
+                        memory_source=memory_source,
+                        force_rewatch=force_rewatch,
+                        request_id=request_id,
+                        watch_id=w_id,
+                        attempt_id=att_id,
+                        part=part_no,
+                    )
+                basis = str(analysis_info.get("analysis_basis") or "legacy").strip().lower()
+                if not basis:
+                    basis = "legacy"
+                evidence = has_watchable_evidence({
+                    "analysis_basis": basis,
+                    "content_analyzed": basis not in {"metadata", "seen_only"},
+                    "content_summary": video_description,
+                })
+                partial = is_partial_analysis(video_description)
+                evaluation = await self._evaluate_video(analysis_info, video_description)
                 score = (evaluation or {}).get("score")
                 score_reason = str((evaluation or {}).get("score_reason", ""))
                 mood = (evaluation or {}).get("mood", "平静")
@@ -275,10 +343,14 @@ class VideoMixin(VideoInspectionMixin):
                 preference_signals = list((evaluation or {}).get("preference_signals", []) or [])
                 search_keywords = list((evaluation or {}).get("search_keywords", []) or [])
                 from_cache = False
+                faded = False
+                evaluated = evaluation is not None
 
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
                 video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
-                video_cache[actual_bvid] = {
+                if not isinstance(video_cache, dict):
+                    video_cache = {}
+                cache_entry = {
                     "bvid": actual_bvid,
                     "title": vi.get("title", ""),
                     "desc": str(vi.get("desc", "") or "")[:200],
@@ -295,16 +367,25 @@ class VideoMixin(VideoInspectionMixin):
                     "search_keywords": search_keywords,
                     "time": now_str,
                     "source": memory_source,
-                    "analysis_basis": analysis_info.get("analysis_basis", "legacy"),
-                    "content_analyzed": analysis_info.get("analysis_basis") != "metadata",
+                    "analysis_basis": basis,
+                    "content_analyzed": evidence,
+                    "watch_id": w_id,
+                    "last_attempt_id": att_id,
+                    "evaluation_status": "ok" if evaluation is not None else "failed",
                 }
+                if not evidence:
+                    # metadata / 无标签 legacy 摘要：单独分型，绝不当成可信内容缓存。
+                    cache_entry["record_kind"] = (
+                        "metadata_only" if basis == "metadata" else "legacy_untagged"
+                    )
+                video_cache[actual_bvid] = cache_entry
                 self._save_json(VIDEO_MEMORY_FILE, video_cache)
-                if analysis_info.get("analysis_basis") != "metadata":
+                if evidence:
                     await self._mark_video_seen(
-                        actual_bvid, analysis_info, source=memory_source
+                        actual_bvid, analysis_info, source=memory_source, watch_id=w_id
                     )
 
-                if self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True):
+                if evidence and self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True):
                     memory_text = (
                         f"[{now_str}] 视频摘要《{vi.get('title', '')}》"
                         f"(UP主:{vi.get('owner_name', '')}) 评分:{score}/10 "
@@ -317,14 +398,67 @@ class VideoMixin(VideoInspectionMixin):
                         )
                     await self._save_self_memory_record(
                         f"{memory_source}:{actual_bvid}", self._clip_media_text(memory_text, 520), memory_type="video",
-                        extra={"bvid": actual_bvid, "owner_mid": str(vi.get("owner_mid", "")), "owner_name": vi.get("owner_name", ""), "video_title": vi.get("title", ""), "tname": (evaluation or {}).get("partition") or vi.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords, "analysis_basis": analysis_info.get("analysis_basis", "legacy"), "content_analyzed": analysis_info.get("analysis_basis") != "metadata"},
+                        extra={"bvid": actual_bvid, "owner_mid": str(vi.get("owner_mid", "")), "owner_name": vi.get("owner_name", ""), "video_title": vi.get("title", ""), "tname": (evaluation or {}).get("partition") or vi.get("tname", ""), "score": score, "score_reason": score_reason, "mood": mood, "review": review, "preference_signals": preference_signals, "search_keywords": search_keywords, "analysis_basis": basis, "content_analyzed": True, "watch_id": w_id},
                     )
+                if evidence:
+                    # 一次真实观看一条记录（A1/A5）：带 watch_id/request_id/attempt_id；
+                    # 评价失败也留「看过、待补评」，补评按 watch_id 回写同一条。
+                    watch_item = {
+                        "time": now_str,
+                        "bvid": actual_bvid,
+                        "watch_id": w_id,
+                        "attempt_id": att_id,
+                        "request_id": request_id,
+                        "account": account,
+                        "part": part_no,
+                        "title": vi.get("title", ""),
+                        "up_name": vi.get("owner_name", ""),
+                        "up_mid": str(vi.get("owner_mid", "")),
+                        "score": score if score is not None else 0,
+                        "score_reason": score_reason,
+                        "mood": mood,
+                        "comment": "评价失败" if evaluation is None else (
+                            (evaluation or {}).get("comment", "") or ""
+                        ),
+                        "review": review,
+                        "preference_signals": preference_signals,
+                        "search_keywords": search_keywords,
+                        "pic": vi.get("pic", ""),
+                        "tname": (evaluation or {}).get("partition") or vi.get("tname", ""),
+                        "source": memory_source,
+                        "source_detail": "",
+                        "manual": False,
+                        "discovery_mode": "interest",
+                        "recommend_reason": (evaluation or {}).get("recommend_reason", "") or "",
+                        "content_summary": self._clip_media_text(video_description, 360),
+                        "analysis_basis": basis,
+                        "content_analyzed": True,
+                        "actions": [],
+                        "posted_comment": "",
+                        "comment_rpid": 0,
+                        "comment_status": "not_attempted",
+                    }
+                    if evaluation is None:
+                        watch_item["evaluation_status"] = "failed"
+                        watch_item["diagnostic"] = analysis_info.get(
+                            "_evaluation_diagnostic", {}
+                        )
+                    try:
+                        append_watch_entry(self, watch_item)
+                    except Exception as exc:
+                        logger.debug(f"[BiliBot] 写入观看记录失败: {exc}")
                 logger.info(f"[BiliBot] ✅ 私信分享视频已看完并写入短期缓存：{actual_bvid}")
 
             link = f"https://www.bilibili.com/video/{actual_bvid}"
-            memory_note = "记忆已老化，仅保留摘要与当时感受，未重新观看。\n" if from_cache and cached.get("memory_stage") == "faded" else ""
+            memory_note = "记忆已老化，仅保留摘要与当时感受，未重新观看。\n" if from_cache and faded else ""
+            if from_cache:
+                header = "[已从记忆读取视频]"
+            elif evidence:
+                header = "[已完成视频分析]"
+            else:
+                header = "[未取得可靠内容，仅记录标题与简介]"
             message = (
-                f"[{'已从记忆读取视频' if from_cache else '已完成视频分析'}]\n"
+                f"{header}\n"
                 f"标题：{vi.get('title', '')}\n"
                 f"{memory_note}"
                 f"UP主：{vi.get('owner_name', '')}(UID:{vi.get('owner_mid', '')}) | 分区：{vi.get('tname', '')}\n"
@@ -343,7 +477,16 @@ class VideoMixin(VideoInspectionMixin):
                 "message": message,
                 "video_info": share_info,
                 "bvid": actual_bvid,
-                "from_cache": from_cache,
+                "from_cache": bool(from_cache),
+                "basis": basis,
+                "faded": bool(faded),
+                "partial": bool(partial),
+                "evaluated": bool(evaluated),
+                "summary": self._clip_media_text(video_description, 160),
+                "watch_id": w_id,
+                "attempt_id": att_id,
+                "request_id": request_id,
+                "seen_only": False,
             }
         except Exception as exc:
             return watch_failure(exc)
@@ -1800,7 +1943,7 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             self._save_json(VIDEO_MEMORY_FILE, vc)
         if not bvid:
             return "", None
-        if bvid in vc and vc[bvid].get("content_analyzed") is not False and not (vc[bvid].get("source") == "group_share" and not vc[bvid].get("content_analyzed")):
+        if bvid in vc and isinstance(vc[bvid], dict) and has_watchable_evidence(vc[bvid]):
             c = vc[bvid]
             if self._analysis_has_subtitle_mismatch(c.get("analysis") or c.get("summary", "")):
                 logger.warning(f"[BiliBot] 评论上下文丢弃字幕错配缓存: {bvid}")
@@ -1852,14 +1995,22 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         analysis = self._clip_media_text(await self._analyze_video_with_vision(vi), 1600)
         logger.info(f"[BiliBot] 📹 分析结果：{analysis[:60]}...")
         analyzed_at = datetime.now().strftime("%Y-%m-%d %H:%M")
-        cache_entry = {"bvid": bvid, "title": vi["title"], "desc": vi.get("desc", "")[:200], "owner_name": vi["owner_name"], "owner_mid": str(vi["owner_mid"]), "tname": vi["tname"], "analysis": analysis, "summary": self._clip_media_text(analysis, 360), "timeline": str(vi.get("_timeline") or ""), "time": analyzed_at, "analysis_basis": vi.get("analysis_basis", "legacy"), "content_analyzed": vi.get("analysis_basis") != "metadata"}
+        evidence_basis = str(vi.get("analysis_basis") or "legacy").strip().lower() or "legacy"
+        evidence = has_watchable_evidence({
+            "analysis_basis": evidence_basis,
+            "content_analyzed": evidence_basis not in {"metadata", "seen_only"},
+            "content_summary": analysis,
+        })
+        cache_entry = {"bvid": bvid, "title": vi["title"], "desc": vi.get("desc", "")[:200], "owner_name": vi["owner_name"], "owner_mid": str(vi["owner_mid"]), "tname": vi["tname"], "analysis": analysis, "summary": self._clip_media_text(analysis, 360), "timeline": str(vi.get("_timeline") or ""), "time": analyzed_at, "analysis_basis": evidence_basis, "content_analyzed": evidence}
+        if not evidence:
+            cache_entry["record_kind"] = "metadata_only" if evidence_basis == "metadata" else "legacy_untagged"
         vc = self._load_json(VIDEO_MEMORY_FILE, {})
         previous = vc.get(bvid, {})
         if vi.get("_analysis_from_cache") and isinstance(previous, dict):
             cache_entry = previous
         vc[bvid] = cache_entry
         self._save_json(VIDEO_MEMORY_FILE, vc)
-        if vi.get("analysis_basis") != "metadata":
+        if evidence:
             await self._mark_video_seen(
                 bvid, cache_entry, source="comment_video_context", increment=not vi.get("_analysis_from_cache", False)
             )
@@ -1868,10 +2019,10 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
             f"UP主:{vi['owner_name']} 分区:{vi['tname']} "
             f"简介:{vi.get('desc', '')[:120]} 内容概括:{analysis[:200]}"
         )
-        if self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True) and vi.get("analysis_basis") != "metadata":
+        if self.config.get("ENABLE_VIDEO_LONG_TERM_MEMORY", True) and evidence:
             await self._save_self_memory_record(
                 f"video:{bvid}", memory_text, memory_type="video",
-                extra={"bvid": bvid, "owner_mid": str(vi["owner_mid"]), "owner_name": vi.get("owner_name", ""), "video_title": vi["title"], "analysis_basis": vi.get("analysis_basis", "legacy"), "content_analyzed": vi.get("analysis_basis") != "metadata"},
+                extra={"bvid": bvid, "owner_mid": str(vi["owner_mid"]), "owner_name": vi.get("owner_name", ""), "video_title": vi["title"], "analysis_basis": evidence_basis, "content_analyzed": True, "record_kind": "watch_content"},
             )
         ctx = f"【当前视频】\n标题：{vi['title']}\nUP主：{vi['owner_name']}（UID:{vi['owner_mid']}）\n分区：{vi['tname']}\n简介：{vi.get('desc', '')[:150]}\n内容概括：{analysis}"
         tags = await self._get_video_tags(bvid)
@@ -2097,5 +2248,3 @@ UP主：{video_info.get('up_name') or video_info.get('owner_name', '未知')}
         except Exception as e:
             logger.debug(f"[BiliBot] 动态详情API获取失败(id={dynamic_id}): {e}")
         return ""
-
-

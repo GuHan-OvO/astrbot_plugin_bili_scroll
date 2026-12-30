@@ -156,6 +156,7 @@ class BiliBotExtensionHostAPI:
                 if path == VIDEO_MEMORY_FILE and (
                     item.get("content_analyzed") is False
                     or (item.get("source") == "group_share" and not item.get("content_analyzed"))
+                    or str(item.get("record_kind") or "") in {"preview", "metadata_only", "legacy_untagged"}
                 ):
                     continue
                 title = str(item.get("title") or item.get("video_title") or item.get("season_title") or item.get("summary") or item.get("text") or "").strip()

@@ -99,7 +99,7 @@ class VideoDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_json_records_length_and_error_position(self):
         bot = EvaluationBot(); bot.response('{"score":')
-        info = {}
+        info = {"analysis_basis": "video_media"}
         await bot._evaluate_video(info, "content")
         detail = info["_evaluation_diagnostic"]
         self.assertEqual(detail["reason"], "invalid_json")
@@ -113,7 +113,7 @@ class VideoDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         exc = RuntimeError("rate limit private-token-42 https://host/key/private-token-42")
         exc.status_code = 429
         bot.context.llm_generate.side_effect = exc
-        info = {}
+        info = {"analysis_basis": "video_media"}
         await bot._evaluate_video(info, "content")
         detail = info["_evaluation_diagnostic"]
         self.assertEqual(detail["stage"], "model_request")
@@ -123,7 +123,7 @@ class VideoDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_circuit_and_success_do_not_reuse_previous_error(self):
         bot = EvaluationBot(); bot.response("")
-        info = {}
+        info = {"analysis_basis": "video_media"}
         await bot._evaluate_video(info, "content")
         self.assertEqual(info["_evaluation_diagnostic"]["reason"], "模型返回空内容")
         bot.config["LLM_CIRCUIT_FAILURE_THRESHOLD"] = 1
@@ -149,7 +149,7 @@ class VideoDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_preparation_exception_is_recorded(self):
         bot = EvaluationBot()
         bot._get_system_prompt.side_effect = RuntimeError("persona unavailable")
-        info = {}
+        info = {"analysis_basis": "video_media"}
         self.assertIsNone(await bot._evaluate_video(info, "content"))
         self.assertIn("persona unavailable", info["_evaluation_diagnostic"]["reason"])
 
@@ -160,7 +160,7 @@ class VideoDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01 if marker == "first" else 0)
             raise TimeoutError(marker)
         bot.context.llm_generate.side_effect = generate
-        one, two = {}, {}
+        one, two = {"analysis_basis": "video_media"}, {"analysis_basis": "video_media"}
         await asyncio.gather(bot._evaluate_video(one, "FIRST_VIDEO"), bot._evaluate_video(two, "SECOND_VIDEO"))
         self.assertEqual(one["_evaluation_diagnostic"]["reason"], "TimeoutError: first")
         self.assertEqual(two["_evaluation_diagnostic"]["reason"], "TimeoutError: second")
@@ -168,7 +168,7 @@ class VideoDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_still_propagates(self):
         bot = EvaluationBot()
         bot.context.llm_generate.side_effect = asyncio.CancelledError()
-        info = {}
+        info = {"analysis_basis": "video_media"}
         with self.assertRaises(asyncio.CancelledError):
             await bot._evaluate_video(info, "content")
         self.assertNotIn("_evaluation_diagnostic", info)
