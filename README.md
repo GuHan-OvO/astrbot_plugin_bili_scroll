@@ -139,7 +139,7 @@ AstrBot WebUI 里本插件自带一个页面：
 
 ## 🤝 十、强联动陪伴插件（可选）
 
-**不装陪伴插件完全不影响本插件**：这一章的三项能力全部默认关闭，找不到陪伴插件就按本插件自己的逻辑跑，不会报错、不会降级任何已有功能。
+**不装陪伴插件完全不影响本插件**：这一章的联动能力全部默认关闭（下方 CEP v2 的三个开关同样默认关），找不到陪伴插件就按本插件自己的逻辑跑，不会报错、不会降级任何已有功能。
 
 ### 前提
 
@@ -173,6 +173,26 @@ QQ 推荐这条链路会改成：
 
 **注意**：7.0.0 返回的是**一整段拼好的提示词**（人设 + 场景 + 最近对话），无法只取日程那部分，
 所以这段文本会进入本插件的日程生成请求。介意这类内容跨插件传递就不要开。
+
+### 联动（陪伴 CEP v2，默认关，实验性）
+
+这是独立于上面强联动（`LINK_COMPANION_ENABLE` / `PC_BRIDGE_ENABLE`）的另一套通道：经陪伴宿主的 CEP v2 扩展接口，把高分视频作为候选交给宿主统一门控，或把观看写成她的长期经历 / 日程 routine。**目前是实验性功能，只经过离线假宿主测试，未连接真实陪伴宿主、真实 Dashboard，也没做真实授权与投递验证。** 三个开关默认都关，不打开就不影响已有功能。原版 7.6.7 的窗口授权里，首版只接入 push `proactive.signal`；F1/F2 所需能力要**宿主 fork 支持**。
+
+| 配置 | 默认 | 作用 |
+|---|---|---|
+| `CEP_LINK_ENABLE` | 关 | CEP v2 总闸。打开且本地高分判定成立、宿主声明能力并完成窗口授权后，只把候选提交宿主入队；`accepted=True` 只表示已入队，不代表已送达或已发消息。打开后原本走旧桥自动推荐的高分候选改由 CEP 接管，失败不回退旧直发；关掉即回到旧链路 |
+| `CEP_ROLE_ACTIVITY_WRITE_ENABLE` | 关 | F1：把看完的视频作为长期经历收据交给宿主（`record_video_watch`）。还需总闸打开、宿主声明 `role_activities.write` 并获窗口授权；获授权时旧的 `remember_watch_context` 陪伴记忆写入让位，避免双写 |
+| `CEP_ROUTINE_ENABLE` | 关 | F2：向陪伴日程登记「刷会儿视频」routine（`bili_video_watch`）。需宿主 fork 提供 `routine.register` / `routine.execute`；宿主派发时最多完整看一条并评分，不代发消息 |
+
+只读状态接口：`GET /astrbot_plugin_bili_scroll/companion/status`。只读内存快照，不调用宿主、不触发外发；返回六态 `enabled` / `disabled` / `pending` / `needs_auth` / `unsupported` / `unavailable` 与 `evidence: host_ack | local_only`，未接入或未授权会如实标为不可用或待授权。有进程内令牌桶限流（超限 429、快照不可读 503）与 `Cache-Control: no-store`，不返回 token 或隐私字段。目前只有接口，没有单独的联动页面。
+
+假宿主测试入口：`tests/fakes/companion_host.py` 提供严格按 7.6.7 契约的 `FakeCompanionHost` 和只作 F1/F2 插件侧契约替身的 `ForkCompanionHost`。对应离线用例在 `tests/test_plan_cep_client.py`、`tests/test_plan_cep_hooks.py`、`tests/test_plan_cep_status.py`，全部不联网、不连真实陪伴插件：
+
+```bash
+<astrbot venv>/Scripts/python.exe -m pytest tests/test_fakes_layer.py tests/test_plan_cep_client.py tests/test_plan_cep_hooks.py tests/test_plan_cep_status.py -q
+```
+
+真实主动消息投递、宿主回执与撤回仍待宿主侧前置条件满足后另做验证，不在本次范围。
 
 ## 🚀 配置引导
 
@@ -299,7 +319,17 @@ QQ 私聊 Bot 发 `/bili登录` → 用 B站 App 扫弹出的二维码 → 手�
 
 扩展开发（隔离扩展 Host 的 Page Schema）见 [docs/extension-api-v1.md](docs/extension-api-v1.md)。
 
-当前基线：`691 passed, 2 skipped, 97 subtests passed`（2026-11-06）。
+当前基线：`1767 passed, 1 skipped, 273 subtests passed`（2026-12-30，HEAD `727e68b`，离线全量）。
+
+其它验证入口：
+
+```bash
+# 设置页保存草稿回归：17 项，只需要 Node
+node --test tests/test_b10_save_draft.cjs
+
+# 陪伴 CEP v2 的假宿主契约测试：离线，不连真实陪伴插件
+<astrbot venv>/Scripts/python.exe -m pytest tests/test_fakes_layer.py tests/test_plan_cep_client.py tests/test_plan_cep_hooks.py tests/test_plan_cep_status.py -q
+```
 
 新增模块：
 
@@ -318,7 +348,7 @@ QQ 私聊 Bot 发 `/bili登录` → 用 B站 App 扫弹出的二维码 → 手�
 
 ## ⚠️ 已知限制
 
-- 评论复核是后台任务（跨 90 秒 + 10 分钟两次等待），**进程重启会丢**待确认的那条
+- 评论复核是后台任务（跨 90 秒 + 10 分钟两次等待）；待复核会落盘，**有效期内重启会按原时点续查剩余阶段（只查不重发）**，过期或缺续查时点的旧格式记录记为中断
 - 「仅自己可见」的判据里，`attr` 位图与 `state=11/18` 来自第三方实测、没有官方文档；原始值原样落盘，B站 改值后可回溯
 - 「审核中」没有独立字段，会和 ShadowBan 混在一起，两者都显示为 `self_only`
 - 画像目前只影响「生成搜索词」和（开关打开时）候选排序，不会改变候选来源与每日配额
