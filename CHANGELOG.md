@@ -3,6 +3,70 @@
 本分支从 **v1.8.0** 起独立演进：`metadata.yaml` 的 `repo` 指向本仓库、不跟随上游更新。
 更早的版本历史属于上游项目，不在本仓库维护。
 
+## 未发布 — 2026-12-30（本地提交，未 push）
+
+> 未发布：`main` 上 41 个本地提交（自 `v2.2.1-beta.1` 之后）尚未 push、未打 tag、未发布，`metadata.yaml` 版本仍是 `2.2.1-beta.1`。新增的陪伴 CEP v2 联动为实验性、三个开关默认关闭；离线测试与替身验证不等于真实环境验证，边界见本节末尾。
+
+### 修复：观看、分享与外发（P0）
+
+- **A4 意图与指代先判否定与纠正（`core/intent.py`）**：自动触发、`/bili解析` 命令与 `bili_parse_video` 三入口共用同一套判定。用户说「别发」「停」或纠正对象时，先于正向关键词和短链解析生效；目标按「本轮明确链接/引用 > 本会话唯一有效指代 > 模型传参」取值，指代按平台、账号、会话、发起人与角色隔离；多候选、过期或歧义只问清，不下载。模型传参只作线索，不能单独构成解析授权。
+- **A5 观看标识层（`core/identity.py`、`core/evidence.py`）**：`watch_id`、`request_id`、`attempt_id` 贯穿观看记录、归档、详情、历史、自检、试跑与补评，去重与归档不再比较列表长度或取末行；补评沿用原 `watch_id`、原时间与原消耗。「评价失败仍标完成」按 bug 修正。存量无 `watch_id` 的记录只提供只读兼容映射清单，不自动改写旧数据。
+- **A1 观看证据只认正向内容（`core/evidence.py`）**：`has_watchable_evidence` 统一判定，只有字幕或画面产生的有效内容摘要才算「看过」。解析卡/预览记录单独分型，`reply` 不再写视频内容型记忆；评价前也走同一正向证据闸门，无标签的旧简介摘要不再被送去评分或互动。`silent` 真观看为零消息、零主动推荐、零背景注入；观看结果为结构化字段（`basis / from_cache / faded / partial` 等），话术只消费本次结果。另提供只读污染审计清单，只列出疑似受影响的旧记录，不删除、不改写。
+- **A2 写请求三态回执（`core/write_result.py`）**：外发写请求区分 `ok / failed_definitely / unknown`。写请求只尝试一次，读请求保留退避，412 不重试。超时、断连、响应损坏等可能已派发的情况记 `unknown`：不重发、不退额、不换渠道；带图动态已派发后不再降级成纯文字，旧陪伴桥按能力探测签名、结果未知不换通道。只有证明未派发或被平台明确拒绝，才允许按规则退一次额度。
+- **A3 一次观看一个执行者（`core/watch_lease.py` + `watch_leases` 表）**：按「账号 + 稿件 + 分P」条件领取观看租约，领取与预算预占在同一事务；后到者等待并复用赢家的结果，`duplicate=True` 或历史成功都不授予执行权。同 BV 不同 P 各自观看；整稿动作按账号、稿件、动作与有效期防重（整稿投币只一次）。未取得有效内容的分析失败退额一次；取得内容后评价失败记「看过待补评」，保留消耗、不追补互动；结果未知保留占额。取消、崩溃、重启按租约对账，退款同时同步内存与 SQLite。持久化关闭时降级为进程内租约，不提供跨重启保证。
+- **A6 外发准入 fail-closed（`core/runtime.py`、`core/layered_runtime.py`、`core/behavior_budget.py`）**：强制准入与观测拆开。动作持久化、预算预占、开始落库或防重键写错时以 `ActionAdmissionError` 中止，发送函数一次都不会被调用；通知、审计等观测异常仍保持 fail-open。状态流转用条件 UPDATE 并校验影响行数，不等于 1 即中止待对账。持久化关闭时的降级语义显式声明。
+- **A7 动作门槛收口为统一纯规则（`core/action_rules.py`）**：普通主动、特别关注、番剧与预演共用同一套门槛，输入评分、意愿信号、各开关、额度、目标与动作。番剧里硬编码的阈值已移除；`want_follow=false` 不会关注，预演不扣额也不写成功计数。各动作严格按自己的开关和阈值判定，例如阈值设 10、评分为 8 时点赞、投币、收藏、评论、关注全部不提交。
+- **A8 预算记账边界（`core/behavior_budget.py`）**：给主人的推荐使用独立意图桶，不占主动评论专项；合并文案只计一次公开写与一次推荐意图；公开评论与公开 @ 共用公开额度，同分钟多个动作并账。「评论日限 0 = 禁止」与「推荐日限 0 = 不限」两种零语义分开判断，不共用同一个开关。
+
+### 修复：稳定性与数据安全（P1）
+
+- **B11 复核续查、日记自然日与用量区间（`core/verify.py`、`core/diary_materials.py`、`core/usage.py`）**：可见性复核的待办会落盘；进程重启后仍在本轮有效期内且未到期的记录，按原时点续查剩余阶段，只做只读查询、不重发评论；过期待办记中断并清理，缺续查时点的旧格式记录仍按中断收口。日记素材只取本地自然日（当天零点含到次日零点不含），不再误含昨天整天。用量查询只解析请求区间所需的尾部账本，不读全量。
+- **B9 视频私信后台任务结清待办（`core/private_messages.py`）**：按（账号, `msg_key`）在成功、明确失败或取消时更新待办并推进下一轮；失败按普通私信同样的有界退避重试，到上限入隔离记录且不阻塞其他会话；结果未知按已处理收口、不重发；跨轮不重复分派。切号后旧任务完成不会确认新账号的同键待办，重启后未完成任务可重放并结清。
+- **B6 评论通知先持久化再消费（`core/reply.py`）**：当轮全部新通知先按稳定事件键写入 `unified_notify_queue.json`，再由独立消费者按优先级有界处理；首次接入跳过历史通知，与正常重启后的待办恢复分开。回复冷却、日限与触发概率保持不变；成功、明确失败与结果未知分开记账，未知不换渠道补发。
+- **B10 + U1–U3 设置保存不丢草稿（`pages/bilibot/app.js`）**：提交时按每个配置键冻结快照，响应后只清「服务端确认成功且当前值仍等于提交值」的键；保存期间继续编辑的内容保留并继续为脏，跳过、部分成功、失败分别提示，不再统一报「已保存」。画像草稿刷新后从 `sessionStorage` 恢复并跨页保留；保存失败不清候选与勾选，成功后才按提交快照清理。保存后的重绘保留焦点、光标与滚动位置。Node 回归 `tests/test_b10_save_draft.cjs` 17 项通过。
+- **B2 记忆备份统一提交顺序与恢复代次（`core/memory_backup.py`）**：`memory.json` 的全部写入收口到 `MemoryBackupCoordinator`，每次逻辑记忆变更分配递增代次，并在更新 SQLite 的同一事务里记下代次。DB 成功才以 DB 为准写 JSON；DB 失败先写并核对 JSON 恢复基线，再标 pending；日终置 pending 前保证 JSON 基线不早于已提交的 DB 代次。旧代次快照被拒绝，不能覆盖较新的直写；启动时只有 pending 代次高于已提交 DB 代次才用 JSON 恢复。单条失败、整库替换失败、退出/取消、后台写与删除竞争、磁盘失败、重启后逐条比对均有离线用例。
+- **B13 插件 HTTP 会话池与在途退出（`core/network.py`、`main.py`）**：同一事件循环内复用插件级 aiohttp 会话，用借用计数管理生命周期；切换代理时旧会话退役，等在途借用者释放后才关闭，新请求走新会话。关闭时先拒绝新借用并有界等待，超时才强制关闭；`main.py` 关闭时先停动作队列再关连接池。补了 15 项用例，含带在途请求的退出回归。
+- **B7 直播弹幕背压（`core/live_danmaku.py`）**：收到弹幕后先入回复队列/调度回复，再异步提交记忆，慢记忆不再阻塞回复。记忆侧是有界队列（容量 64、每批最多 4 条并发、事件键去重窗口 512），满时按策略丢弃并分别计数 `dropped_full / dropped_evicted / dropped_shutdown`，统计接收、入队、完成、失败、合并、批量与排队时延；停机时清理队列并计入丢弃。8 项离线回归使用本地假记忆写入。
+
+### 变更：性能与复用（P1）
+
+- **B1 抽帧时间轴统一为整片绝对时间（`core/video.py`、`core/video_prompt.py`）**：文件内 seek 秒与整片时间秒分开计算并透传，兼容中文「N分M秒」与 `m:ss`；首段与后段提示词、烧录时间码和返回帧都按整片绝对时间，后段加上段起点，烧录失败仍给正确时间且不谎称已烧录；候补补位去噪后时间码与提示词按实际保留帧对应。**工作版只有实体切片路径**：下载整片后纯抽帧的生产入口在本工作版不存在，未接入；性能副本上的纯抽帧复测与真实 120 秒样片后段复测均未做。
+- **B3 详情与素材复用（`core/video.py` 等）**：`_get_video_info` 一次取齐并返回 `oid`，分享、观看与主动链复用完整详情，不再重复取详情或解析 `oid`；同一轮发送与分析共享同账号、同分P、兼容规格的原片，只读借用，不冒写 `_media_path`，借用失败或取消不影响原片；自己下载的源片仍由分析清理。独立请求并发上限 2，带依赖的校验最后执行且不绕过上限。
+- **B4 关注候选限量与观看冷却（`core/proactive.py`）**：关注侧候选按当天缺口限量获取，零配额不发起关注侧查询，特关、动态流、普通关注保持优先级。新增跨轮观看冷却账本：手动触发不被冷却误挡、不读不写账本；特关与普通关注共用冷却，按绝对时间跨日生效。预约保持「只读预检 → 等待 → 重查 → 原子领取」的先等后约顺序，等待期间被别人看完或取消失败不占额、不产生已预约未观看记录。16 项回归覆盖跨轮冷却、候选耗尽、手动、特关/普通交叉与取消跨日。
+- **B5 检索、去重与历史（`core/memory.py`、`core/dedup.py`、`core/history.py`、`core/storage/stores.py`）**：向量打分改用 `math.sumprod`（旧解释器有纯 Python 回退）与 `heapq.nlargest` 取 TopN，按向量模长做有界缓存（上限 4096，替换重算、删除不复活），不引入 NumPy；TopK 与阈值结果和旧口径逐项等价。`seen_videos` 有独立同步状态与 JSON 回退账本，DB 不可写时仍能凭已验证 JSON 认得已看，热路径用轻量集合不再逐次读五源；`contains_many` 按候选分批查询。历史月档加缓存，翻页、追加与归档更新只重读变化文件，WebUI 历史列表与详情复用缓存。17 项回归。
+- **B8 无变化时跳过写回（`core/storage/stores.py`、`core/private_messages.py`）**：`SeenVideoStore._mark_sync` 在非增量写入且合并结果与现有行完全相等时跳过 UPDATE，值变化或增量写入仍必更新且计数正确；私信轮询在合并结果无变化时跳过尾部写盘，新消息、轮询期间 `reset` 的新会话号与切号仍必落盘且不被旧快照回滚。9 项回归。另一处 `app.js` 的 `reuseBase` 在工作版不存在（仅性能副本有），**不适用、未做**。
+- **B12 缓存命中只读与单次启动加载（`core/video.py`、`core/memory.py`、`main.py`）**：观看缓存命中不再重写整份 `video_memory.json` 或重读整份文件，只有外部/语义记忆回填、生命周期压缩确实改动条目时才写盘；统一记忆启动只加载一次 JSON，不在发现 SQLite 后二次加载或覆写；`main.py` 不再预读记忆。
+
+### 文档、接口契约与测试
+
+- **B14 Creator WebUI Extension API v1 契约（`core/extensions/host_api.py`、`core/extensions/extension_api_v1.json`、`docs/extension-api-v1.md`）**：`list_creator_signals` 合并 `watch_log.json` 与 `video_memory.json`（按 `source_ref`，空值不覆盖有值、`summary` 取更长），固定返回 15 个字段并暴露 `actions` 真实互动记录；番剧与动态各有稳定 `source_ref` 并去重；非法评分/热度按 `0.0` 收敛，空数据与坏记录不再打断整次读取。协议文件补全 `creator_signals` 字段类型，文档写明合并与兜底规则，测试锁定 LF 规范化后的 SHA-256。**Creator 仓库侧同步与双端 SHA 对账未做**（本机无 Creator 仓）。
+- **文档**：B14 同步更新 `docs/extension-api-v1.md`；界面侧新增并校订 `pages/bilibot/DESIGN.md`（见下）。
+- **测试替身层**：新增 `tests/fakes/http.py`（未派发/超时/断连/412/响应损坏）、`tests/fakes/storage.py`（写失败/条件 UPDATE 影响 0 行）、`tests/fakes/companion_host.py`（7.6.7 严格契约假宿主与提供 F1/F2 能力的 `ForkCompanionHost`）。`tests/test_fakes_layer.py` 39 项自测通过。
+- **回归与基线**：P0 新增八个 `tests/test_plan_a*.py`（共 160 项），P1 新增十三个 `tests/test_plan_p1_*.py`，CEP 新增 `tests/test_plan_cep_client.py` 31 项、`tests/test_plan_cep_hooks.py` 8 项、`tests/test_plan_cep_status.py` 14 项，前端 Node 回归 17 项。补文档前在 HEAD `727e68b` 复跑：全量离线 `pytest` 为 **1767 passed, 1 skipped, 11 warnings, 273 subtests passed**（空 cwd + AstrBot 实例 venv，exit 0）；`node --test tests/test_b10_save_draft.cjs` 为 17 pass；CEP 与替身层聚焦复跑 92 passed。以上均为离线测试。
+
+### 新增：陪伴 CEP v2 插件侧（C-3/C-4，实验性，默认关）
+
+- **独立客户端（`core/companion_cep/{client,status,glue}.py`）**：保留旧 `core/pc_bridge.py` 强联动通道，新增经公开字典门面接入的 CEP v2 客户端：发现并协商宿主扩展接口、注册扩展（`extension_id=plugin_id=astrbot_plugin_bili_scroll`、`plugin=self`）、按宿主窗口回执提交。`extension_token` 只在内存，不落盘、不进日志、不进状态 DTO；宿主重载后重新注册。候选台账 `cep_link_state.json` 只记状态、稿件号、日期、固定错误码与关联编号，不存凭证。
+- **主动推荐候选（push `submit_proactive_signal`）**：`CEP_LINK_ENABLE` 打开且本地高分判定成立（`recommend_owner=True`、有推荐理由、评分达到 `RECOMMEND_OWNER_MIN_SCORE` 且不超过 10）、宿主声明能力并完成窗口授权时，把高分观看折成客观候选提交。`summary` ≤500 字，`facts` 仅 `kind / bvid / score` 三项，`urgency=ambient`，幂等键 `bili:{bvid}:{day}`；提交前写台账，台账无法落盘就不提交。`accepted=True` 只代表宿主已入队，不代表送达或已发消息；拒绝或结果未知不重发。总闸开启后，原本会走旧桥自动推荐的高分候选由 CEP 路由接管，失败不回退旧直发（避免重复触达）；关闭总闸即回到旧链路。
+- **F1 长期观看经历（`CEP_ROLE_ACTIVITY_WRITE_ENABLE`，默认关）**：插件侧接线 `record_video_watch`，只在总闸、F1 开关、宿主声明 `role_activities.write` 且窗口显式授权该能力同时满足时，为已完成观看发送受限事实（`watch_id / video_ref / evidence / title / summary / reflection`）。F1 真正启用并获授权时，旧的 `remember_watch_context` 陪伴记忆写入让位，避免同一经历双写；未授权或宿主不支持时保持关闭，不伪成功。宿主侧两跳收据与记忆摄取不在本仓，由宿主 fork 负责。
+- **F2 日程 routine（`CEP_ROUTINE_ENABLE`，默认关）**：插件侧接线 `run_routine`，向支持 `routine.register` 的宿主登记 `bili_video_watch`「刷会儿视频」（1–15 分钟，描述为每次最多完整看一条并评分、不代发消息）；宿主派发时回调 `run_routine`，复用 `_run_proactive_inner(max_watch=1)` 只跑插件自己的主动观看流程，并按约定返回 `status / reason / watch_event_id / share_intent`。不满足主动观看门禁时报告不可用或跳过；真实执行耗时受宿主 300 秒超时约束。
+- **只读联动状态 `GET /astrbot_plugin_bili_scroll/companion/status`（`core/webui_bridge.py`、`core/companion_cep/status.py`）**：只从内存白名单快照投影，不调用宿主方法、不触发外发、不写文件。返回六态 `enabled / disabled / pending / needs_auth / unsupported / unavailable` 与证据 `host_ack / local_only`，按固定能力目录逐项标注：`afterglow.record` 首版关闭，pull `proactive.ability` 标为需宿主账号授予，`activity_lease.manage` 标为窗口能力不可用，不显示假绿灯。进程内令牌桶限流（容量 10、每秒补 0.5），限流返回 429、快照不可读返回 503，均为固定错误体；响应带 `Cache-Control: no-store`。不返回 token、授权版本或隐私字段，F1/F2 诊断只在 `client.diagnostics()`，不进 HTTP DTO；目前只有接口，联动页面不在本次范围。
+- **三个开关默认均关（`_conf_schema.json`）**：`CEP_LINK_ENABLE`（接入陪伴 CEP v2，仅入队候选）、`CEP_ROLE_ACTIVITY_WRITE_ENABLE`（F1 把看完的视频记为陪伴角色的长期经历）、`CEP_ROUTINE_ENABLE`（F2 向陪伴日程登记刷视频 routine），`default` 均为 `false`。
+- **假宿主契约测试**：`tests/fakes/companion_host.py` 的 `FakeCompanionHost` 严格按 7.6.7 契约（窗口能力不含 `afterglow.record`），`ForkCompanionHost` 仅作 F1/F2 插件侧契约替身，不声明为原版已有能力。新增离线用例覆盖发现/协商/注册、窗口授权前后（`needs_auth` → 授权后可提交）、宿主重载后重新注册、无授权或无能力不提交、候选内容与幂等、未知结果不重发、F1/F2 基本约定与状态脱敏；全程假宿主，不联网、不发真实消息。
+
+### 同批未推的界面与分享修复（2026-12-18–19，7 个提交）
+
+- **引用分享卡片说「看看这个 / 发我」（`core/tools.py`）**：用户引用含链接的分享卡片并明确说要看的，`bili_parse_video` 放行这类意图并可用引用里的链接；两个工具描述写明「看视频本身用 `bili_parse_video`，`watch_video` 只用于看内容/总结」，不再只回「在看」而不发视频。
+- **界面可访问性、对比度与响应式（`pages/bilibot/`）**：深色主题强调色对比度达标，清理与状态无关的装饰动效；配置搜索只重渲染结果区、输入组字不重渲染并防抖；新增 hash 路由，刷新、后退、深链成立；引导弹窗补焦点陷阱、Esc/遮罩关闭与焦点归还；错误提示常驻可关、失败回显字段名；扩展工作区补浅色主题；修正文字字号下限、`rail` 模式导航名称、窄屏按钮与步进器触控尺寸、页面横向溢出等问题。
+- **滚动性能与设计文档（`pages/bilibot/app.js`、`pages/bilibot/design/`、`pages/bilibot/DESIGN.md`）**：滚动时不再每帧往 `<html>` 写继承属性，改为只更新顶栏进度与页头视差真正消费的变量，消除整棵样式树重算；按文档核对并修正抽屉标题与关闭字形尺寸、无效的圆角回退、内嵌阴影不随主题变化等代码漂移。新增 `DESIGN.md` 记录颜色、排版、圆角、间距与组件规范。
+
+### 未做、未验证与边界
+
+- **真实环境未验证**：本次验证均为离线用例、替身与本地脚本。未连接真实陪伴宿主、真实 Dashboard 或真实授权，未做真实主动消息投递、回执与撤回验证；未用真实 B 站账号复测平台限流、扣币、公开评论与真 @ 可见性、真实模型/ffmpeg 后段抽帧或 72 小时长跑。上线前仍需真机验收。
+- **CEP v2 是实验性的插件侧实现**：F1/F2 所需的 `role_activities.write`、`routine.register`、`routine.execute` 是宿主 fork 新增能力，7.6.7 原版没有；`afterglow.record`、pull `proactive.ability`、`activity_lease.manage` 不在 7.6.7 窗口能力内，首版不启用。`accepted=True` 只表示候选已入队，真实投递仍受宿主侧前置修复与另行立项约束；三个开关默认关，真实宿主、真实账号与 B 站验证均未做。
+- **B1 / B8 的未做项**：B1 的「下载整片后纯抽帧」生产路径在工作版不存在、未接入；性能副本不在本机，其 `tests/test_performance_paths.py`、阶段 02/04 验收数与真实 120 秒样片复测均未做。B8 第三处 `app.js` 的 `reuseBase` 在工作版不存在，不适用、未做。
+- **其它边界**：B14 的 Creator 仓库同步与双端 SHA 对账未做；P1 各项由工作版实现，未整体合并性能副本。`partial`（部分片段）目前仍按 `video_media` 评价、只透传标记，是否不评分待产品确认。前端 D0–D5 除 B10 热修外未开始。本段不涉及版本号 bump、tag 或发布，插件版本仍为 `2.2.1-beta.1`。
+
 ## v2.2.1-beta.1 — 2026-12-16
 
 > 修复版：引用一条消息不再触发解析，视频下载不再被 IPv6 卡死。
