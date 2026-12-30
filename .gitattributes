@@ -1,0 +1,18 @@
+# 发布物排除：git archive / 遵循 export-ignore 的打包器会把下列路径剔出产物。
+# 模式与 .gitignore 的同名段保持一致：仅 pages/bilibot 的本地备份与草稿。
+# 目录形式的备份（如 design.bak-glass-*/）需额外的 /** 规则才能剔除其中每个文件。
+pages/bilibot/**/*.bak* export-ignore
+pages/bilibot/**/*.bak*/** export-ignore
+pages/bilibot/**/*.draft* export-ignore
+pages/bilibot/**/*.draft*/** export-ignore
+pages/bilibot/**/draft-* export-ignore
+pages/bilibot/**/draft-*/** export-ignore
+pages/bilibot/**/*.wip* export-ignore
+pages/bilibot/**/*.wip*/** export-ignore
+pages/bilibot/**/*.orig export-ignore
+pages/bilibot/**/*.tmp export-ignore
+pages/bilibot/**/*~ export-ignore
+pages/bilibot/**/草稿* export-ignore
+pages/bilibot/**/草稿*/** export-ignore
+pages/bilibot/**/*草稿* export-ignore
+pages/bilibot/**/*草稿*/** export-ignore

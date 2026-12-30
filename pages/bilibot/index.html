@@ -11,15 +11,29 @@
   <link rel="icon" type="image/png" href="./assets/logo.png" />
   <title>我会自己刷B站</title>
 
-  <!-- 设计系统：令牌 → 基础 → 外壳 → 组件 → 页面 → 工作室 → 动效 -->
+  <!-- 设计系统：令牌 → 基础 → 外壳 → 组件 → 页面 → 动效。
+       studio.css（仅扩展工作区）与 motion-pro.css（Motion v2 增强）不再同步阻塞首屏，
+       由 app.js 的 ensureLazyStylesheet 按需插入 <link>。 -->
   <link rel="stylesheet" href="./design/tokens.css" />
   <link rel="stylesheet" href="./design/base.css" />
   <link rel="stylesheet" href="./design/shell.css" />
   <link rel="stylesheet" href="./design/components.css" />
   <link rel="stylesheet" href="./design/pages.css" />
-  <link rel="stylesheet" href="./design/studio.css" />
   <link rel="stylesheet" href="./design/motion.css" />
-  <link rel="stylesheet" href="./design/motion-pro.css" />
+  <script>
+    // 普通宿主页不请求 studio.css。只有宿主在脚本执行前已写入 data-mode="extension"
+    // 时才在这里同步补回 Studio 样式，避免扩展态先裸样渲染；app.js 会复用这张 link。
+    (function () {
+      if (document.documentElement.getAttribute("data-mode") !== "extension") return;
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "./design/studio.css";
+      link.setAttribute("data-lazy-stylesheet", "studio");
+      link.onload = function () { link.dataset.lazyState = "loaded"; };
+      link.onerror = function () { link.dataset.lazyState = "error"; };
+      document.head.appendChild(link);
+    })();
+  </script>
 </head>
 <body>
   <div class="ambient" aria-hidden="true">
