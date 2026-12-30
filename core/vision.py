@@ -7,6 +7,16 @@ from .safe_logger import logger
 from .video_diagnostics import set_call_diagnostic, exception_detail, safe_detail
 from .usage import record as record_usage
 
+def _dot(left, right):
+    """Python 3.10/3.11 的点积回退（3.12+ 用 math.sumprod）。"""
+    return sum(x * y for x, y in zip(left, right))
+
+
+try:  # Python 3.12+ 的 C 级点积
+    from math import sumprod as _sumprod
+except ImportError:  # Python 3.10/3.11 兼容回退
+    _sumprod = _dot
+
 
 # 服务端明确拒绝「这种 content 不吃」的信号。命中即视为模型能力问题，
 # 不值得对同一段视频反复重试，直接跳过视频直读阶段。
@@ -145,9 +155,9 @@ class VisionMixin:
         if len(a) != len(b):
             # 维度不同说明来自不同 embedding 模型，相似度无意义
             return 0
-        dot = sum(x * y for x, y in zip(a, b))
-        na = math.sqrt(sum(x * x for x in a))
-        nb = math.sqrt(sum(x * x for x in b))
+        dot = _sumprod(a, b)
+        na = math.sqrt(_sumprod(a, a))
+        nb = math.sqrt(_sumprod(b, b))
         return dot / (na * nb) if na and nb else 0
 
     # ── 视觉模型客户端 ──

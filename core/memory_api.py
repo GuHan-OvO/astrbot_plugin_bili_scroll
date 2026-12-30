@@ -278,19 +278,23 @@ class BiliBotMemoryAPI:
                     and self.bot._memory_visible_to(item, reader_scope, uid)
                     and item.get("embedding")
                 ]
-                scored = sorted(
-                    (
+                ranker = getattr(self.bot, "_rank_semantic_candidates", None)
+                if callable(ranker):
+                    scored = ranker(query_embedding, candidates, video_limit)
+                else:  # 兼容只实现旧余弦接口的测试替身
+                    scored = sorted(
                         (
-                            self.bot._cosine_similarity(
-                                query_embedding, item["embedding"]
-                            ) * self.bot._memory_recall_weight(item),
-                            item,
-                        )
-                        for item in candidates
-                    ),
-                    key=lambda pair: pair[0],
-                    reverse=True,
-                )
+                            (
+                                self.bot._cosine_similarity(
+                                    query_embedding, item["embedding"]
+                                ) * self.bot._memory_recall_weight(item),
+                                item,
+                            )
+                            for item in candidates
+                        ),
+                        key=lambda pair: pair[0],
+                        reverse=True,
+                    )
                 for score, item in scored:
                     if score < 0.5 or len(video_memories) >= video_limit:
                         break
