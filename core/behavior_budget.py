@@ -86,6 +86,24 @@ class BehaviorBudget:
         if global_daily:
             rules.append(("behavior:global:day", day_key, global_daily))
 
+        # A8 记账边界：按「这次动作实际包含哪些意图」记专项额度，而不是只看动作名。
+        # - 公开写（主动评论 / 评论区公开 @）共用公开评论额度；上限 0 = 禁止，
+        #   因此 0 也必须产出规则，让预占必然失败。
+        # - 推荐意图走独立类型；推荐日限 0 = 不限，仅 >0 时才加规则。
+        # - 合并文案（一次公开写 + 一次推荐意图）同时带两个标记：公开额度记一次、
+        #   推荐意图记一次；分开发则每次公开写各自过公开预算。
+        public_write = bool(metadata.get("public_write")) or kind == "proactive_comment"
+        recommend_intent = (
+            bool(metadata.get("recommend_intent")) or kind == "proactive_owner_recommend"
+        )
+        if public_write:
+            public_limit = self._int("PROACTIVE_COMMENT_DAILY_LIMIT", 2)
+            rules.append(("behavior:proactive_comment:day", day_key, public_limit))
+        if recommend_intent:
+            recommend_limit = self._int("RECOMMEND_OWNER_DAILY_LIMIT", 3)
+            if recommend_limit:
+                rules.append(("behavior:proactive_owner_recommend:day", day_key, recommend_limit))
+
         if kind == "comment_reply":
             limit = self._int("AUTONOMOUS_REPLY_DAILY_LIMIT", 80)
             if limit:
@@ -111,10 +129,6 @@ class BehaviorBudget:
             limit = self._int("PROACTIVE_DAILY_LIMIT", 0)
             if limit:
                 rules.append(("behavior:proactive_watch:day", day_key, limit))
-        elif kind == "proactive_comment":
-            limit = self._int("PROACTIVE_COMMENT_DAILY_LIMIT", 2)
-            if limit:
-                rules.append(("behavior:proactive_comment:day", day_key, limit))
         return rules
 
     def reserve_in_transaction(

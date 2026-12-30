@@ -805,24 +805,46 @@ class ProactiveMixin:
 
     @staticmethod
     def _today_proactive_comment_count(watch_log, proactive_log=None):
+        """今天已公开的评论数（主动评论 + 评论区公开 @，合并文案只算一次）。
+
+        以真实动作标识统计：优先 ``watch_id``（观看记录与发评记录共用同一个），
+        其次是番剧等没有 watch_id 时的 ``action_key`` / ``rpid``；旧数据才回退
+        ``time|对象``。同分钟两次不同的合法动作各有各的编号，不会合成一条；
+        同一次动作被两条记录在不同分钟写下，也能按编号并成一条。
+        """
         today = datetime.now().strftime("%Y-%m-%d")
         actions = set()
+
+        def _action_identity(item, time_text):
+            watch_id = str(item.get("watch_id") or "").strip()
+            if watch_id:
+                return f"watch:{watch_id}"
+            action_key = str(item.get("action_key") or "").strip()
+            if action_key:
+                return f"action:{action_key}"
+            try:
+                rpid = int(item.get("comment_rpid") or item.get("rpid") or 0)
+            except (TypeError, ValueError):
+                rpid = 0
+            if rpid > 0:
+                return f"rpid:{rpid}"
+            identity = str(item.get("bvid") or item.get("title") or item.get("type") or "unknown")
+            return f"legacy:{time_text}|{identity}"
+
         for item in proactive_log or []:
             if not isinstance(item, dict):
                 continue
             time_text = str(item.get("time") or "")
             if not time_text.startswith(today):
                 continue
-            identity = str(item.get("bvid") or item.get("title") or item.get("type") or "unknown")
-            actions.add(f"{time_text}|{identity}")
+            actions.add(_action_identity(item, time_text))
         for item in watch_log or []:
             if not isinstance(item, dict) or "💬评论" not in (item.get("actions") or []):
                 continue
             time_text = str(item.get("time") or "")
             if not time_text.startswith(today):
                 continue
-            identity = str(item.get("bvid") or item.get("title") or "unknown")
-            actions.add(f"{time_text}|{identity}")
+            actions.add(_action_identity(item, time_text))
         return len(actions)
 
     def _fallback_proactive_search_queries(self, watch_log=None):
@@ -1749,6 +1771,60 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             logger.debug(f"[BiliBot] 观看记忆注入失败（不影响本轮）：{exc}")
             return False
 
+    async def _compose_owner_recommendation(self, *, on, delivery, title, video_description, review, rec_reason):
+        """让模型写一句给主人的推荐语；选择不分享时抛 ContentProtocolError(recommendation_skipped)。"""
+        owner_interest = await self._owner_recommendation_context(
+            f"{title} {(video_description or '')[:500]}"
+        )
+        delivery_scene = {
+            "private_message": "通过B站私信把链接分享给对方",
+            "comment": "在视频评论区@对方",
+            "both": "通过B站私信分享，并在视频评论区@对方",
+            "qq_private": "通过QQ私信把链接分享给对方",
+            "bili_private_and_qq": "通过B站私信和QQ私信分享",
+            "all": "通过B站私信、QQ私信分享，并在视频评论区@对方",
+        }.get(delivery, "通过B站私信把链接分享给对方")
+        rec_prompt = f"""你刚看完一个B站视频，自己发现了值得分享的具体点，想告诉{on}。现在要{delivery_scene}，请写一句自然的随手分享，不必假定对方也有相同爱好。
+
+视频信息：
+- 标题：「{title}」
+- 视频内容：{(video_description or '')[:320]}
+- 你看完的感想：{review or '挺有意思的'}
+- 你想推荐给ta的原因：{rec_reason or '单纯想分享'}
+{('- 对方画像与相关记忆（只使用其中明确的信息）：' + owner_interest) if owner_interest else ''}
+
+只写推荐时附带的那句话。要求：
+- 优先提一个自己真的看完后在意的具体点；有可靠兴趣线索时再轻轻带出为什么想到对方，不必每次直说“想到你”
+- 没有可靠兴趣线索就只说自己的真实感受，像熟人顺手丢来一个东西，不假装了解对方
+- 自己的爱好不是对方的爱好。没有对方明确反馈，不能因自己喜欢或以前分享过就写“你肯定喜欢”
+- 不照搬“推荐理由”字段，不总结整部视频，不写“我为你找到了”或“给你推荐一个”
+- 私信语气可以更松一点；评论区语气要让路人看到也能理解，不暴露私下记忆
+- 禁止“快来看”“超好看”“强烈推荐”“不看后悔”“墙裂安利”等催促和营销腔
+- 不复述完整标题，不要堆感叹号、连续撒娇或以问题句催对方回应
+- 12-42字，通常一句，说完自然收住
+- 不要带@符号、不要带人名或称呼（系统会按发送方式处理）
+- 写不自然、没有具体看点或这一刻并不想分享时，可以放弃；缺少对方的兴趣记录不影响自然分享
+{RECOMMENDATION_SCHEMA_PROMPT}"""
+        custom_rec_inst = self.config.get("CUSTOM_RECOMMEND_INSTRUCTION", "")
+        if custom_rec_inst:
+            rec_prompt += f"\n【补充提示词】{custom_rec_inst}"
+        rec_output = await getattr(self, "_generation_llm_call", self._llm_call)(
+            rec_prompt, system_prompt=await self._get_system_prompt(), max_tokens=180
+        )
+        try:
+            rec_result = parse_recommendation(rec_output)
+        except ContentProtocolError as exc:
+            logger.warning(f"[BiliBot] 主人推荐结构校验失败，放弃分享: {exc}")
+            rec_result = {"decision": "skip", "text": ""}
+        if rec_result["decision"] != "share":
+            raise ContentProtocolError("recommendation_skipped")
+        rec_text = re.sub(r'@\S+\s*', '', rec_result["text"])
+        rec_text = re.sub(r'[\r\n]+', ' ', rec_text).strip(' "“”\'')[:48]
+        owner_name = (self.config.get("OWNER_NAME", "") or "").strip()
+        _name_patterns = ["主人", "亲爱的"] + ([re.escape(owner_name)] if owner_name else [])
+        rec_text = re.sub(rf'^({"|".join(_name_patterns)})[，,\s]*', '', rec_text)
+        return rec_text
+
     async def _send_owner_recommend_qq(self, text, bvid):
         """给主人发 QQ 推荐。返回三态 WriteResult。
 
@@ -2453,169 +2529,163 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                         ).success:
                             actions.append("⭐收藏")
                             logger.info("[BiliBot] ⭐ 收藏成功")
+                    # ── A8：公开评论与给主人推荐（一次公开写 + 一次推荐意图）──
+                    # 1) 普通主动评论：先过统一门槛（含开关/每日上限/单次观看上限）。
+                    public_comment_text = ""
                     if not interaction_failed and self._action_decision("comment", score=score, evaluation=evaluation, video=video, daily_used=comment_count, per_video_used=0, daily_limit=daily_comment_limit, per_video_limit=per_video_comment, scope="proactive").allowed:
-                        proactive_comment = await self._generate_proactive_comment(analysis_info, video_description)
-                        comment_outcome = None
-                        if proactive_comment:
-                            comment_outcome = await self._execute_proactive_action(
-                                f"proactive_comment:{watch_id}",
-                                "proactive_comment",
-                                bvid,
-                                lambda: self._send_comment(oid, proactive_comment),
-                            )
-                        if comment_outcome is not None and comment_outcome.success:
-                            actions.append("💬评论")
-                            comment_count += 1
-                            posted_comment = str(proactive_comment)
-                            comment_status = "accepted"
-                            value = comment_outcome.value
-                            comment_rpid = receipt_rpid(value)
-                            logger.info(f"[BiliBot] 💬 评论成功：{proactive_comment}")
-                            commented_videos.add(bvid)
-                            commented_videos |= set(self._load_json(COMMENTED_FILE, []))
-                            self._save_json(COMMENTED_FILE, list(commented_videos))
-                            pl = self._load_json(PROACTIVE_LOG_FILE, [])
-                            pl.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid, "title": video.get("title", ""), "comment": proactive_comment})
-                            self._save_json(PROACTIVE_LOG_FILE, pl[-100:])
-                        elif comment_outcome is not None:
-                            comment_status = (
-                                "unknown" if str(comment_outcome.state) == "unknown" else "failed"
-                            )
+                        public_comment_text = await self._generate_proactive_comment(analysis_info, video_description) or ""
+                    # 2) 主人推荐：按推荐动作类型生成文案；推荐独立于互动失败，但公开 @ 属于公开写。
+                    delivery = self._owner_recommend_delivery() if owner_recommend_ready else "off"
+                    owner_mid = str(self.config.get("OWNER_MID", "") or "").strip()
+                    owner_bili = self.config.get("OWNER_BILI_NAME", "")
+                    owner_rec_text = ""
+                    sent_owner_recommend = False
                     if owner_recommend_ready:
                         on = self.config.get("OWNER_NAME", "") or "主人"
-                        owner_mid = str(self.config.get("OWNER_MID", "") or "").strip()
-                        owner_bili = self.config.get("OWNER_BILI_NAME", "")
-                        delivery = self._owner_recommend_delivery()
                         try:
-                            rec_reason = evaluation.get("recommend_reason", "")
-                            owner_interest = await self._owner_recommendation_context(
-                                f"{video.get('title', '')} {(video_description or '')[:500]}"
+                            owner_rec_text = await self._compose_owner_recommendation(
+                                on=on, delivery=delivery, title=video.get("title", ""),
+                                video_description=video_description, review=review,
+                                rec_reason=evaluation.get("recommend_reason", ""),
                             )
-                            delivery_scene = {
-                                "private_message": "通过B站私信把链接分享给对方",
-                                "comment": "在视频评论区@对方",
-                                "both": "通过B站私信分享，并在视频评论区@对方",
-                                "qq_private": "通过QQ私信把链接分享给对方",
-                                "bili_private_and_qq": "通过B站私信和QQ私信分享",
-                                "all": "通过B站私信、QQ私信分享，并在视频评论区@对方",
-                            }.get(delivery, "通过B站私信把链接分享给对方")
-                            rec_prompt = f"""你刚看完一个B站视频，自己发现了值得分享的具体点，想告诉{on}。现在要{delivery_scene}，请写一句自然的随手分享，不必假定对方也有相同爱好。
-
-视频信息：
-- 标题：「{video.get('title', '')}」
-- 视频内容：{(video_description or '')[:320]}
-- 你看完的感想：{review or '挺有意思的'}
-- 你想推荐给ta的原因：{rec_reason or '单纯想分享'}
-{('- 对方画像与相关记忆（只使用其中明确的信息）：' + owner_interest) if owner_interest else ''}
-
-只写推荐时附带的那句话。要求：
-- 优先提一个自己真的看完后在意的具体点；有可靠兴趣线索时再轻轻带出为什么想到对方，不必每次直说“想到你”
-- 没有可靠兴趣线索就只说自己的真实感受，像熟人顺手丢来一个东西，不假装了解对方
-- 自己的爱好不是对方的爱好。没有对方明确反馈，不能因自己喜欢或以前分享过就写“你肯定喜欢”
-- 不照搬“推荐理由”字段，不总结整部视频，不写“我为你找到了”或“给你推荐一个”
-- 私信语气可以更松一点；评论区语气要让路人看到也能理解，不暴露私下记忆
-- 禁止“快来看”“超好看”“强烈推荐”“不看后悔”“墙裂安利”等催促和营销腔
-- 不复述完整标题，不要堆感叹号、连续撒娇或以问题句催对方回应
-- 12-42字，通常一句，说完自然收住
-- 不要带@符号、不要带人名或称呼（系统会按发送方式处理）
-- 写不自然、没有具体看点或这一刻并不想分享时，可以放弃；缺少对方的兴趣记录不影响自然分享
-{RECOMMENDATION_SCHEMA_PROMPT}"""
-                            custom_rec_inst = self.config.get("CUSTOM_RECOMMEND_INSTRUCTION", "")
-                            if custom_rec_inst:
-                                rec_prompt += f"\n【补充提示词】{custom_rec_inst}"
-                            rec_output = await getattr(self, "_generation_llm_call", self._llm_call)(rec_prompt, system_prompt=await self._get_system_prompt(), max_tokens=180)
-                            try:
-                                rec_result = parse_recommendation(rec_output)
-                            except ContentProtocolError as exc:
-                                logger.warning(f"[BiliBot] 主人推荐结构校验失败，放弃分享: {exc}")
-                                rec_result = {"decision": "skip", "text": ""}
-                            if rec_result["decision"] != "share":
-                                raise ContentProtocolError("recommendation_skipped")
-                            rec_text = re.sub(r'@\S+\s*', '', rec_result["text"])
-                            rec_text = re.sub(r'[\r\n]+', ' ', rec_text).strip(' "“”\'')[:48]
-                            owner_name = (self.config.get("OWNER_NAME", "") or "").strip()
-                            _name_patterns = ["主人", "亲爱的"] + ([re.escape(owner_name)] if owner_name else [])
-                            rec_text = re.sub(rf'^({"|".join(_name_patterns)})[，,\s]*', '', rec_text)
-                            sent_owner_recommend = False
-                            if delivery in {"private_message", "both", "bili_private_and_qq", "all"}:
-                                if owner_mid:
-                                    private_msg = (
-                                        f"{rec_text}\n"
-                                        f"https://www.bilibili.com/video/{bvid}"
-                                    )
-                                    if (
-                                        await self._execute_proactive_action(
-                                            f"proactive_owner_private:{watch_id}",
-                                            "proactive_owner_recommend",
-                                            owner_mid,
-                                            lambda: self._send_bili_private_message(
-                                                owner_mid, private_msg
-                                            ),
-                                        )
-                                    ).success:
-                                        actions.append("✉️私信推荐给主人")
-                                        sent_owner_recommend = True
-                                        logger.info(
-                                            f"[BiliBot] ✉️ 已通过B站私信给主人分享：{bvid}"
-                                        )
-                                else:
-                                    logger.warning(
-                                        "[BiliBot] 跳过B站私信推荐：未配置 OWNER_MID"
-                                    )
-                            if delivery in {"comment", "both", "all"}:
-                                if owner_bili:
-                                    # 真 @ 需要 at_name_to_mid：只拼正文里的 @名字 是纯文本，
-                                    # B站 不会解析成提及、也不会推送给对方。
-                                    at_map = build_mention_map(owner_bili, owner_mid)
-                                    rec_msg = compose_comment(rec_text, owner_bili)
-                                    if at_map:
-                                        logger.info(f"[BiliBot] 本次带真 @ 映射：{at_map}")
-                                    else:
-                                        logger.warning(
-                                            "[BiliBot] 缺少有效的 OWNER_MID，本次只发纯文本 @"
-                                        )
-                                    if (
-                                        await self._execute_proactive_action(
-                                            f"proactive_owner_comment:{watch_id}",
-                                            "proactive_owner_recommend",
-                                            bvid,
-                                            lambda: self._send_comment(
-                                                oid, rec_msg, at_name_to_mid=at_map
-                                            ),
-                                        )
-                                    ).success:
-                                        actions.append("📢评论区推荐给主人")
-                                        sent_owner_recommend = True
-                                        logger.info(f"[BiliBot] 📢 已在评论区@主人：{rec_msg}")
-                                else:
-                                    logger.warning(
-                                        "[BiliBot] 跳过评论区推荐：未配置 OWNER_BILI_NAME"
-                                    )
-                            if delivery in {"qq_private", "bili_private_and_qq", "all"}:
-                                if (
-                                    await self._execute_proactive_action(
-                                            f"proactive_owner_qq:{watch_id}",
-                                        "proactive_owner_recommend",
-                                        bvid,
-                                        lambda: self._send_owner_recommend_qq(rec_text, bvid),
-                                        metadata={"channel": "qq_private"},
-                                    )
-                                ).success:
-                                    actions.append("💬QQ推荐给主人")
-                                    sent_owner_recommend = True
-                            if sent_owner_recommend:
-                                owner_recommend_count += 1
-                                self._owner_last_recommended_at = datetime.now().strftime("%Y-%m-%d %H:%M")
-                                self._owner_recommended_bvids.add(bvid)
-                                recommend_ledger[bvid] = {"time": self._owner_last_recommended_at, "title": video.get("title", "")}
-                                self._save_json(OWNER_RECOMMEND_LOG_FILE, recommend_ledger)
                         except ContentProtocolError as e:
                             if str(e) == "recommendation_skipped":
                                 logger.info("[BiliBot] 本次主人推荐选择不发送")
                             else:
                                 logger.warning(f"[BiliBot] 主人推荐内容无效: {e}")
+                            owner_rec_text = ""
                         except Exception as e:
-                            logger.warning(f"[BiliBot] 生成或发送主人推荐失败: {e}")
+                            logger.warning(f"[BiliBot] 生成主人推荐失败: {e}")
+                            owner_rec_text = ""
+                    want_private = bool(owner_rec_text) and delivery in {"private_message", "both", "bili_private_and_qq", "all"}
+                    want_comment_at = bool(owner_rec_text) and delivery in {"comment", "both", "all"}
+                    want_qq = bool(owner_rec_text) and delivery in {"qq_private", "bili_private_and_qq", "all"}
+                    # 3) 公开写额度（主动评论与公开 @ 共用；上限 0 = 禁止）。
+                    public_slot_available = public_write_allowed(
+                        self.config, comment_count, daily_limit=daily_comment_limit
+                    )
+                    at_map = {}
+                    at_target_ready = False
+                    if want_comment_at:
+                        if owner_bili:
+                            # 真 @ 需要 at_name_to_mid：只拼正文里的 @名字 是纯文本，
+                            # B站 不会解析成提及、也不会推送给对方。
+                            at_map = build_mention_map(owner_bili, owner_mid)
+                            if at_map:
+                                logger.info(f"[BiliBot] 本次带真 @ 映射：{at_map}")
+                            else:
+                                logger.warning("[BiliBot] 缺少有效的 OWNER_MID，本次只发纯文本 @")
+                            at_target_ready = True
+                        else:
+                            logger.warning("[BiliBot] 跳过评论区推荐：未配置 OWNER_BILI_NAME")
+                    merged_public = bool(public_slot_available and public_comment_text and want_comment_at and at_target_ready)
+                    separate_at = bool(public_slot_available and want_comment_at and at_target_ready and not merged_public)
+                    if want_comment_at and at_target_ready and not public_slot_available:
+                        logger.info("[BiliBot] 公开评论额度已满或已禁止，跳过评论区 @ 推荐")
+                    # 4) 公开写只提交一次：合并时一条评论同时是普通评论 + @ 推荐；否则各自一条。
+                    public_text = ""
+                    public_at = {}
+                    public_meta = {"public_write": True, "recommend_intent": False}
+                    if merged_public:
+                        public_text = compose_comment(f"{public_comment_text} {owner_rec_text}", owner_bili)
+                        public_at = {"at_name_to_mid": at_map}
+                        public_meta = {"public_write": True, "recommend_intent": True, "merged_owner_recommend": True, "channel": "comment"}
+                    elif public_slot_available and public_comment_text:
+                        public_text = str(public_comment_text)
+                    elif separate_at:
+                        public_text = compose_comment(owner_rec_text, owner_bili)
+                        public_at = {"at_name_to_mid": at_map}
+                        public_meta = {"public_write": True, "recommend_intent": True, "channel": "comment"}
+                    if public_text:
+                        comment_outcome = await self._execute_proactive_action(
+                            f"proactive_comment:{watch_id}",
+                            "proactive_comment",
+                            bvid,
+                            lambda: self._send_comment(oid, public_text, **public_at),
+                            metadata=public_meta,
+                        )
+                        if comment_outcome.success:
+                            comment_count += 1
+                            comment_status = "accepted"
+                            comment_rpid = receipt_rpid(comment_outcome.value)
+                            recommend_part = bool(public_meta.get("recommend_intent"))
+                            pl_entry = {
+                                "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                "bvid": bvid, "title": video.get("title", ""), "comment": public_text,
+                                "watch_id": watch_id, "rpid": comment_rpid,
+                            }
+                            if merged_public:
+                                actions.append("💬评论")
+                                actions.append("📢评论区推荐给主人")
+                                posted_comment = str(public_text)
+                                sent_owner_recommend = True
+                                logger.info(f"[BiliBot] 📢 合并公开评论成功（评论 + @主人）：{public_text}")
+                            elif recommend_part:
+                                actions.append("📢评论区推荐给主人")
+                                sent_owner_recommend = True
+                                pl_entry["type"] = "owner_recommend"
+                                logger.info(f"[BiliBot] 📢 已在评论区@主人：{public_text}")
+                            else:
+                                actions.append("💬评论")
+                                posted_comment = str(public_text)
+                                logger.info(f"[BiliBot] 💬 评论成功：{public_text}")
+                            if not separate_at:
+                                commented_videos.add(bvid)
+                                commented_videos |= set(self._load_json(COMMENTED_FILE, []))
+                                self._save_json(COMMENTED_FILE, list(commented_videos))
+                            pl = self._load_json(PROACTIVE_LOG_FILE, [])
+                            pl.append(pl_entry)
+                            self._save_json(PROACTIVE_LOG_FILE, pl[-100:])
+                        else:
+                            comment_status = (
+                                "unknown" if str(comment_outcome.state) == "unknown" else "failed"
+                            )
+                            if str(comment_outcome.reason).startswith("budget_exhausted:"):
+                                logger.info(f"[BiliBot] 公开评论额度不足，本次公开写未提交：{comment_outcome.reason}")
+                    if want_private:
+                        if owner_mid:
+                            private_msg = (
+                                f"{owner_rec_text}\n"
+                                f"https://www.bilibili.com/video/{bvid}"
+                            )
+                            if (
+                                await self._execute_proactive_action(
+                                    f"proactive_owner_private:{watch_id}",
+                                    "proactive_owner_recommend",
+                                    owner_mid,
+                                    lambda: self._send_bili_private_message(
+                                        owner_mid, private_msg
+                                    ),
+                                    metadata={"channel": "private_message", "recommend_intent": True},
+                                )
+                            ).success:
+                                actions.append("✉️私信推荐给主人")
+                                sent_owner_recommend = True
+                                logger.info(
+                                    f"[BiliBot] ✉️ 已通过B站私信给主人分享：{bvid}"
+                                )
+                        else:
+                            logger.warning(
+                                "[BiliBot] 跳过B站私信推荐：未配置 OWNER_MID"
+                            )
+                    if want_qq:
+                        if (
+                            await self._execute_proactive_action(
+                                f"proactive_owner_qq:{watch_id}",
+                                "proactive_owner_recommend",
+                                bvid,
+                                lambda: self._send_owner_recommend_qq(owner_rec_text, bvid),
+                                metadata={"channel": "qq_private", "recommend_intent": True},
+                            )
+                        ).success:
+                            actions.append("💬QQ推荐给主人")
+                            sent_owner_recommend = True
+                    if sent_owner_recommend:
+                        owner_recommend_count += 1
+                        self._owner_last_recommended_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+                        self._owner_recommended_bvids.add(bvid)
+                        recommend_ledger[bvid] = {"time": self._owner_last_recommended_at, "title": video.get("title", "")}
+                        self._save_json(OWNER_RECOMMEND_LOG_FILE, recommend_ledger)
             if not interaction_failed and self._action_decision("follow", score=score, evaluation=evaluation, video=video).allowed:
                 if (
                     await self._execute_proactive_action(
@@ -2998,6 +3068,8 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                                 "title": video.get("title", ""),
                                 "comment": proactive_comment,
                                 "type": "special_follow",
+                                "watch_id": watch_id,
+                                "rpid": comment_rpid,
                             })
                             self._save_json(PROACTIVE_LOG_FILE, pl[-100:])
                         elif comment_outcome is not None:
