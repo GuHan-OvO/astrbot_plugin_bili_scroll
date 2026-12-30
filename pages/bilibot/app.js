@@ -188,6 +188,10 @@ const state = {
   interest: {},
   taste: { profile: null, promptBlock: "" },
   tasteDraft: null,
+  // 草稿基于的服务端画像快照（判断编辑期间远端有没有变过）与远端变更提示
+  tasteDraftBase: null,
+  tasteNotice: "",
+  tasteSaving: false,
   tasteCandidate: null,
   tasteSelection: new Set(),
   security: {},
@@ -1168,10 +1172,9 @@ async function refreshPageData(page) {
     if (!state.modelOptions) await loadModelOptions();
   } else if (page === "taste") {
     const result = await apiGet("taste/profile");
-    state.taste = { profile: result?.profile || null, promptBlock: result?.prompt_block || "" };
-    // 重新读取时丢弃未保存的草稿与勾选，避免页面显示的是上一次的编辑
-    state.tasteDraft = null;
-    state.tasteSelection = new Set();
+    // U1/U2：刷新只更新没改过的部分；手工草稿保留（刷新后从会话存储恢复），
+    // 远端在编辑期间变了只提示比较，不直接覆盖。
+    syncTasteFromServer(result);
   } else if (page === "models") {
     await loadModelOptions();
   }
@@ -3197,16 +3200,108 @@ function renderAllConfig() {
 // 画像只在「保存」时落盘；「从人设总结」的结果先放 state.tasteCandidate，
 // 用户在候选卡里勾选、点「全部增加 / 选择增加」才并入画像，避免误点冲掉手改内容。
 
+const TASTE_KINDS = ["interests", "dislikes", "explore_seeds"];
+// 画像草稿和一般配置一样跨页保留；另外放进 sessionStorage，刷新当前标签页也能恢复。
+// 只存未保存的草稿，连同它基于的服务端画像快照（用来判断远端有没有在编辑期间变过）。
+const TASTE_DRAFT_KEY = "bilibot.taste.draft.v1";
+
+function tasteDraftFromProfile(profile) {
+  const source = profile && typeof profile === "object" ? profile : {};
+  const draft = {};
+  for (const kind of TASTE_KINDS) draft[kind] = structuredClone(Array.isArray(source[kind]) ? source[kind] : []);
+  return draft;
+}
+
+function tasteDraftEqual(left, right) {
+  return TASTE_KINDS.every((kind) => JSON.stringify(Array.isArray(left?.[kind]) ? left[kind] : []) === JSON.stringify(Array.isArray(right?.[kind]) ? right[kind] : []));
+}
+
+function readTasteDraftStore() {
+  try {
+    const raw = window.sessionStorage.getItem(TASTE_DRAFT_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object" || !saved.draft || typeof saved.draft !== "object") return null;
+    return { base: tasteDraftFromProfile(saved.base), draft: tasteDraftFromProfile(saved.draft) };
+  } catch {
+    return null;
+  }
+}
+
+function writeTasteDraftStore() {
+  try {
+    if (!state.tasteDraft) {
+      window.sessionStorage.removeItem(TASTE_DRAFT_KEY);
+      return;
+    }
+    const base = state.tasteDraftBase || tasteDraftFromProfile(state.taste?.profile || {});
+    if (tasteDraftEqual(state.tasteDraft, base)) {
+      window.sessionStorage.removeItem(TASTE_DRAFT_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(TASTE_DRAFT_KEY, JSON.stringify({ base, draft: state.tasteDraft }));
+  } catch {
+    /* 隐私模式或存储被禁用：草稿仍留在内存里，切页不丢；刷新后无法恢复 */
+  }
+}
+
+function tasteDraftEdited() {
+  if (!state.tasteDraft) return false;
+  return !tasteDraftEqual(state.tasteDraft, tasteDraftFromProfile(state.taste?.profile || {}));
+}
+
 function tasteDraftRef() {
   if (!state.tasteDraft) {
-    const profile = state.taste?.profile || {};
-    state.tasteDraft = {
-      interests: structuredClone(profile.interests || []),
-      dislikes: structuredClone(profile.dislikes || []),
-      explore_seeds: structuredClone(profile.explore_seeds || []),
-    };
+    const base = tasteDraftFromProfile(state.taste?.profile || {});
+    state.tasteDraft = structuredClone(base);
+    state.tasteDraftBase = base;
   }
   return state.tasteDraft;
+}
+
+function resetTasteDraft() {
+  state.tasteDraft = null;
+  state.tasteDraftBase = null;
+  state.tasteNotice = "";
+  writeTasteDraftStore();
+}
+
+// 重新读取画像时调用：只更新没改过的部分；编辑过的草稿保留，远端变过则提示比较，
+// 不直接覆盖，也不把本地草稿丢掉。
+function syncTasteFromServer(result) {
+  const nextProfile = result?.profile || null;
+  const nextBlock = result?.prompt_block || "";
+  const nextBase = tasteDraftFromProfile(nextProfile || {});
+  const prevBase = state.tasteDraftBase || tasteDraftFromProfile(state.taste?.profile || {});
+  const draft = state.tasteDraft;
+  if (draft) {
+    const edited = !tasteDraftEqual(draft, prevBase);
+    if (!edited || tasteDraftEqual(draft, nextBase)) {
+      state.tasteDraft = null;
+      state.tasteDraftBase = null;
+      state.tasteNotice = "";
+      writeTasteDraftStore();
+    } else if (!tasteDraftEqual(nextBase, prevBase)) {
+      state.tasteNotice = "服务端画像在编辑期间有更新。当前草稿仍保留，保存会用草稿覆盖远端修改；也可以放弃草稿后载入最新版本。";
+      writeTasteDraftStore();
+    } else {
+      state.tasteNotice = "";
+    }
+  } else {
+    const stored = readTasteDraftStore();
+    if (stored && !tasteDraftEqual(stored.draft, nextBase)) {
+      state.tasteDraft = stored.draft;
+      state.tasteDraftBase = stored.base;
+      state.tasteNotice = !tasteDraftEqual(stored.base, nextBase)
+        ? "服务端画像已更新。本地草稿仍保留，保存会用草稿覆盖远端修改；也可以放弃草稿后载入最新版本。"
+        : "";
+    } else {
+      state.tasteDraftBase = null;
+      state.tasteNotice = "";
+      if (stored) writeTasteDraftStore();
+    }
+  }
+  state.taste = { profile: nextProfile, promptBlock: nextBlock };
 }
 
 function tasteTopic(item) {
@@ -3239,6 +3334,10 @@ function renderTasteProfile() {
   const candidate = state.tasteCandidate?.profile || null;
   const profile = state.taste?.profile || {};
   const enabled = Boolean(currentValue("TASTE_PROFILE_ENABLE"));
+  const dirty = tasteDraftEdited();
+  const notice = state.tasteNotice
+    ? `<div role="status" style="margin:0 0 var(--sp-4);padding:var(--sp-3) var(--sp-4);border-radius:var(--r-md);background:var(--accent-soft);font-size:var(--fs-sm);line-height:1.7">${esc(state.tasteNotice)}</div>`
+    : "";
 
   const meta = profile.generated_at
     ? `来源：${esc(profile.source || "未知")} ｜ 更新于 ${esc(profile.generated_at)}`
@@ -3252,6 +3351,7 @@ function renderTasteProfile() {
   return `${pageHead("", "兴趣画像",
       "这里写的是「打算多看点 / 少看点」，和「看过什么」是两回事。可手改，也可从人设让模型总结一版再决定要不要用。",
       button("从人设总结", "taste-summarize", "lightning"))}
+    ${notice}
     <section class="card section-card">${sectionHead("影响挑视频", "关掉时画像只保存、不参与挑视频；打开后，下一次刷视频会把画像写进「生成搜索词」的提示词。", "lightning")}
       <div class="taste-enable-row">
         <label class="switch-control"><input id="taste-enable-switch" type="checkbox" ${enabled ? "checked" : ""} /><span class="switch-track"><i></i></span><span class="sr-only">切换兴趣画像影响挑视频</span></label>
@@ -3263,7 +3363,7 @@ function renderTasteProfile() {
     ${tasteSection("少看或不看", "只会降低权重，不会硬性拦截。", "dislikes", draft.dislikes, "还没有条目。", "例如：标题党营销号")}
     ${tasteSection("探索种子", "故意试试的新方向。", "explore_seeds", draft.explore_seeds, "还没有条目。", "例如：冷门语言学")}
     ${preview ? `<section class="card section-card">${sectionHead("实际喂给模型的文字", "勾上开关后，这段会随选视频提示词一起发出去。", "message")}<pre class="taste-preview">${esc(preview)}</pre></section>` : ""}
-    <div class="save-dock-inline">${button("保存画像", "taste-save", "save", "primary")}</div>`;
+    <div class="save-dock-inline">${dirty ? `<span style="margin-right:auto;align-self:center;font-size:var(--fs-xs);color:var(--text-secondary)">有未保存的画像草稿，切页或刷新不会丢失</span>${button("放弃草稿", "taste-reset", "trash")}` : ""}${button("保存画像", "taste-save", "save", "primary")}</div>`;
 }
 
 function tasteAdd(source) {
@@ -3278,6 +3378,7 @@ function tasteAdd(source) {
   if (kind === "explore_seeds") list.push(value);
   else list.push({ topic: value, type: "theme", weight: 0.6, evidence: "手动添加" });
   state.tasteDraft = draft;
+  writeTasteDraftStore();
   renderCurrentPage();
 }
 
@@ -3289,6 +3390,7 @@ function tasteRemove(source) {
   if (!Array.isArray(list) || !Number.isInteger(index) || index < 0 || index >= list.length) return;
   list.splice(index, 1);
   state.tasteDraft = draft;
+  writeTasteDraftStore();
   renderCurrentPage();
 }
 
@@ -3297,14 +3399,36 @@ function tastePayload(result) {
 }
 
 async function tasteSave(options = {}) {
+  if (state.tasteSaving) {
+    toast("正在保存画像", "请稍候再试");
+    return false;
+  }
+  // 提交时冻结快照：保存期间继续增删的条目留在草稿里，成功结算只认这次发出去的值。
+  const snapshot = structuredClone(tasteDraftRef());
+  state.tasteSaving = true;
   try {
-    const payload = tastePayload(await apiPost("taste/profile", { profile: tasteDraftRef() }));
-    state.taste = { profile: payload.profile || null, promptBlock: payload.prompt_block || "" };
-    state.tasteDraft = null;
-    renderCurrentPage();
+    const payload = tastePayload(await apiPost("taste/profile", { profile: snapshot }));
+    const savedProfile = payload.profile || null;
+    state.taste = { profile: savedProfile, promptBlock: payload.prompt_block || "" };
+    const currentDraft = state.tasteDraft;
+    if (!currentDraft || tasteDraftEqual(currentDraft, snapshot)) {
+      // 服务端确认的就是当前草稿：清掉草稿与本地持久化
+      state.tasteDraft = null;
+      state.tasteDraftBase = null;
+      writeTasteDraftStore();
+    } else {
+      // 保存期间又改过：基线推进到刚保存的版本，最新草稿继续保留并保持未保存状态
+      state.tasteDraftBase = tasteDraftFromProfile(savedProfile || {});
+      writeTasteDraftStore();
+    }
+    state.tasteNotice = "";
+    state.tasteSaving = false;
+    if (!options.deferRender) renderCurrentPage();
     if (!options.silent) toast("兴趣画像已保存", "开关打开后，下次挑视频就会按它来找");
     return true;
   } catch (error) {
+    // 失败不推进基线、不动草稿；调用方（如合并候选）也不能清候选与勾选
+    state.tasteSaving = false;
     toast("保存失败", error.message || "请检查插件日志", "error");
     return false;
   }
@@ -3400,21 +3524,32 @@ function tasteMerge(kind, items) {
     added += 1;
   }
   state.tasteDraft = draft;
+  writeTasteDraftStore();
   return added;
 }
 
 async function tasteMergeAndSave(pick) {
-  const candidate = state.tasteCandidate?.profile;
+  if (state.tasteSaving) return;
+  const candidateRecord = state.tasteCandidate;
+  const candidate = candidateRecord?.profile;
   if (!candidate) return;
-  const kinds = ["interests", "dislikes", "explore_seeds"];
   let added = 0;
-  for (const kind of kinds) {
+  for (const kind of TASTE_KINDS) {
     const items = (candidate[kind] || []).filter((item, index) => pick(kind, index));
     added += tasteMerge(kind, items);
   }
-  state.tasteSelection = new Set();
-  state.tasteCandidate = null;
-  if (!(await tasteSave({ silent: true }))) return;
+  // 候选与勾选先保留：合并后的草稿立刻可见并已持久化，只有保存成功后才清理它们。
+  renderCurrentPage();
+  const saved = await tasteSave({ silent: true, deferRender: true });
+  if (!saved) {
+    // U3：保存失败时候选、勾选和刚合并的草稿原样保留，用户可以直接重试或继续手动保存
+    renderCurrentPage();
+    return;
+  }
+  if (state.tasteCandidate === candidateRecord) {
+    state.tasteCandidate = null;
+    state.tasteSelection = new Set();
+  }
   renderCurrentPage();
   if (added) toast("已加入画像", `新增 ${added} 条，已保存`);
   else toast("没有新增", "这些条目本来就在画像里");
@@ -4254,11 +4389,17 @@ async function handleAction(action, source = null) {
   if (action === "taste-add") return tasteAdd(source);
   if (action === "taste-remove") return tasteRemove(source);
   if (action === "taste-save") return tasteSave();
+  if (action === "taste-reset") {
+    resetTasteDraft();
+    renderCurrentPage();
+    toast("已放弃画像草稿", "已恢复为上次保存的画像");
+    return;
+  }
   if (action === "taste-summarize") return tasteSummarize(source);
   if (action === "taste-toggle") return tasteToggle(source);
   if (action === "taste-add-all") return tasteAddAll();
   if (action === "taste-add-selected") return tasteAddSelected();
-  if (action === "taste-discard") { state.tasteCandidate = null; renderCurrentPage(); return; }
+  if (action === "taste-discard") { state.tasteCandidate = null; state.tasteSelection = new Set(); renderCurrentPage(); return; }
   if (action === "toggle-secret") {
     const input = source?.closest(".input-with-action")?.querySelector("[data-config-key]");
     if (input) input.type = input.type === "password" ? "text" : "password";
@@ -4534,16 +4675,98 @@ async function checkRemoteBaseline(keys) {
   return { checked: true, conflicts: concurrentConflictKeys(remote, keys) };
 }
 
+// B10（U4–U6）：按提交时冻结的每键快照结算一次配置保存。
+// 服务端只确认 saved 里的键；只有「确认写入」且「当前草稿仍等于提交快照」的键才清掉
+// 草稿与待保存标记。保存期间又被改过的键、被跳过或没确认的键全部保留，等下次再存。
+function settleConfigSave(submitted, response) {
+  const keys = Object.keys(submitted);
+  // 老后端没有 saved 列表时按整批成功处理；真实后端一定返回 {saved, skipped}。
+  const confirmed = Array.isArray(response?.saved) ? new Set(response.saved) : new Set(keys);
+  const skipped = new Set(Array.isArray(response?.skipped) ? response.skipped : []);
+  const summary = { saved: 0, keptEditing: 0, skipped: 0, unconfirmed: 0, savedKeys: [] };
+  for (const key of keys) {
+    const snapshot = submitted[key];
+    if (!confirmed.has(key)) {
+      if (skipped.has(key)) summary.skipped += 1;
+      else summary.unconfirmed += 1;
+      continue;
+    }
+    // 已保存基线前移到这次服务端确认写入的值
+    state.config[key] = structuredClone(snapshot);
+    if (mock.config && typeof mock.config === "object") mock.config[key] = structuredClone(snapshot);
+    summary.savedKeys.push(key);
+    const hasDraft = Object.prototype.hasOwnProperty.call(state.draft, key);
+    if (hasDraft && JSON.stringify(state.draft[key]) !== JSON.stringify(snapshot)) {
+      // 保存期间又改过（包括改回旧基线再改走）：最新草稿保留并确保仍是待保存
+      state.dirtyKeys.add(key);
+      summary.keptEditing += 1;
+      continue;
+    }
+    if (hasDraft) delete state.draft[key];
+    state.dirtyKeys.delete(key);
+    summary.saved += 1;
+  }
+  return summary;
+}
+
+// 保存完成后的重绘不能把正在编辑的控件连同未提交的输入一起换掉：
+// 先让当前控件把值提交进草稿，重绘后把焦点、光标和滚动位置放回原处。
+function renderAfterSave() {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  let focus = null;
+  const editable = active && active !== content && typeof content.contains === "function" && content.contains(active) && typeof active.matches === "function";
+  if (editable) {
+    const tag = active.tagName;
+    const type = String(active.type || "").toLowerCase();
+    const textLike = tag === "TEXTAREA" || (tag === "INPUT" && !["checkbox", "radio", "range", "file", "button", "submit"].includes(type));
+    if (textLike && active.dataset?.configKey) active.dispatchEvent(new Event("change", { bubbles: true }));
+    if (!active.classList?.contains("is-invalid")) {
+      focus = {
+        key: active.dataset?.configKey || "",
+        tasteInput: active.dataset?.tasteInput || "",
+        id: active.id || "",
+        rawValue: active.dataset?.tasteInput ? active.value : null,
+        start: typeof active.selectionStart === "number" ? active.selectionStart : null,
+        end: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+      };
+    }
+  }
+  const scrollX = Number(window.scrollX) || 0;
+  const scrollY = Number(window.scrollY) || 0;
+  renderCurrentPage();
+  const restore = () => {
+    let target = null;
+    if (focus?.key) target = content.querySelector(`[data-config-key="${focus.key}"]`);
+    else if (focus?.tasteInput) target = content.querySelector(`[data-taste-input="${focus.tasteInput}"]`);
+    else if (focus?.id) target = content.querySelector(`#${focus.id}`);
+    if (target) {
+      if (focus.rawValue !== null && focus.rawValue !== undefined) target.value = focus.rawValue;
+      target.focus?.({ preventScroll: true });
+      if (focus.start !== null && typeof target.setSelectionRange === "function") {
+        try { target.setSelectionRange(focus.start, focus.end ?? focus.start); } catch { /* number/time 控件不支持光标恢复 */ }
+      }
+    }
+    if ((Number(window.scrollX) || 0) !== scrollX || (Number(window.scrollY) || 0) !== scrollY) {
+      if (typeof window.scrollTo === "function") window.scrollTo({ top: scrollY, left: scrollX, behavior: "instant" });
+    }
+  };
+  if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(restore);
+  else restore();
+}
+
 async function saveDraft() {
   const keys = [...state.dirtyKeys];
   const scheduleNeedsSave = state.scheduleDirty;
   if ((!keys.length && !scheduleNeedsSave) || state.isSaving) return;
-  const body = Object.fromEntries(keys.map((key) => [key, state.draft[key]]));
-  const refreshSchedule = keys.some((key) => SCHEDULE_REGEN_KEYS.has(key));
+  // 提交前冻结每个键的值：之后用户继续编辑只改草稿，不会改到这次发出去的快照，
+  // 响应回来也只按这份快照结算。
+  const submitted = Object.fromEntries(keys.map((key) => [key, structuredClone(currentValue(key))]));
   state.isSaving = true;
   clearFieldErrors();
   updateSaveDock();
   try {
+    let configResult = null;
+    let refreshSchedule = false;
     if (keys.length) {
       // 写之前先确认没人在这期间改过同一批键。确认框是「保存」路径上的闸门，
       // 放行后照常覆盖——用户已经知道会发生什么。
@@ -4563,18 +4786,17 @@ async function saveDraft() {
           toast("已取消保存", "未写入任何修改；可先刷新页面读取最新值", "error");
           return;
         }
-        // 用户选择覆盖：把基线更新为远端现值，避免下一次保存又弹同一个提示
+        // 用户选择覆盖：把基线更新为远端现值，避免下一次保存又弹同一个提示。
+        // 这里只动基线，不碰草稿——弹框期间用户新输入的值不能被旧快照盖回去。
         try {
           const remote = await apiGet("config");
           if (remote && typeof remote === "object") state.config = { ...state.config, ...remote };
         } catch { /* 读不到就保持原基线，下次仍会提示 */ }
-        Object.assign(state.draft, body);
       }
-      await apiPost("config", body);
-      Object.assign(state.config, body);
-      Object.assign(mock.config, body);
-      state.dirtyKeys.clear();
-      state.draft = structuredClone(state.config);
+      const response = await apiPost("config", submitted);
+      configResult = settleConfigSave(submitted, response);
+      // 只有服务端确认写入、且确实属于排程相关的键才需要重排今日计划
+      refreshSchedule = configResult.savedKeys.some((key) => SCHEDULE_REGEN_KEYS.has(key));
     }
 
     let scheduleError = null;
@@ -4609,15 +4831,49 @@ async function saveDraft() {
     state.isSaving = false;
     updateSaveDock();
     renderSidebar();
-    renderCurrentPage();
+    renderAfterSave();
+
+    const writtenCount = (configResult?.saved ?? 0) + (configResult?.keptEditing ?? 0);
+    const skippedCount = configResult?.skipped ?? 0;
+    const unconfirmedCount = configResult?.unconfirmed ?? 0;
+    const unsavedCount = skippedCount + unconfirmedCount;
+    const pendingConfig = state.dirtyKeys.size;
+    // 保存期间的新改动：既有刚确认写入又被接着改的键，也有这次没提交、期间才改的键
+    const midSavePending = Math.max(0, pendingConfig - unsavedCount);
+    const scheduleTouched = refreshSchedule || scheduleNeedsSave;
+    const midSaveTail = midSavePending > 0 ? `；保存期间继续改动的 ${midSavePending} 项仍待保存` : "";
+
+    // 1) 配置里有被跳过或没确认的键：保留草稿并明确告知，不能报「已保存」
+    if (keys.length && unsavedCount > 0) {
+      const parts = [];
+      if (writtenCount) parts.push(`已保存 ${writtenCount} 项`);
+      if (skippedCount) parts.push(`${skippedCount} 项未被服务端识别`);
+      if (unconfirmedCount) parts.push(`${unconfirmedCount} 项未收到写入确认`);
+      const tail = midSavePending > 0 ? `；另有 ${midSavePending} 项保存期间的新改动待保存` : "";
+      toast(writtenCount ? "部分设置未保存" : "设置未保存", `${parts.join("，")}；${unsavedCount} 项已保留在草稿${tail}。`, "error");
+    }
+
+    // 2) 排程结果单独提示，和配置是否写入分开说
     if (scheduleError) {
-      toast("保存未完成", scheduleError.message || "日程修改未写入，请检查时间间隔", "error");
+      const message = scheduleError.message || (scheduleNeedsSave ? "日程修改未写入，请检查时间间隔" : "今日计划重排失败，可稍后重试");
+      toast(writtenCount > 0 ? "设置已保存，今日计划未更新" : "保存未完成", `${message}${midSaveTail}`, "error");
     } else if (regeneratedPlan?.generation_status === "error") {
-      toast("配置已保存，并启用安全计划", `${regeneratedPlan.model_error || "计划模型暂时没有返回有效内容。"} 系统会按重试间隔再次尝试。`, "error");
-    } else if (refreshSchedule || scheduleNeedsSave) {
-      toast("配置与今日计划已更新", `已保存 ${keys.length + (scheduleNeedsSave ? 1 : 0)} 项修改`);
-    } else {
-      toast("配置已保存", keys.includes("PROXY_URL") ? "请重载插件，使所有网络连接应用新的代理设置。" : `已写入 ${keys.length} 项设置`);
+      toast("配置已保存，并启用安全计划", `${regeneratedPlan.model_error || "计划模型暂时没有返回有效内容。"} 系统会按重试间隔再次尝试。${midSaveTail}`, "error");
+    } else if (scheduleTouched) {
+      if (keys.length && unsavedCount > 0) {
+        toast("今日计划已更新", `今日日程已更新${midSaveTail}`);
+      } else {
+        toast("配置与今日计划已更新", `已保存 ${writtenCount + (scheduleNeedsSave ? 1 : 0)} 项修改${midSaveTail}`);
+      }
+    }
+
+    // 3) 只有配置没有排程：按全部成功 / 成功但期间又有新改动分别提示
+    if (!scheduleTouched && keys.length && unsavedCount === 0) {
+      if (midSavePending > 0) {
+        toast("配置已保存", `已写入 ${writtenCount} 项；保存期间继续改动的 ${midSavePending} 项仍待保存，已保留在草稿`);
+      } else {
+        toast("配置已保存", keys.includes("PROXY_URL") ? "请重载插件，使所有网络连接应用新的代理设置。" : `已写入 ${writtenCount} 项设置`);
+      }
     }
   } catch (error) {
     state.isSaving = false;
@@ -5031,7 +5287,7 @@ function init() {
   }
 
   window.addEventListener("beforeunload", (event) => {
-    if (state.dirtyKeys.size || state.scheduleDirty) {
+    if (state.dirtyKeys.size || state.scheduleDirty || tasteDraftEdited()) {
       event.preventDefault();
       event.returnValue = "";
     }
