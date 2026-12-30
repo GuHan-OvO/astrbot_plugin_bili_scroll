@@ -2476,13 +2476,6 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 evaluation = await self._evaluate_video(analysis_info, video_description)
                 if not evaluation:
                     logger.warning("[BiliBot] 评价失败，跳过互动")
-                    if evidence:
-                        # A3：已取得有效内容 → 记「看过、待补评」，不退当日观看消耗，
-                        # 不追补互动/推荐/分享；补评沿用原 watch_id。
-                        await self._finish_watch_lease(watch_id, LEASE_PENDING_EVALUATION, "evaluation_failed")
-                    else:
-                        # 未取得有效内容：退回这一次占额并释放领取，可安全重试。
-                        await self._refund_proactive_watch(bvid, "evaluation_failed")
                     failure_entry = {
                         "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid,
                         "title": video.get("title", ""), "up_name": video.get("up_name", ""),
@@ -2506,6 +2499,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             bvid, video, analysis_info, video_description, evidence_basis,
                             watch_id, attempt_id,
                         )
+                    if evidence:
+                        # A3：已取得有效内容 → 记「看过、待补评」，不退当日观看消耗，
+                        # 不追补互动/推荐/分享；补评沿用原 watch_id。
+                        # 先在领取者串行区写完观看记录与内容缓存，再落定租约唤醒等待者。
+                        await self._finish_watch_lease(watch_id, LEASE_PENDING_EVALUATION, "evaluation_failed")
+                    else:
+                        # 未取得有效内容：退回这一次占额并释放领取，可安全重试。
+                        await self._refund_proactive_watch(bvid, "evaluation_failed")
                     watched_bvids.add(bvid)
                     watch_count += 1
                     continue
@@ -3070,12 +3071,6 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
 
                 if not evaluation:
                     logger.warning("[BiliBot] ⭐ 评价失败，跳过互动")
-                    if evidence:
-                        # A3：已取得有效内容 → 看过待补评：不退额、不互动/分享，补评复用原 watch_id。
-                        await self._finish_watch_lease(watch_id, LEASE_PENDING_EVALUATION, "evaluation_failed")
-                    else:
-                        # 未取得有效内容：退回一次并释放领取。
-                        await self._refund_proactive_watch(bvid, "evaluation_failed")
                     append_watch_entry(self, {
                         "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "bvid": bvid,
                         "watch_id": watch_id, "attempt_id": attempt_id,
@@ -3095,6 +3090,13 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             bvid, video, analysis_info, video_description, evidence_basis,
                             watch_id, attempt_id,
                         )
+                    if evidence:
+                        # A3：已取得有效内容 → 看过待补评：不退额、不互动/分享，补评复用原 watch_id。
+                        # 观看记录与内容缓存先落盘，再落定租约唤醒等待者。
+                        await self._finish_watch_lease(watch_id, LEASE_PENDING_EVALUATION, "evaluation_failed")
+                    else:
+                        # 未取得有效内容：退回一次并释放领取。
+                        await self._refund_proactive_watch(bvid, "evaluation_failed")
                     watched_bvids.add(bvid)
                     watch_count += 1
                     continue
