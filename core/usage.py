@@ -181,31 +181,68 @@ def record(plugin, *, purpose: str, model: str = "", input_other: int = 0,
         pass
 
 
+def _tail_rows(path: str, cutoff: str, block_size: int = 65536) -> list[dict]:
+    """从账本尾部往前读，只解析 ``day >= cutoff`` 的区间。
+
+    ``record`` 按追加顺序写入，日期从旧到新；从文件末尾倒着解析，遇到第一条
+    日期早于截止日的有效记录就停，不再碰更早的历史账目。坏行、空行、缺失
+    ``day`` 的旧记录照旧跳过；读到一半断电留下的半行也只会被丢弃。
+    """
+    rows_rev: list[dict] = []
+    with open(path, "rb") as fp:
+        fp.seek(0, os.SEEK_END)
+        pos = fp.tell()
+        carry = b""
+        stop = False
+        while pos > 0 and not stop:
+            step = min(block_size, pos)
+            pos -= step
+            fp.seek(pos)
+            data = fp.read(step) + carry
+            parts = data.split(b"\n")
+            if pos > 0:
+                carry = parts[0]
+                complete = parts[1:]
+            else:
+                carry = b""
+                complete = parts
+            for raw in reversed(complete):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    item = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                day = str(item.get("day", ""))
+                if not day:
+                    continue
+                if day < cutoff:
+                    stop = True
+                    break
+                rows_rev.append(item)
+    rows_rev.reverse()
+    return rows_rev
+
+
 def load(plugin, *, days: int = KEEP_DAYS) -> list[dict]:
-    """读出账本并按天裁剪。文件不存在返回空列表。"""
+    """读出账本中最近 ``days`` 天的记录。
+
+    文件不存在返回空列表；只从文件尾部读取所需日期区间，不解析整本历史账。
+    """
     try:
         path = _path(plugin)
         if not os.path.exists(path):
             return []
         cutoff = (datetime.now() - timedelta(days=max(1, int(days)))).strftime("%Y-%m-%d")
-        rows: list[dict] = []
-        with open(path, encoding="utf-8") as fp:
-            for line in fp:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    item = json.loads(line)
-                except json.JSONDecodeError:
-                    continue  # 半行（写到一半断电）直接跳过
-                if isinstance(item, dict) and str(item.get("day", "")) >= cutoff:
-                    rows.append(item)
-        return rows
+        return _tail_rows(path, cutoff)
     except Exception:
         return []
 
 
 def collect(plugin, *, days: int = 1, budget: int = 0) -> dict:
     """给路由用：读 + 聚合。永远返回结构，不抛。"""
-    rows = load(plugin)
+    rows = load(plugin, days=days)
     return summarize(rows, days=days, budget=budget)
