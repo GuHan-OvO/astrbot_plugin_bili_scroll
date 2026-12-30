@@ -182,6 +182,100 @@ class ProactiveMixin:
             )
         return claim
 
+    # ── B4：观看间隔冷却账本（进程内跨轮生效）与领取前的只读预检 ──
+    WATCH_INTERVAL_NORMAL = (30, 120)
+    WATCH_INTERVAL_SPECIAL = (30, 90)
+    _WATCH_COOLDOWN_MAX = 120.0
+
+    def _watch_now(self):
+        """冷却账本使用的时钟（测试可替换）。"""
+        return time.time()
+
+    def _watch_wait_remaining(self):
+        """距下一次自动观看可领取还剩多少秒；已到点或从未记录为 0。"""
+        ledger = getattr(self, "_followed_updates", None)
+        if not isinstance(ledger, dict):
+            return 0.0
+        try:
+            next_at = float(ledger.get("next_watch_at") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        remaining = next_at - float(self._watch_now() or 0.0)
+        if remaining <= 0:
+            return 0.0
+        # 时钟回拨等异常不让自动观看被无限期挡住，最多只补足原固定等待的上限。
+        return min(remaining, self._WATCH_COOLDOWN_MAX)
+
+    def _record_watch_interval(self, kind="normal"):
+        """一次观看真正完成后，记录下一次自动观看最早可领取的时间。
+
+        取代原来「成功后在循环末尾固定 sleep 30–120/30–90 秒」：只有确实选出下一条
+        可领取的候选时才补足剩余间隔，最后一条/候选耗尽/全部被筛掉都会立即结束。
+        账本只存在当前实例内存里，普通轮与特关轮共用，跨轮生效；手动触发不读也不写。
+        """
+        low, high = (
+            self.WATCH_INTERVAL_SPECIAL if kind == "special" else self.WATCH_INTERVAL_NORMAL
+        )
+        try:
+            wait = max(0, int(random.randint(low, high)))
+        except Exception:
+            wait = low
+        now = float(self._watch_now() or 0.0)
+        next_at = now + float(wait)
+        ledger = getattr(self, "_followed_updates", None)
+        if not isinstance(ledger, dict):
+            ledger = {}
+            self._followed_updates = ledger
+        ledger.update({
+            "next_watch_at": next_at, "kind": kind, "interval": wait, "recorded_at": now,
+        })
+        return next_at
+
+    async def _sleep_watch_interval(self, seconds):
+        """补足观看间隔的等待（测试可替换为假时钟）；等待期间不占额、不写租约。"""
+        await asyncio.sleep(seconds)
+
+    async def _wait_and_claim_watch(
+        self, video, *, source, part=1, account="", request_id="", manual=False,
+    ):
+        """B4 领取协议：只读预检 → 等待剩余冷却 → 重查 → 原子领取（A3 acquire）。
+
+        等待发生在预约之前：休眠期间没有预占预算、没有成功/租约记录，取消只会打断
+        等待。等待结束后必须重查；重查不过直接放弃该候选，不占额也不留下记录。
+        """
+        bvid = str((video or {}).get("bvid") or "").strip()
+        if not bvid:
+            return None
+        account_text = account or watch_account_from_plugin(self)
+        manager = get_watch_lease_manager(self)
+        remaining = 0.0 if manual else self._watch_wait_remaining()
+        if remaining > 0:
+            # 只有确实需要等待时才先做只读预检：不值得等（已看过/他人执行中/预算已满）
+            # 就直接跳过，不白等。无需等待时候选直接走下面的原子领取（acquire 自己会判）。
+            preview = await manager.preview(
+                self, account=account_text, bvid=bvid, part=part, source=source
+            )
+            if not preview.claimable:
+                logger.info(
+                    f"[BiliBot] 🧭 只读预检未通过，跳过且不等待：{bvid} "
+                    f"state={preview.state} reason={preview.reason}"
+                )
+                return None
+            logger.info(f"[BiliBot] ⏳ 距下一次可看还需 {remaining:.1f} 秒，等待后再领取：{bvid}")
+            await self._sleep_watch_interval(remaining)
+            preview = await manager.preview(
+                self, account=account_text, bvid=bvid, part=part, source=source
+            )
+            if not preview.claimable:
+                logger.info(
+                    f"[BiliBot] 🧭 等待后重查已不可领取，不占额：{bvid} "
+                    f"state={preview.state} reason={preview.reason}"
+                )
+                return None
+        return await self._reserve_proactive_watch(
+            bvid, source, part=part, account=account_text, request_id=request_id
+        )
+
     async def _finish_watch_lease(self, watch_id, state, reason="", detail=""):
         """落定观看租约终态（done / pending_evaluation / released / unknown）。"""
         if not watch_id:
@@ -2206,6 +2300,120 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         except Exception as exc:
             logger.warning(f"[BiliBot] 看视频被拦后的提示发送失败: {exc}")
 
+    @staticmethod
+    def _normalize_pubdate(value):
+        if isinstance(value, str):
+            try:
+                return int(value)
+            except Exception:
+                return 0
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    async def _follow_candidates(self, candidate_target, source_quotas, watched_bvids=None):
+        """B4 关注候选：特关优先 → 动态流一页 → 普通关注按缺口限量补查。
+
+        - 关注来源本轮配额为 0 时不做任何关注侧请求（不查特关、不拉动态、不取关注列表）。
+        - 动态流一页里今日的视频投稿已填满关注缺口时，不再逐个查普通 UP 的最新投稿。
+        - 仍缺时才从普通关注随机补查，最多 ``min(8, 2×缺口+1)`` 人；查询之间保留原有
+          0.5–1.5 秒节流，最后一次查询之后不再额外等待，缺口填满即停。
+        """
+        watched_bvids = watched_bvids or set()
+        quota = max(0, int((source_quotas or {}).get("follow", 0) or 0))
+        if quota <= 0:
+            logger.info("[BiliBot] 📡 本轮关注来源配额为 0，跳过特关/动态流/关注列表查询")
+            return []
+        follow_candidates = []
+        follow_seen = set()
+        special_mids = self.config.get("PROACTIVE_FOLLOW_UIDS", []) or []
+        # 1) 特别关注优先（沿用原规则：只看最新一条，不要求今天投稿）
+        for mid in special_mids:
+            video = await self._get_up_latest_video(mid)
+            if video and video["bvid"] not in watched_bvids and video["bvid"] not in follow_seen:
+                follow_seen.add(video["bvid"])
+                follow_candidates.append(self._tag_video_source(video, "follow", "special_follow"))
+                logger.info(f"[BiliBot] ⭐ 特别关心：{video['up_name']} - {video['title']}")
+            if len(follow_candidates) >= candidate_target:
+                break
+        today = datetime.now().date()
+        special_set = {str(mid) for mid in special_mids}
+        # 2) 动态流一页：只取带视频投稿的动态，统一成和「UP 最新投稿」一致的字段
+        gap = quota - len(follow_candidates)
+        if gap > 0 and len(follow_candidates) < candidate_target:
+            feed_fetcher = getattr(self, "get_following_updates", None)
+            feed = []
+            if callable(feed_fetcher):
+                try:
+                    feed = await feed_fetcher(limit=20) or []
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug(f"[BiliBot] 关注动态流获取失败，改为限量补查 UP：{exc}")
+                    feed = []
+            for item in feed:
+                if len(follow_candidates) >= candidate_target:
+                    break
+                if not isinstance(item, dict):
+                    continue
+                bvid = str(item.get("video_bvid") or "").strip()
+                if not bvid or bvid in watched_bvids or bvid in follow_seen:
+                    continue
+                pubdate = self._normalize_pubdate(item.get("pubdate", 0))
+                # 动态流取数层已按今天过滤；能解析出发布时间时再核对一次
+                if pubdate:
+                    try:
+                        if datetime.fromtimestamp(pubdate).date() != today:
+                            continue
+                    except (OSError, OverflowError, ValueError):
+                        pass
+                up_mid = str(item.get("up_mid") or "").strip()
+                video = {
+                    "bvid": bvid,
+                    "title": str(item.get("video_title") or item.get("text") or "").strip(),
+                    "desc": "",
+                    "up_name": str(item.get("up_name") or ""),
+                    "up_mid": up_mid,
+                    "pubdate": pubdate or int(time.time()),
+                    "pic": str(item.get("pic") or ""),
+                    "dynamic_id": str(item.get("dynamic_id") or ""),
+                }
+                follow_seen.add(bvid)
+                detail = "special_follow" if up_mid in special_set else "following"
+                follow_candidates.append(self._tag_video_source(video, "follow", detail))
+                logger.info(f"[BiliBot] 🔔 动态流投稿：{video['up_name']} - {video['title']}")
+        # 3) 普通关注按缺口限量补查：最多 min(8, 2×缺口+1) 人
+        gap = quota - len(follow_candidates)
+        if gap > 0 and len(follow_candidates) < candidate_target:
+            following_mids = await self.get_followings()
+            following_mids = [
+                mid for mid in (following_mids or []) if str(mid) not in special_set
+            ]
+            random.shuffle(following_mids)
+            query_limit = min(8, 2 * gap + 1)
+            logger.info(
+                f"[BiliBot] 📡 关注列表：{len(following_mids)} 个普通UP主，"
+                f"缺口 {gap}，本轮最多补查 {query_limit} 人"
+            )
+            queried = 0
+            for mid in following_mids:
+                if queried >= query_limit:
+                    break
+                if len(follow_candidates) >= candidate_target or len(follow_candidates) >= quota:
+                    break
+                if queried > 0:
+                    await asyncio.sleep(random.uniform(0.5, 1.5))
+                queried += 1
+                video = await self._get_up_latest_video(mid)
+                if video and video["bvid"] not in watched_bvids and video["bvid"] not in follow_seen:
+                    pubdate = self._normalize_pubdate(video.get("pubdate", 0))
+                    if pubdate and datetime.fromtimestamp(pubdate).date() == today:
+                        follow_seen.add(video["bvid"])
+                        follow_candidates.append(self._tag_video_source(video, "follow", "following"))
+                        logger.info(f"[BiliBot] 🔔 今日更新：{video['up_name']} - {video['title']}")
+        return follow_candidates
+
     # ── 主流程 ──
     async def _run_proactive(self, max_watch=None, max_comment=None, notify_umo="", request_id=""):
         request_id = str(request_id or "").strip() or new_request_id("proactive")
@@ -2315,39 +2523,10 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             source_quotas["pool"],
         )
 
-        # 关注候选：特别关注优先，其后从普通关注中找今天更新的视频。
-        follow_candidates = []
-        follow_seen = set()
-        special_mids = self.config.get("PROACTIVE_FOLLOW_UIDS", [])
-        for mid in special_mids:
-            video = await self._get_up_latest_video(mid)
-            if video and video["bvid"] not in watched_bvids and video["bvid"] not in follow_seen:
-                follow_seen.add(video["bvid"])
-                follow_candidates.append(self._tag_video_source(video, "follow", "special_follow"))
-                logger.info(f"[BiliBot] ⭐ 特别关心：{video['up_name']} - {video['title']}")
-            if len(follow_candidates) >= candidate_target:
-                break
-        following_mids = await self.get_followings()
-        logger.info(f"[BiliBot] 📡 关注列表：{len(following_mids)} 个UP主")
-        following_mids = [mid for mid in following_mids if str(mid) not in {str(v) for v in special_mids}]
-        random.shuffle(following_mids)
-        today = datetime.now().date()
-        for mid in following_mids:
-            if len(follow_candidates) >= candidate_target:
-                break
-            video = await self._get_up_latest_video(mid)
-            await asyncio.sleep(random.uniform(0.5, 1.5))
-            if video and video["bvid"] not in watched_bvids and video["bvid"] not in follow_seen:
-                pubdate = video.get("pubdate", 0)
-                if isinstance(pubdate, str):
-                    try:
-                        pubdate = int(pubdate)
-                    except Exception:
-                        pubdate = 0
-                if pubdate and datetime.fromtimestamp(pubdate).date() == today:
-                    follow_seen.add(video["bvid"])
-                    follow_candidates.append(self._tag_video_source(video, "follow", "following"))
-                    logger.info(f"[BiliBot] 🔔 今日更新：{video['up_name']} - {video['title']}")
+        # 关注候选（B4）：特关优先 → 动态流一页 → 普通关注按缺口限量补查。
+        follow_candidates = await self._follow_candidates(
+            candidate_target, source_quotas, watched_bvids
+        )
 
         # 收藏夹投喂池：主人往指定收藏夹塞的视频优先看，保持收藏夹顺序。
         fav_candidates = [
@@ -2448,11 +2627,11 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 logger.info(f"[BiliBot] 🧭 标题筛选跳过({prefilter_rejected}/{prefilter_max_rejects})：{video['title']} | {prefilter_reason}")
                 continue
             part_no = normalize_part(video.get("part", 1))
-            watch_reservation = await self._reserve_proactive_watch(
-                bvid, video.get("_source", "proactive"),
-                part=part_no, account=account, request_id=request_id,
+            watch_reservation = await self._wait_and_claim_watch(
+                video, source=video.get("_source", "proactive"),
+                part=part_no, account=account, request_id=request_id, manual=is_manual,
             )
-            if not watch_reservation.success:
+            if not watch_reservation or not watch_reservation.success:
                 continue
             watch_id = str(getattr(watch_reservation, "watch_id", "") or "").strip() or new_watch_id(account=account, bvid=bvid, part=part_no)
             attempt_id = str(getattr(watch_reservation, "attempt_id", "") or "").strip() or new_attempt_id(watch_id, "watch")
@@ -2914,9 +3093,13 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 logger.info(f"[BiliBot] 📊 互动：{action_str}")
                 # 观看（含评价、落账、互动结果回写）已完成：保留消耗，落定租约并唤醒等待者复用结果。
                 await self._finish_watch_lease(watch_id, LEASE_DONE, "watch_completed")
-                wait = random.randint(30, 120)
-                logger.info(f"[BiliBot] ⏳ 等待 {wait} 秒...")
-                await asyncio.sleep(wait)
+                # B4：不再在本条看完后固定长 sleep；只记下下一次自动观看可领取的时间，
+                # 真正选出下一条候选时再在领取前补足剩余间隔（手动触发不读不写冷却）。
+                if not is_manual:
+                    next_at = self._record_watch_interval("normal")
+                    logger.info(
+                        f"[BiliBot] ⏳ 已记录观看间隔：下一次自动观看最早在 {max(0.0, next_at - self._watch_now()):.1f} 秒后领取"
+                    )
             except asyncio.CancelledError:
                 # 领取后取消：结果未知，保留占额，不自动重跑外发。
                 await self._finish_watch_lease(watch_id, LEASE_UNKNOWN, "cancelled")
@@ -3059,11 +3242,11 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 continue
 
             part_no = normalize_part(video.get("part", 1))
-            watch_reservation = await self._reserve_proactive_watch(
-                bvid, "special_follow",
+            watch_reservation = await self._wait_and_claim_watch(
+                video, source="special_follow",
                 part=part_no, account=account, request_id=request_id,
             )
-            if not watch_reservation.success:
+            if not watch_reservation or not watch_reservation.success:
                 continue
             watch_id = str(getattr(watch_reservation, "watch_id", "") or "").strip() or new_watch_id(account=account, bvid=bvid, part=part_no)
             attempt_id = str(getattr(watch_reservation, "attempt_id", "") or "").strip() or new_attempt_id(watch_id, "watch")
@@ -3292,11 +3475,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 logger.info(f"[BiliBot] ⭐ 互动：{action_str}")
                 # 观看（含评价、落账、互动结果回写）已完成：保留消耗，落定租约并唤醒等待者复用结果。
                 await self._finish_watch_lease(watch_id, LEASE_DONE, "watch_completed")
-
-                if watch_count < len(special_mids):
-                    wait = random.randint(30, 90)
-                    logger.info(f"[BiliBot] ⭐ 等待 {wait} 秒...")
-                    await asyncio.sleep(wait)
+                # B4：特关与普通共用同一份冷却账本（30–90 秒），下一条在领取前才补足间隔；
+                # 最后一个特关看完即结束本轮，但冷却仍对紧接着的普通轮生效。
+                next_at = self._record_watch_interval("special")
+                logger.info(
+                    f"[BiliBot] ⭐ 已记录特别关注观看间隔：下一次自动观看最早在 {max(0.0, next_at - self._watch_now()):.1f} 秒后领取"
+                )
             except asyncio.CancelledError:
                 # 领取后取消：结果未知，保留占额，不自动重跑外发。
                 await self._finish_watch_lease(watch_id, LEASE_UNKNOWN, "cancelled")
