@@ -23,15 +23,33 @@ BILI_LIVE_HISTORY_URL = (
 )
 BILI_LIVE_SEND_URL = "https://api.live.bilibili.com/msg/send"
 _LIVE_TASK_NAME = "astrbot_plugin_bili_scroll.live_danmaku"
+_LIVE_MEMORY_TASK_NAME = "astrbot_plugin_bili_scroll.live_memory"
+
+
+class _LiveMemoryJob:
+    """一条待写的直播记忆；priority 越大越先出队，满时低优先级先被丢弃。"""
+
+    __slots__ = ("key", "kind", "priority", "payload", "enqueued_at")
+
+    def __init__(self, key, kind, priority, payload):
+        self.key = key
+        self.kind = kind
+        self.priority = priority
+        self.payload = payload
+        self.enqueued_at = 0.0
 
 
 class LiveDanmakuMixin:
     """低频轮询直播历史弹幕，并用 BiliBot 自身人格和记忆回复。"""
 
+    # 记忆写入背压：单队列容量、每批受控并发数、事件键去重窗口。
+    LIVE_MEMORY_QUEUE_MAXSIZE = 64
+    LIVE_MEMORY_BATCH_SIZE = 4
+    LIVE_MEMORY_SEEN_LIMIT = 512
+
     def _init_live_danmaku_state(self):
         self._live_danmaku_task = None
         self._live_reply_task = None
-        self._live_memory_tasks = set()
         self._live_seen_keys = set()
         self._live_seen_order = deque()
         self._live_pending_events = deque(maxlen=30)
@@ -49,6 +67,285 @@ class LiveDanmakuMixin:
         self._live_last_warning_at = 0.0
         self._live_listener_stopping = False
         self._live_send_backoff_until = 0.0
+        self._reset_live_memory_state()
+
+    def _new_live_memory_stats(self):
+        return {
+            "received": 0,
+            "enqueued": 0,
+            "completed": 0,
+            "failed": 0,
+            "coalesced": 0,
+            "dropped_full": 0,
+            "dropped_evicted": 0,
+            "dropped_shutdown": 0,
+            "rejected_stopping": 0,
+            "batches": 0,
+            "queue_latency_samples": 0,
+            "queue_latency_total_ms": 0.0,
+            "queue_latency_max_ms": 0.0,
+            "last_queue_latency_ms": 0.0,
+            "peak_queued": 0,
+            "peak_in_flight": 0,
+            "peak_pending": 0,
+            "last_drop_reason": "",
+        }
+
+    def _reset_live_memory_state(self):
+        self._live_memory_maxsize = max(
+            1, int(getattr(self, "LIVE_MEMORY_QUEUE_MAXSIZE", 64) or 64)
+        )
+        self._live_memory_batch_size = max(
+            1, int(getattr(self, "LIVE_MEMORY_BATCH_SIZE", 4) or 4)
+        )
+        self._live_memory_seen_limit = max(
+            64, int(getattr(self, "LIVE_MEMORY_SEEN_LIMIT", 512) or 512)
+        )
+        self._live_memory_queue = deque()
+        self._live_memory_in_flight = set()
+        self._live_memory_task = None
+        self._live_memory_accepting = True
+        self._live_memory_seen_keys = set()
+        self._live_memory_seen_order = deque()
+        self._live_memory_stats = self._new_live_memory_stats()
+        self._live_memory_last_drop_log = 0.0
+        self._live_accepted_count = 0
+
+    def _live_memory_status_snapshot(self):
+        stats = self._live_memory_stats
+        queued = len(self._live_memory_queue)
+        in_flight = len(self._live_memory_in_flight)
+        samples = stats["queue_latency_samples"]
+        task = self._live_memory_task
+        snapshot = dict(stats)
+        snapshot["dropped"] = (
+            stats["dropped_full"]
+            + stats["dropped_evicted"]
+            + stats["dropped_shutdown"]
+            + stats["rejected_stopping"]
+        )
+        snapshot["queue_latency_avg_ms"] = (
+            stats["queue_latency_total_ms"] / samples if samples else 0.0
+        )
+        snapshot.update(
+            {
+                "queued": queued,
+                "in_flight": in_flight,
+                "pending": queued + in_flight,
+                "maxsize": self._live_memory_maxsize,
+                "batch_size": self._live_memory_batch_size,
+                "worker_running": bool(task is not None and not task.done()),
+                "danmaku_accepted": self._live_accepted_count,
+                "accepting": bool(self._live_memory_accepting),
+            }
+        )
+        return snapshot
+
+    def _remember_live_memory_key(self, key):
+        seen = self._live_memory_seen_keys
+        order = self._live_memory_seen_order
+        while len(order) >= self._live_memory_seen_limit:
+            old = order.popleft()
+            seen.discard(old)
+        order.append(key)
+        seen.add(key)
+
+    def _log_live_memory_drop(self, reason):
+        now = time.monotonic()
+        if now - self._live_memory_last_drop_log < 60.0:
+            return
+        self._live_memory_last_drop_log = now
+        snapshot = self._live_memory_status_snapshot()
+        logger.warning(
+            f"[BiliBot] 直播记忆队列已满，按策略丢弃（{reason}）："
+            f"已入队 {snapshot['enqueued']}，丢弃 {snapshot['dropped']}，"
+            f"完成 {snapshot['completed']}，排队 {snapshot['queued']}，写入中 {snapshot['in_flight']}"
+        )
+
+    def _submit_live_memory(self, job):
+        stats = self._live_memory_stats
+        stats["received"] += 1
+        if not self._live_memory_accepting:
+            stats["rejected_stopping"] += 1
+            stats["last_drop_reason"] = "stopping"
+            return False
+        if job.key in self._live_memory_seen_keys:
+            stats["coalesced"] += 1
+            return False
+        queue = self._live_memory_queue
+        if len(queue) >= self._live_memory_maxsize:
+            if job.priority > 0:
+                victim_index = next(
+                    (index for index, item in enumerate(queue) if item.priority <= 0),
+                    None,
+                )
+                if victim_index is not None:
+                    del queue[victim_index]
+                    stats["dropped_evicted"] += 1
+                    stats["last_drop_reason"] = "evicted_for_reply"
+                    self._log_live_memory_drop("evicted_for_reply")
+                else:
+                    stats["dropped_full"] += 1
+                    stats["last_drop_reason"] = "queue_full"
+                    self._log_live_memory_drop("queue_full")
+                    return False
+            else:
+                stats["dropped_full"] += 1
+                stats["last_drop_reason"] = "queue_full"
+                self._log_live_memory_drop("queue_full")
+                return False
+        job.enqueued_at = time.monotonic()
+        queue.append(job)
+        stats["enqueued"] += 1
+        self._remember_live_memory_key(job.key)
+        stats["peak_queued"] = max(stats["peak_queued"], len(queue))
+        stats["peak_pending"] = max(
+            stats["peak_pending"], len(queue) + len(self._live_memory_in_flight)
+        )
+        self._ensure_live_memory_worker()
+        return True
+
+    def _submit_live_memory_event(self, event):
+        key = f"event:{event.get('event_id') or id(event)}"
+        return self._submit_live_memory(_LiveMemoryJob(key, "event", 0, event))
+
+    def _submit_live_reply_memory(self, event, reply_text):
+        key = f"reply:{event.get('event_id') or id(event)}"
+        return self._submit_live_memory(
+            _LiveMemoryJob(key, "reply", 1, (event, reply_text))
+        )
+
+    def _ensure_live_memory_worker(self):
+        task = self._live_memory_task
+        if task is not None and not task.done():
+            return
+        if not self._live_memory_accepting or not self._live_memory_queue:
+            return
+        self._live_memory_task = asyncio.create_task(
+            self._live_memory_worker(), name=_LIVE_MEMORY_TASK_NAME
+        )
+
+    def _pop_live_memory_batch(self):
+        queue = self._live_memory_queue
+        size = self._live_memory_batch_size
+        batch = []
+        # 回复记忆（高优先级）先出队；同优先级保持入队顺序。
+        for item in list(queue):
+            if len(batch) >= size:
+                break
+            if item.priority > 0:
+                batch.append(item)
+        for item in batch:
+            queue.remove(item)
+        while len(batch) < size and queue:
+            batch.append(queue.popleft())
+        return batch
+
+    async def _live_memory_worker(self):
+        try:
+            while self._live_memory_queue:
+                batch = self._pop_live_memory_batch()
+                if not batch:
+                    break
+                stats = self._live_memory_stats
+                stats["batches"] += 1
+                now = time.monotonic()
+                for job in batch:
+                    self._live_memory_in_flight.add(job)
+                    wait_ms = max(0.0, (now - job.enqueued_at) * 1000.0)
+                    stats["queue_latency_samples"] += 1
+                    stats["queue_latency_total_ms"] += wait_ms
+                    stats["last_queue_latency_ms"] = wait_ms
+                    if wait_ms > stats["queue_latency_max_ms"]:
+                        stats["queue_latency_max_ms"] = wait_ms
+                stats["peak_in_flight"] = max(
+                    stats["peak_in_flight"], len(self._live_memory_in_flight)
+                )
+                stats["peak_pending"] = max(
+                    stats["peak_pending"],
+                    len(self._live_memory_queue) + len(self._live_memory_in_flight),
+                )
+                finished = set()
+                try:
+                    await asyncio.gather(
+                        *(
+                            self._run_live_memory_job(job, finished)
+                            for job in batch
+                        ),
+                        return_exceptions=True,
+                    )
+                except asyncio.CancelledError:
+                    for job in batch:
+                        if job not in finished:
+                            stats["dropped_shutdown"] += 1
+                            self._live_memory_in_flight.discard(job)
+                    raise
+        finally:
+            if self._live_memory_task is asyncio.current_task():
+                self._live_memory_task = None
+
+    async def _run_live_memory_job(self, job, finished):
+        stats = self._live_memory_stats
+        try:
+            if job.kind == "reply":
+                event, reply_text = job.payload
+                await self.memory_api.record(
+                    f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] "
+                    f"{event['username']}在直播中说：{event['content']}；"
+                    f"Bot回复：{reply_text}",
+                    user_id=event["uid"],
+                    username=event["username"],
+                    source="bilibili_live",
+                    memory_type="live",
+                    level="today",
+                    importance=6,
+                    extra={
+                        "session_id": self._live_session_id,
+                        "room_id": str(self._live_room_id()),
+                        "external_event_id": f"{event['event_id']}:reply",
+                        "live_event_type": "reply",
+                    },
+                )
+            else:
+                event = job.payload
+                await self.memory_api.record_live_event(
+                    user_id=event["uid"],
+                    username=event["username"],
+                    event_type="danmaku",
+                    content=event["content"],
+                    session_id=self._live_session_id,
+                    event_id=event["event_id"],
+                    room_id=str(self._live_room_id()),
+                    extra={"listener": "bilibot"},
+                )
+        except asyncio.CancelledError:
+            stats["dropped_shutdown"] += 1
+            raise
+        except Exception as exc:
+            stats["failed"] += 1
+            label = "直播回复记忆写入失败" if job.kind == "reply" else "直播弹幕记忆写入失败"
+            logger.warning(f"[BiliBot] {label}: {exc}")
+        else:
+            stats["completed"] += 1
+        finally:
+            finished.add(job)
+            self._live_memory_in_flight.discard(job)
+
+    async def _stop_live_memory_worker(self):
+        self._live_memory_accepting = False
+        task = self._live_memory_task
+        self._live_memory_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            if task is not asyncio.current_task():
+                await asyncio.gather(task, return_exceptions=True)
+        stats = self._live_memory_stats
+        while self._live_memory_queue:
+            self._live_memory_queue.popleft()
+            stats["dropped_shutdown"] += 1
+        if self._live_memory_in_flight:
+            stats["dropped_shutdown"] += len(self._live_memory_in_flight)
+            self._live_memory_in_flight.clear()
 
     def _live_room_id(self):
         try:
@@ -87,7 +384,7 @@ class LiveDanmakuMixin:
             for task in asyncio.all_tasks()
             if task is not current
             and not task.done()
-            and task.get_name() == _LIVE_TASK_NAME
+            and task.get_name() in {_LIVE_TASK_NAME, _LIVE_MEMORY_TASK_NAME}
         ]
         for task in stale_tasks:
             task.cancel()
@@ -97,6 +394,8 @@ class LiveDanmakuMixin:
                 f"[BiliBot] 已清理 {len(stale_tasks)} 个热重载残留直播弹幕任务"
             )
 
+        await self._stop_live_memory_worker()
+        self._reset_live_memory_state()
         self._live_initialized = False
         self._live_listener_stopping = False
         self._live_seen_keys.clear()
@@ -126,12 +425,7 @@ class LiveDanmakuMixin:
             reply_task.cancel()
             if reply_task is not asyncio.current_task():
                 await asyncio.gather(reply_task, return_exceptions=True)
-        memory_tasks = [task for task in self._live_memory_tasks if not task.done()]
-        for memory_task in memory_tasks:
-            memory_task.cancel()
-        if memory_tasks:
-            await asyncio.gather(*memory_tasks, return_exceptions=True)
-        self._live_memory_tasks.clear()
+        await self._stop_live_memory_worker()
         self._live_pending_events.clear()
         self._live_listener_stopping = False
 
@@ -273,6 +567,7 @@ class LiveDanmakuMixin:
         claim = await self.event_runtime.claim(runtime_event)
         if not claim.accepted:
             return
+        self._live_accepted_count += 1
         self._live_last_event_at = time.time()
         self._live_last_event_text = f"{event['username']}: {content}"
         self._live_recent_events.append(event)
@@ -280,29 +575,10 @@ class LiveDanmakuMixin:
             f"[BiliBot] 🎙️ 直播弹幕 {event['username']}({uid}): {content[:100]}"
         )
 
-        memory_task = asyncio.create_task(self._record_live_event_safe(event))
-        self._live_memory_tasks.add(memory_task)
-        memory_task.add_done_callback(self._live_memory_tasks.discard)
-
+        # 回复优先：先入待回复队列并调度回复，再同步入有界记忆队列，不等待写入完成。
         self._live_pending_events.append(event)
         self._schedule_live_reply()
-
-    async def _record_live_event_safe(self, event):
-        try:
-            await self.memory_api.record_live_event(
-                user_id=event["uid"],
-                username=event["username"],
-                event_type="danmaku",
-                content=event["content"],
-                session_id=self._live_session_id,
-                event_id=event["event_id"],
-                room_id=str(self._live_room_id()),
-                extra={"listener": "bilibot"},
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning(f"[BiliBot] 直播弹幕记忆写入失败: {exc}")
+        self._submit_live_memory_event(event)
 
     def _schedule_live_reply(self):
         if self._live_reply_task and not self._live_reply_task.done():
@@ -504,39 +780,11 @@ class LiveDanmakuMixin:
             }
         )
         self._save_json(REPLY_LOG_FILE, reply_log[-500:])
-        memory_task = asyncio.create_task(
-            self._record_live_reply_memory_safe(event, reply_text)
-        )
-        self._live_memory_tasks.add(memory_task)
-        memory_task.add_done_callback(self._live_memory_tasks.discard)
+        self._submit_live_reply_memory(event, reply_text)
         logger.info(
             f"[BiliBot] 🎙️ 直播回复 {username}（{LEVEL_NAMES[self._get_level(new_score, uid)]}|{new_score}分）：{reply_text[:80]}"
         )
         return True
-
-    async def _record_live_reply_memory_safe(self, event, reply_text):
-        try:
-            await self.memory_api.record(
-                f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] "
-                f"{event['username']}在直播中说：{event['content']}；"
-                f"Bot回复：{reply_text}",
-                user_id=event["uid"],
-                username=event["username"],
-                source="bilibili_live",
-                memory_type="live",
-                level="today",
-                importance=6,
-                extra={
-                    "session_id": self._live_session_id,
-                    "room_id": str(self._live_room_id()),
-                    "external_event_id": f"{event['event_id']}:reply",
-                    "live_event_type": "reply",
-                },
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning(f"[BiliBot] 直播回复记忆写入失败: {exc}")
 
     async def _send_live_danmaku_text(self, text):
         chunks = self._split_live_danmaku_text(text)
@@ -676,6 +924,8 @@ class LiveDanmakuMixin:
             "cooldown": self._live_reply_cooldown(),
             "recent_count": len(self._live_recent_events),
             "pending_count": len(self._live_pending_events),
+            "accepted_count": self._live_accepted_count,
+            "memory": self._live_memory_status_snapshot(),
             "last_event": self._live_last_event_text,
             "last_event_at": self._live_last_event_at,
             "last_reply_at": self._live_last_reply_at,
