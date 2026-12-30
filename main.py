@@ -61,7 +61,9 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         if owner_mid:
             self._affection[owner_mid] = 100
             self._save_json(AFFECTION_FILE, self._affection)
-        self._memory = [self._normalize_memory_entry(m) for m in self._load_json(MEMORY_FILE, []) if isinstance(m, dict)]
+        # 统一记忆启动：先不预读 memory.json。SQLite 可用时由
+        # _initialize_unified_memory 只从规范库加载一次；SQLite 不可用时才回退旧 JSON。
+        self._memory = []
         self._embed_client = None
         self._video_vision_client = None
         self._image_vision_client = None
@@ -140,12 +142,15 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         except Exception as exc:
             # The established JSON/in-memory path remains usable when SQLite cannot
             # be opened; the runtime observer records no data until the next reload.
+            self._load_legacy_memory_json()
             logger.error(f"[BiliBot] 四层运行服务启动失败，已回退兼容主链: {exc}")
         else:
             try:
                 await self._initialize_unified_memory()
             except Exception as exc:
                 # 不拿用户已有的 JSON 记忆冒险；迁移失败只降级记忆存储，事件层照常运行。
+                if not self._memory:
+                    self._load_legacy_memory_json()
                 self._mark_memory_sync_pending(exc)
                 logger.error(
                     f"[BiliBot] 统一记忆迁移失败，暂时继续使用 memory.json: {exc}"
