@@ -52,6 +52,7 @@ WEB_SEARCH_CACHE_FILE = os.path.join(DATA_DIR, "web_search_cache.json")
 AUTONOMOUS_PLAN_FILE = os.path.join(DATA_DIR, "autonomous_plan_today.json")
 DYNAMIC_WATCH_LOG_FILE = os.path.join(DATA_DIR, "dynamic_watch_log.json")
 DYNAMIC_WATCH_SCHEDULE_FILE = os.path.join(DATA_DIR, "dynamic_watch_schedule.json")
+TOPIC_TRACKING_FILE = os.path.join(DATA_DIR, "topic_tracking.json")
 
 # B站分区表（数据来源：bilibili-API-collect，极少变动）
 # 格式：{主分区rid: {"name": "名称", "children": {子分区tid: "名称", ...}}}

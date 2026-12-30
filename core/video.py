@@ -17,6 +17,7 @@ from .identity import (
     new_attempt_id, new_watch_id, normalize_part, watch_account_from_plugin,
 )
 from .watch_log import append_watch_entry
+from .topic_tracking import observe_watch_safe
 from .watch_lease import (
     DONE as LEASE_DONE,
     PENDING_EVALUATION as LEASE_PENDING_EVALUATION,
@@ -667,6 +668,37 @@ class VideoMixin(VideoInspectionMixin):
                             "title": vi.get("title", ""), "bvid": actual_bvid,
                             "basis": basis, "partial": bool(partial),
                         }
+                        # C1-08：只有真正看完且有内容证据、评价成功的观看才进入话题追踪；
+                        # 追踪异常在安全包装里吞掉，不影响观看返回。缓存/仅痕迹/评价失败不会走到这里。
+                        observe_watch_safe(
+                            self,
+                            bvid=actual_bvid,
+                            title=str(vi.get("title", "") or ""),
+                            up_mid=str(vi.get("owner_mid", "") or ""),
+                            up_name=str(vi.get("owner_name", "") or ""),
+                            watch_id=w_id,
+                            part=part_no,
+                            series=str(
+                                (video_info or {}).get("series")
+                                or (video_info or {}).get("series_name")
+                                or (video_info or {}).get("collection")
+                                or ""
+                            ) if isinstance(video_info, dict) else "",
+                            total_parts=(
+                                (video_info or {}).get("total_parts")
+                                or (video_info or {}).get("part_count")
+                                or 0
+                            ) if isinstance(video_info, dict) else 0,
+                            open_question=str(
+                                (video_info or {}).get("open_question")
+                                or (video_info or {}).get("_open_question")
+                                or ""
+                            ) if isinstance(video_info, dict) else "",
+                            evidence=bool(evidence),
+                            evaluation_ok=True,
+                            from_cache=False,
+                            seen_only=False,
+                        )
                 logger.info(f"[BiliBot] ✅ 私信分享视频已看完并写入短期缓存：{actual_bvid}")
 
             # A3 失败/完成语义落定观看租约：
