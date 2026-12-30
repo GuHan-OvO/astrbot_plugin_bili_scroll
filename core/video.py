@@ -199,6 +199,25 @@ class VideoMixin(VideoInspectionMixin):
         )
         return any(marker in text for marker in markers)
 
+    @staticmethod
+    def _complete_video_detail(video_info):
+        """判断上游是否已经拿到可直接复用的完整详情（BV、标题、oid 缺一不可）。"""
+        if not isinstance(video_info, dict):
+            return None
+        bvid = str(video_info.get("bvid") or "").strip()
+        title = str(video_info.get("title") or "").strip()
+        raw_oid = video_info.get("oid") or video_info.get("aid")
+        if not (bvid and title and raw_oid):
+            return None
+        try:
+            oid = int(raw_oid)
+        except (TypeError, ValueError):
+            return None
+        detail = dict(video_info)
+        detail["bvid"] = bvid
+        detail["oid"] = oid
+        return detail
+
     async def _watch_result_from_cache(self, vi, actual_bvid, oid, w_id, att_id, request_id, memory_source="tool_watch"):
         """复用其他执行者/既有缓存已取得的内容结果：不重新分析、不重新评分、不新落观看记录。"""
         video_cache = self._load_json(VIDEO_MEMORY_FILE, {})
@@ -263,6 +282,8 @@ class VideoMixin(VideoInspectionMixin):
         attempt_id="",
         part=None,
         _lease_owned=False,
+        video_info=None,
+        prefetched_video_path="",
     ):
         """完整分析一个 BV/av 视频并写入统一视频记忆，供工具和私信共用。
 
@@ -295,18 +316,41 @@ class VideoMixin(VideoInspectionMixin):
                 )
 
         try:
-            if raw_id.lower().startswith("av") and raw_id[2:].isdigit():
-                oid = int(raw_id[2:])
-            elif raw_id.isdigit():
-                oid = int(raw_id)
+            prefetched = self._complete_video_detail(video_info)
+            if prefetched is not None:
+                # B3：分享入口已经取到完整详情（含 oid），直接复用，不再取第二次。
+                vi = prefetched
+                oid = vi.get("oid") or vi.get("aid")
+                try:
+                    oid = int(oid)
+                except (TypeError, ValueError):
+                    oid = None
+                if not oid:
+                    return {"ok": False, "message": f"找不到视频 {raw_id}"}
             else:
-                oid = await self._get_video_oid(raw_id)
-            if not oid:
-                return {"ok": False, "message": f"找不到视频 {raw_id}"}
-
-            vi = await self._get_video_info(oid)
-            if not vi:
-                return {"ok": False, "message": f"获取视频信息失败 {raw_id}"}
+                if raw_id.lower().startswith("av") and raw_id[2:].isdigit():
+                    lookup_id = int(raw_id[2:])
+                elif raw_id.isdigit():
+                    lookup_id = int(raw_id)
+                else:
+                    lookup_id = raw_id
+                # 新 _get_video_info 支持 BV/aid 一次取齐并返回 oid，不必先解析 oid。
+                vi = await self._get_video_info(lookup_id)
+                if not vi:
+                    return {"ok": False, "message": f"获取视频信息失败 {raw_id}"}
+                oid = vi.get("oid") or vi.get("aid")
+                if not oid:
+                    # 兼容只接受 aid 的旧覆盖/替身：真实实现已在上一步带回 oid。
+                    if isinstance(lookup_id, int):
+                        oid = lookup_id
+                    else:
+                        oid = await self._get_video_oid(str(vi.get("bvid", "") or raw_id))
+                try:
+                    oid = int(oid)
+                except (TypeError, ValueError):
+                    oid = None
+                if not oid:
+                    return {"ok": False, "message": f"找不到视频 {raw_id}"}
             actual_bvid = str(vi.get("bvid", "") or raw_id).strip()
             account = watch_account_from_plugin(self)
             part_no = normalize_part(part if part is not None else vi.get("part", 1))
@@ -332,6 +376,10 @@ class VideoMixin(VideoInspectionMixin):
                 # 分享看视频走「分享」那一档详细程度（T194）。
                 "_depth_source": "share",
             }
+            if str(prefetched_video_path or "").strip():
+                # 同一次分享发送时已下好的原片：只读借用，不写 _media_path
+                # （写了会被当成本地视频，跳过字幕/热评联合上下文）。
+                analysis_info["_prefetched_video_path"] = str(prefetched_video_path).strip()
 
             cached = {}
             if not force_rewatch:
@@ -486,6 +534,7 @@ class VideoMixin(VideoInspectionMixin):
                         attempt_id=att_id,
                         part=part_no,
                         _lease_owned=lease_owned_flag,
+                        video_info=vi,
                     )
                 basis = str(analysis_info.get("analysis_basis") or "legacy").strip().lower()
                 if not basis:
@@ -700,11 +749,14 @@ class VideoMixin(VideoInspectionMixin):
             return watch_failure(exc)
 
     # ── 补充上下文（标签+热评+联网搜索） ──
-    async def _enrich_video_context(self, video_info):
+    async def _enrich_video_context(self, video_info, *, tags=None, comments=None):
         bvid = video_info.get("bvid", "")
-        oid = video_info.get("oid") or (await self._get_video_oid(bvid) if bvid else None)
-        tags = await self._get_video_tags(bvid) if bvid else []
-        comments = await self._get_hot_comments(oid) if oid else []
+        if tags is None or comments is None:
+            oid = video_info.get("oid") or (await self._get_video_oid(bvid) if bvid else None)
+            if tags is None:
+                tags = await self._get_video_tags(bvid) if bvid else []
+            if comments is None:
+                comments = await self._get_hot_comments(oid) if oid else []
         extra = ""
         if tags:
             extra += f"\n标签：{'、'.join(tags[:10])}"
@@ -718,6 +770,20 @@ class VideoMixin(VideoInspectionMixin):
                     extra += f"\n\n【联网搜索补充】\n{search_result[:800]}"
                     logger.info(f"[BiliBot] 🔍 视频搜索补充完成: {search_query[:40]} -> {len(search_result)}字")
         return extra
+
+    async def _gather_limited(self, factories, limit=2):
+        """并发执行互不依赖的读请求，同时最多 ``limit`` 个在途。"""
+        try:
+            limit = max(1, int(limit))
+        except (TypeError, ValueError):
+            limit = 2
+        semaphore = asyncio.Semaphore(limit)
+
+        async def _run(factory):
+            async with semaphore:
+                return await factory()
+
+        return await asyncio.gather(*(_run(factory) for factory in factories))
 
     # ── 联合上下文（字幕+热评统一构建，所有分析路径共用） ──
     async def _validate_video_subtitle(self, video_info, subtitle_text, extra=""):
@@ -772,11 +838,29 @@ class VideoMixin(VideoInspectionMixin):
                 "has_signal": False,
                 "joint_hint": "",
             }
-        extra = await self._enrich_video_context(video_info)
-        # 取一次带时间轴的字幕：纯文本给联合分析和评分用，时间轴留给分段分析对齐。
-        subtitle_segments = await self._get_video_subtitles_timed(
-            video_info.get("bvid", ""), video_info.get("cid", 0)
+        bvid = video_info.get("bvid", "")
+        cid = video_info.get("cid", 0)
+        oid = video_info.get("oid")
+
+        async def _load_tags():
+            return await self._get_video_tags(bvid) if bvid else []
+
+        async def _load_comments():
+            resolved_oid = oid
+            if not resolved_oid and bvid:
+                resolved_oid = await self._get_video_oid(bvid)
+            return await self._get_hot_comments(resolved_oid) if resolved_oid else []
+
+        async def _load_subtitles():
+            # 取一次带时间轴的字幕：纯文本给联合分析和评分用，时间轴留给分段分析对齐。
+            return await self._get_video_subtitles_timed(bvid, cid)
+
+        # 标签/热评/字幕互不依赖：有界并发（上限 2）；字幕归属校验等依赖步骤仍在后面按序做。
+        tags, comments, subtitle_segments = await self._gather_limited(
+            (_load_tags, _load_comments, _load_subtitles), limit=2
         )
+        subtitle_segments = subtitle_segments or []
+        extra = await self._enrich_video_context(video_info, tags=tags, comments=comments)
         subtitle_text = " ".join(s["text"] for s in subtitle_segments)
         subtitle_text = await self._validate_video_subtitle(
             video_info, subtitle_text, extra

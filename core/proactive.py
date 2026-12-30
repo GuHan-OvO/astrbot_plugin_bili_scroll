@@ -2464,8 +2464,14 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     self._set_cross_platform_activity("proactive", "正在分析视频", title=video.get("title", ""), up_name=video.get("up_name", ""))
                 source_note = {"fav": "收藏夹", "follow": "关注", "search": "搜索", "pool": "视频池"}.get(video.get("_source", ""), "候选")
                 logger.info(f"[BiliBot] 🎬 [{watch_count + 1}/{daily_watch}] [{source_note}] {video['title']} by {video.get('up_name', '')}")
-                oid = video.get("oid") or await self._get_video_oid(bvid) or 0
-                vi = await self._get_video_info(oid) if oid else None
+                # B3：_get_video_info 支持 BV/aid 一次取齐并带回 oid；有 oid 用 oid，
+                # 没有就直接按 BV 取，不再先 _get_video_oid 再取详情。
+                vi = await self._get_video_info(video.get("oid") or bvid)
+                oid = (vi or {}).get("oid") or (vi or {}).get("aid") or video.get("oid") or 0
+                try:
+                    oid = int(oid)
+                except (TypeError, ValueError):
+                    oid = 0
                 analysis_info = {
                     **video,
                     **({
@@ -2473,7 +2479,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                         "desc": vi.get("desc", video.get("desc", "")), "up_name": vi.get("owner_name", video.get("up_name", "")),
                         "up_mid": vi.get("owner_mid", video.get("up_mid", "")), "tname": vi.get("tname", video.get("tname", "")),
                         "duration": vi.get("duration", 0), "pic": vi.get("pic", video.get("pic", "")),
-                        "cid": vi.get("cid", 0),
+                        "cid": vi.get("cid", 0), "oid": oid,
                     } if vi else {"bvid": bvid}),
                 }
                 analysis_info["_depth_source"] = "proactive"
@@ -3072,8 +3078,12 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             lease_state = {"content_ready": False, "evaluated": False}
             try:
                 logger.info(f"[BiliBot] ⭐ 特关看视频：{video.get('up_name', '')} - {video['title']}")
-                oid = video.get("oid") or await self._get_video_oid(bvid) or 0
-                vi = await self._get_video_info(oid) if oid else None
+                vi = await self._get_video_info(video.get("oid") or bvid)
+                oid = (vi or {}).get("oid") or (vi or {}).get("aid") or video.get("oid") or 0
+                try:
+                    oid = int(oid)
+                except (TypeError, ValueError):
+                    oid = 0
                 analysis_info = {
                     **video,
                     **({
@@ -3081,7 +3091,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                         "desc": vi.get("desc", video.get("desc", "")), "up_name": vi.get("owner_name", video.get("up_name", "")),
                         "up_mid": vi.get("owner_mid", video.get("up_mid", "")), "tname": vi.get("tname", video.get("tname", "")),
                         "duration": vi.get("duration", 0), "pic": vi.get("pic", video.get("pic", "")),
-                        "cid": vi.get("cid", 0),
+                        "cid": vi.get("cid", 0), "oid": oid,
                     } if vi else {"bvid": bvid}),
                 }
                 analysis_info["_depth_source"] = "proactive"

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from urllib.parse import parse_qs, unquote, urlparse, urljoin
 
@@ -26,6 +27,9 @@ DEFAULT_SHARE_CARD_TEMPLATE = (
     "{video_hint}"
 )
 """解析卡默认模板。可用占位符见 _build_share_card_text；渲染后为空的行会被删掉。"""
+
+_ACTIVE_SHARE_MEDIA = ContextVar("bili_active_share_media", default=None)
+"""当前分享回复的素材槽：发送下载好的原片登记在这里，供同一次分析的只读复用。"""
 
 
 class ShareMixin:
@@ -500,20 +504,28 @@ class ShareMixin:
         return None
 
     async def _get_video_info_by_share_target(self, target):
-        if target.get("bvid"):
-            oid = await self._get_video_oid(target["bvid"])
-            if not oid:
-                return None
-            info = await self._get_video_info(oid)
-            if info:
-                info["oid"] = oid
-            return info
-        if target.get("aid"):
-            info = await self._get_video_info(target["aid"])
-            if info:
-                info["oid"] = target["aid"]
-            return info
-        return None
+        if not isinstance(target, dict):
+            return None
+        bvid = str(target.get("bvid") or "").strip()
+        aid = target.get("aid")
+        if not bvid and not aid:
+            return None
+        # 新 _get_video_info 支持 BV/aid 一次取齐并带 oid；不再先解析 oid 再取详情。
+        info = await self._get_video_info(bvid or aid)
+        if not info:
+            return None
+        oid = info.get("oid") or info.get("aid") or aid
+        if not oid and bvid:
+            # 兼容只接受 aid 的旧覆盖/替身：真实实现已在上一步带回 oid，不会走这里。
+            oid = await self._get_video_oid(bvid)
+        if oid:
+            try:
+                oid = int(oid)
+            except (TypeError, ValueError):
+                pass
+            info["oid"] = oid
+            info.setdefault("aid", oid)
+        return info
 
     @staticmethod
     def _format_duration(seconds):
@@ -537,7 +549,9 @@ class ShareMixin:
         if not self.config.get("BILI_SHARE_PARSE_ANALYZE", True):
             return (info.get("desc") or "这个视频没有简介。")[:220]
         if bvid:
-            result = await self._watch_video_and_save_memory(bvid, memory_source="qq_share")
+            result = await self._watch_video_and_save_memory(
+                bvid, memory_source="qq_share", video_info=info
+            )
             if result.get("ok"):
                 return result.get("message", "")
             return "暂未完成视频分析：" + result.get("message", "内容获取失败")
@@ -951,6 +965,12 @@ class ShareMixin:
                 # 超时等）只写日志与调用诊断，不发到聊天里。
                 yield event.plain_result("⚠️ 原视频下载失败，先看解析卡和链接吧。")
                 return
+            slot = _ACTIVE_SHARE_MEDIA.get()
+            if isinstance(slot, dict):
+                # 登记给同一次分享的分析入口当只读源；原片仍归这里清理。
+                slot["bvid"] = bvid
+                slot["path"] = video_path
+                slot["owner"] = "share_reply"
             raw_send_paths, skipped = await self._split_share_video_for_chat(video_path)
             send_paths = self._prepare_share_send_files(raw_send_paths, bvid)
             if not send_paths:
@@ -1122,8 +1142,10 @@ class ShareMixin:
         # both 模式下发送失败不会打断看视频；silent 看但零外显；watch 才回那一句摘要。
         do_reply = mode in ("reply", "both")
         do_watch = mode in ("watch", "both", "silent")
+        shared_media = {}
 
         if do_reply:
+            token = _ACTIVE_SHARE_MEDIA.set(shared_media)
             try:
                 async for chunk in self._send_share_reply(event, info, intro, bvid):
                     yield chunk
@@ -1132,11 +1154,19 @@ class ShareMixin:
             except Exception as exc:
                 # 发卡失败只影响这一条回复，不打断同一次里的真实观看。
                 logger.warning(f"[BiliBot] 解析卡发送失败，继续处理观看：{type(exc).__name__}")
+            finally:
+                _ACTIVE_SHARE_MEDIA.reset(token)
 
         if do_watch:
-            result = await self._watch_video_and_save_memory(
-                bvid, memory_source=f"share_{mode}"
-            )
+            watch_kwargs = {"memory_source": f"share_{mode}"}
+            if isinstance(info, dict) and info.get("oid"):
+                # 详情已经取过：整份传下去，观看入口不再取第二次、也不再解析 oid。
+                watch_kwargs["video_info"] = info
+            shared_path = str(shared_media.get("path") or "").strip()
+            if shared_path and str(shared_media.get("bvid") or bvid) == bvid:
+                # 同一轮发送刚下好的原片只读复用；原片归属不变，仍由发送方清理。
+                watch_kwargs["prefetched_video_path"] = shared_path
+            result = await self._watch_video_and_save_memory(bvid, **watch_kwargs)
             if not result.get("ok"):
                 logger.info(
                     f"[BiliBot] {mode} 看视频未完成 {bvid}: {result.get('message', '')}"
