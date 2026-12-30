@@ -24,6 +24,18 @@ from .output_protocol import (
 
 _QUOTE_PATTERN = re.compile(r"[「“\"]([^「」“”\"]{2,40})[」”\"]")
 
+NOTIFY_QUEUE_FILENAME = "unified_notify_queue.json"
+"""评论通知待处理队列，落在 ``<DATA_DIR>/unified_notify_queue.json``，经 ``_save_json`` 原子写。"""
+
+NOTIFY_MAX_ATTEMPTS = 3
+"""单条通知明确失败（含生成/发送/收尾）的最多尝试次数。"""
+
+NOTIFY_RETRY_BASE_SECONDS = 30
+"""明确失败后的首次退避秒数；之后按 2 的幂递增（30s、60s…）。"""
+
+NOTIFY_RECENT_LIMIT = 200
+"""已落定通知（成功/忽略/失败/未知）保留的最近记录条数。"""
+
 
 def _strip_unbacked_quotes(text, material):
     """把引号里「在材料中找不到出处」的片段改写掉（B2）。
@@ -566,8 +578,14 @@ class ReplyMixin(CommentContextMixin):
         )
         return result
 
-    async def _apply_reply_result(self, *, mid, username, content, oid, rpid, comment_type, thread_id, result):
+    async def _apply_reply_result(self, *, mid, username, content, oid, rpid, comment_type, thread_id, result, delivery=None):
+        def _note(state, reason=""):
+            if isinstance(delivery, dict):
+                delivery["state"] = state
+                delivery["reason"] = str(reason or "")
+
         if not result.get("_protocol_validated") or result.get("decision") != "reply":
+            _note("failed_definitely", "protocol_invalid_or_not_reply")
             return False
         cs = self._affection.get(str(mid), 0)
         ai_reply = result["reply"]
@@ -663,6 +681,7 @@ class ReplyMixin(CommentContextMixin):
                             logger.warning(
                                 f"[BiliBot] 拉黑动作未确认成功：{username}({mid})"
                             )
+                    _note("skipped", "auto_block")
                     return False
 
         # ── 更新用户画像（含视频遭遇记录） ──
@@ -674,6 +693,8 @@ class ReplyMixin(CommentContextMixin):
                 "time": datetime.now().strftime("%Y-%m-%d"),
             }
         logger.info(f"[BiliBot] 💬 {username}: {ai_reply[:50]}")
+        # 进入发送前先记 unknown：若 execute 被取消/异常打断，不能当明确失败重发
+        _note("unknown", "send_result_pending")
         outcome = await self.event_runtime.execute(
             ActionRequest(
                 key=f"comment_reply:{rpid}",
@@ -686,6 +707,12 @@ class ReplyMixin(CommentContextMixin):
             lambda: self._send_reply(oid, rpid, comment_type, ai_reply),
         )
         success = outcome.success
+        if success:
+            _note("ok", outcome.reason)
+        elif outcome.state == "unknown":
+            _note("unknown", outcome.reason)
+        else:
+            _note("failed_definitely", outcome.reason)
         if success:
             if affection_enabled:
                 self._affection[str(mid)] = ns
@@ -762,211 +789,473 @@ class ReplyMixin(CommentContextMixin):
             await self._compress_user_memory(mid, username, "bili_comment")
         return success
 
-    async def _poll_unified(self):
-        if time.time() < self._reply_cooldown_until:
-            return
+    # ── 评论通知持久化队列（B6） ──
+
+    def _notify_queue_path(self):
+        return os.path.join(DATA_DIR, NOTIFY_QUEUE_FILENAME)
+
+    def _load_notify_queue(self):
+        data = self._load_json(self._notify_queue_path(), {})
+        if not isinstance(data, dict):
+            data = {}
+        pending = [
+            dict(item) for item in data.get("pending", [])
+            if isinstance(item, dict) and item.get("event_key")
+        ]
+        recent = [
+            dict(item) for item in data.get("recent", [])
+            if isinstance(item, dict) and item.get("event_key")
+        ]
         try:
-            replied = set(self._load_json(REPLIED_FILE, []))
-            pending = []
-
-            # 1. 回复通知
+            next_seq = int(data.get("next_seq") or 0)
+        except (TypeError, ValueError):
+            next_seq = 0
+        for item in pending + recent:
             try:
-                d, _ = await self._http_get(BILI_NOTIFY_URL, params={"ps": 10, "pn": 1})
-                if d["code"] == 0:
-                    for item in d.get("data", {}).get("items", []):
-                        r = item.get("item", {})
-                        rpid = str(r.get("source_id", ""))
-                        if not rpid or rpid in replied:
-                            continue
-                        pending.append({
-                            "rpid": rpid,
-                            "mid": str(item.get("user", {}).get("mid", "")),
-                            "username": item.get("user", {}).get("nickname", ""),
-                            "content": r.get("source_content", ""),
-                            "oid": r.get("subject_id", 0),
-                            "comment_type": r.get("business_id", 1),
-                            "thread_id": str(r.get("root_id") or rpid),
-                            "source": "reply",
-                        })
-            except Exception as e:
-                logger.warning(f"[BiliBot] 回复通知拉取失败: {e}")
+                next_seq = max(next_seq, int(item.get("seq") or 0))
+            except (TypeError, ValueError):
+                continue
+        return {
+            "version": 1,
+            "initialized": bool(data.get("initialized")),
+            "pending": pending,
+            "recent": recent[-NOTIFY_RECENT_LIMIT:],
+            "next_seq": next_seq,
+        }
 
-            # 2. @通知
-            try:
-                d, _ = await self._http_get(BILI_AT_NOTIFY_URL, params={"ps": 10, "pn": 1})
-                if d["code"] == 0:
-                    for item in d.get("data", {}).get("items", []):
-                        at_id = str(item.get("id", ""))
-                        if not at_id or at_id in self._replied_at:
-                            continue
-                        source = item.get("item", {})
-                        rpid = str(source.get("source_id", ""))
-                        if rpid and rpid in replied:
-                            self._replied_at.add(at_id)
-                            continue
-                        content = self._strip_at_prefix(source.get("source_content", ""))
-                        user = item.get("user", {})
-                        pending.append({
-                            "rpid": rpid,
-                            "mid": str(user.get("mid", "")),
-                            "username": user.get("nickname", "") or str(user.get("mid", "")),
-                            "content": content,
-                            "oid": source.get("subject_id", 0),
-                            "comment_type": source.get("business_id", 1),
-                            "thread_id": str(source.get("root_id") or rpid or at_id),
-                            "source": "at",
-                            "at_id": at_id,
-                        })
-            except Exception as e:
-                logger.warning(f"[BiliBot] @通知拉取失败: {e}")
+    def _save_notify_queue(self, queue):
+        """整份队列经 _save_json 原子替换落盘（<DATA_DIR>/unified_notify_queue.json）。"""
+        self._save_json(self._notify_queue_path(), queue)
 
-            # 首次运行标记已读
-            if self._first_poll:
-                for p in pending:
-                    if p["rpid"]:
-                        replied.add(p["rpid"])
-                    if p.get("at_id"):
-                        self._replied_at.add(p["at_id"])
-                self._save_json(REPLIED_FILE, list(replied))
-                self._save_json(REPLIED_AT_FILE, list(self._replied_at))
-                self._first_poll = False
-                if pending:
-                    logger.info(f"[BiliBot] 首次运行，标记 {len(pending)} 条已读")
-                return
-
-            # 去重：rpid 为唯一主键（没有 rpid 的评论回不了复，后面会被 line 339 拦掉）
-            seen_rpids = set()
-            unique = []
-            for p in pending:
-                rpid = p["rpid"]
-                if not rpid or rpid in seen_rpids or rpid in replied:
-                    continue
-                seen_rpids.add(rpid)
-                unique.append(p)
-            if not unique:
-                return
-
-            event_items = [
-                (self._comment_runtime_event(candidate), candidate)
-                for candidate in unique
-            ]
-            event_items.sort(
-                key=lambda pair: self.event_runtime.event_sort_key(pair[0])
-            )
-            runtime_event, item = event_items[0]
-            rpid = item["rpid"]
-            mid = item["mid"]
-            username = item["username"]
-            content = item["content"]
-            oid = item["oid"]
-            comment_type = item["comment_type"]
-            thread_id = item["thread_id"]
-
-            claim = await self.event_runtime.claim(runtime_event)
-            if not claim.accepted:
-                if rpid:
-                    replied.add(rpid)
-                    self._save_json(REPLIED_FILE, list(replied))
-                logger.debug(
-                    f"[BiliBot] 评论事件运行时去重：{rpid} ({claim.reason})"
-                )
-                return
-
-            # 立即标记已处理（rpid，立刻落盘，防止下一轮重复拉到）
-            if rpid:
+    def _settle_notify_record(self, queue, record, state, reason="", replied=None):
+        """把一条通知移出 pending 并记入终态；先落队列再补已读键。"""
+        now = int(time.time())
+        key = str(record.get("event_key") or "")
+        queue["pending"] = [
+            item for item in queue.get("pending", [])
+            if str(item.get("event_key") or "") != key
+        ]
+        terminal = dict(record)
+        terminal["state"] = state
+        terminal["reason"] = str(reason or "")[:300]
+        terminal["updated_at"] = now
+        terminal["finished_at"] = now
+        recent = list(queue.get("recent", []))
+        recent.append(terminal)
+        queue["recent"] = recent[-NOTIFY_RECENT_LIMIT:]
+        self._save_notify_queue(queue)
+        if replied is not None:
+            rpid = str(record.get("rpid") or "")
+            if rpid and rpid not in replied:
                 replied.add(rpid)
                 self._save_json(REPLIED_FILE, list(replied))
-            if item.get("at_id"):
-                self._replied_at.add(item["at_id"])
-                self._save_json(REPLIED_AT_FILE, list(self._replied_at))
-            if not content or not rpid:
-                await self.event_runtime.transition(
-                    claim.event_key, EventState.IGNORED, "empty_or_missing_reply_id"
+        at_id = str(record.get("at_id") or "")
+        if at_id:
+            replied_at = getattr(self, "_replied_at", None)
+            if not isinstance(replied_at, set):
+                replied_at = set(replied_at or [])
+                self._replied_at = replied_at
+            if at_id not in replied_at:
+                replied_at.add(at_id)
+                self._save_json(REPLIED_AT_FILE, list(replied_at))
+
+    def _retry_notify_record(self, queue, record, reason, replied=None):
+        """明确失败：未到上限则按 30s/60s 退避，到上限落定 definite_failed。"""
+        attempts = int(record.get("attempts") or 0)
+        if attempts >= NOTIFY_MAX_ATTEMPTS:
+            self._settle_notify_record(queue, record, "definite_failed", reason, replied)
+            return False
+        now = int(time.time())
+        delay = NOTIFY_RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1))
+        record["state"] = "retry_wait"
+        record["next_attempt_at"] = now + delay
+        record["last_error"] = str(reason or "")[:300]
+        record["updated_at"] = now
+        self._save_notify_queue(queue)
+        return True
+
+    def _recover_notify_queue(self, queue, replied):
+        """重启恢复：上次停在 processing 的通知结果未知，只收口不重发。"""
+        changed = False
+        for record in list(queue.get("pending", [])):
+            if str(record.get("state") or "") == "processing":
+                self._settle_notify_record(
+                    queue, record, "unknown", "interrupted_while_processing", replied
                 )
-                return
-            bl = self._load_json(os.path.join(DATA_DIR, "block_log.json"), {})
-            if mid in bl:
-                await self.event_runtime.transition(
-                    claim.event_key, EventState.IGNORED, "blocked_user"
-                )
-                return
-            if self._is_blocked(content):
-                self._log_security_event("keyword_blocked", mid, username, content, "关键词过滤")
-                await self.event_runtime.transition(
-                    claim.event_key, EventState.IGNORED, "keyword_blocked"
-                )
-                return
+                changed = True
+        return changed
 
-            cs = self._affection.get(str(mid), 0)
-            lv = self._get_level(cs, mid)
-            logger.info(f"[BiliBot] 🔍 DEBUG comment_type={comment_type} oid={oid}")
-            logger.info(f"[BiliBot] 📩 {username}（{LEVEL_NAMES[lv]}|{cs}分）：{content[:50]}")
-
-            # ── 管理员硬上限始终生效；兴趣/低价值筛选只对非必回对象生效 ──
-            high_aff = lv in ("friend", "close", "special")
-            content_emb = None
-            force_reply = (
-                self._is_owner(mid) or item.get("source") == "at"
-                or high_aff or self._is_reply_whitelisted(mid)
-            )
-            if self._daily_reply_limit_reached("comment"):
-                self._log_security_event("daily_reply_limit", mid, username, content, "评论回复达到管理员硬上限")
-                await self.event_runtime.transition(claim.event_key, EventState.IGNORED, "daily_reply_limit")
-                return
-            if force_reply:
-                logger.info(f"[BiliBot] ✅ 必回（主人/@/高好感/白名单）：{username}")
-            else:
-                filter_reason = self._interaction_filter_reason(content, "comment")
-                if filter_reason:
-                    self._log_security_event("interaction_filtered", mid, username, content, filter_reason)
-                    logger.info(f"[BiliBot] 🧹 评论过滤：{username} ({filter_reason})")
-                    await self.event_runtime.transition(claim.event_key, EventState.IGNORED, filter_reason)
-                    return
-                interested, interest_reason = await self._should_reply_by_interest(content, username, "comment")
-                if not interested:
-                    self._log_security_event("interest_skip", mid, username, content, interest_reason)
-                    logger.info(f"[BiliBot] 兴趣筛选跳过：{username} ({interest_reason})")
-                    await self.event_runtime.transition(claim.event_key, EventState.IGNORED, "interest_skip")
-                    return
-                prob = max(0, min(100, int(self.config.get("REPLY_PROBABILITY_PERCENT", 100))))
-                roll = random.randint(1, 100)
-                if roll > prob:
-                    logger.info(f"[BiliBot] 🎲 概率跳过（掷{roll} > {prob}%）：{username}")
-                    await self.event_runtime.transition(claim.event_key, EventState.IGNORED, "probability_skip")
-                    return
-                if self.config.get("ENABLE_SIMILAR_SKIP", False):
-                    repeated, content_emb = await self._is_semantically_repeated(content)
-                    if repeated:
-                        self._log_security_event("similar_skip", mid, username, content, "语义相似去重")
-                        await self.event_runtime.transition(claim.event_key, EventState.IGNORED, "semantic_duplicate")
-                        return
-
-            image_desc = ""
-            image_urls = await self._get_comment_images(oid, rpid, comment_type)
-            if image_urls:
-                logger.info(f"[BiliBot] 🖼️ 发现 {len(image_urls)} 张图片，识别中...")
-                image_desc = await self._recognize_images(image_urls)
-                if image_desc:
-                    logger.info(f"[BiliBot] 🖼️ 图片内容：{image_desc[:50]}...")
-
-            comment = {
-                "event_key": claim.event_key, "mid": mid, "username": username, "content": content,
-                "oid": oid, "rpid": rpid, "comment_type": comment_type, "thread_id": thread_id,
-                "image_desc": image_desc, "content_emb": content_emb,
+    def _enqueue_unified_notifications(self, queue, candidates, replied):
+        """把当轮拉到的全部新通知按稳定事件键登记进持久化待办队列。"""
+        active = queue.setdefault("pending", [])
+        active_keys = {str(item.get("event_key") or "") for item in active}
+        active_rpids = {str(item.get("rpid") or "") for item in active if item.get("rpid")}
+        recent = queue.get("recent", [])
+        recent_keys = {str(item.get("event_key") or "") for item in recent}
+        recent_rpids = {str(item.get("rpid") or "") for item in recent if item.get("rpid")}
+        replied_at = getattr(self, "_replied_at", None)
+        if not isinstance(replied_at, set):
+            replied_at = set(replied_at or [])
+            self._replied_at = replied_at
+        at_changed = False
+        added = 0
+        now = int(time.time())
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            rpid = str(candidate.get("rpid") or "")
+            at_id = str(candidate.get("at_id") or "")
+            if not rpid and not at_id:
+                continue
+            if rpid and rpid in replied:
+                if at_id and at_id not in replied_at:
+                    replied_at.add(at_id)
+                    at_changed = True
+                continue
+            event_key = f"comment:{rpid}" if rpid else f"at:{at_id}"
+            if at_id and at_id in replied_at:
+                continue
+            if (
+                (rpid and (rpid in active_rpids or rpid in recent_rpids))
+                or event_key in active_keys
+                or event_key in recent_keys
+            ):
+                # 回复与 @ 指向同一条评论：只保留一个事件；同时把 @ 标记已读
+                if at_id and at_id not in replied_at:
+                    replied_at.add(at_id)
+                    at_changed = True
+                continue
+            seq = int(queue.get("next_seq") or 0) + 1
+            queue["next_seq"] = seq
+            record = {
+                "event_key": event_key,
+                "rpid": rpid,
+                "at_id": at_id,
+                "mid": str(candidate.get("mid") or ""),
+                "username": str(candidate.get("username") or ""),
+                "content": str(candidate.get("content") or ""),
+                "oid": candidate.get("oid", 0),
+                "comment_type": candidate.get("comment_type", 1),
+                "thread_id": str(candidate.get("thread_id") or ""),
+                "source": str(candidate.get("source") or "reply"),
+                "first_seen_at": now,
+                "timestamp": float(now) + seq * 0.000001,
+                "seq": seq,
+                "state": "pending",
+                "attempts": 0,
+                "next_attempt_at": 0,
+                "last_error": "",
+                "updated_at": now,
             }
+            active.append(record)
+            queue["pending"] = active
+            active_keys.add(event_key)
+            active_rpids.add(rpid)
+            added += 1
+        return added, at_changed
 
-            async def resume_after_inspection(resume):
-                await self._resume_comment_reply(comment, resume)
+    def _pick_notify_record(self, queue):
+        now = time.time()
+        eligible = []
+        for record in queue.get("pending", []):
+            state = str(record.get("state") or "pending")
+            if state == "pending":
+                eligible.append(record)
+            elif state == "retry_wait" and int(record.get("next_attempt_at") or 0) <= now:
+                eligible.append(record)
+        if not eligible:
+            return None
+        return min(
+            eligible,
+            key=lambda item: self.event_runtime.event_sort_key(self._comment_runtime_event(item)),
+        )
 
+    async def _process_notify_record(self, record, claim):
+        """处理一条已领取的通知；返回 (ok|ignored|deferred|unknown|definite_failure, reason)。"""
+        rpid = str(record.get("rpid") or "")
+        mid = str(record.get("mid") or "")
+        username = str(record.get("username") or "")
+        content = str(record.get("content") or "")
+        oid = record.get("oid") or 0
+        comment_type = record.get("comment_type") or 1
+        thread_id = str(record.get("thread_id") or "")
+        event_key = claim.event_key
+        if not content or not rpid:
+            await self.event_runtime.transition(
+                event_key, EventState.IGNORED, "empty_or_missing_reply_id"
+            )
+            return "ignored", "empty_or_missing_reply_id"
+        bl = self._load_json(os.path.join(DATA_DIR, "block_log.json"), {})
+        if not isinstance(bl, dict):
+            bl = {}
+        if mid in bl:
+            await self.event_runtime.transition(event_key, EventState.IGNORED, "blocked_user")
+            return "ignored", "blocked_user"
+        if self._is_blocked(content):
+            self._log_security_event("keyword_blocked", mid, username, content, "关键词过滤")
+            await self.event_runtime.transition(event_key, EventState.IGNORED, "keyword_blocked")
+            return "ignored", "keyword_blocked"
+
+        cs = self._affection.get(str(mid), 0)
+        lv = self._get_level(cs, mid)
+        logger.info(f"[BiliBot] 🔍 DEBUG comment_type={comment_type} oid={oid}")
+        logger.info(f"[BiliBot] 📩 {username}（{LEVEL_NAMES[lv]}|{cs}分）：{content[:50]}")
+
+        high_aff = lv in ("friend", "close", "special")
+        content_emb = None
+        force_reply = (
+            self._is_owner(mid) or record.get("source") == "at"
+            or high_aff or self._is_reply_whitelisted(mid)
+        )
+        if self._daily_reply_limit_reached("comment"):
+            self._log_security_event("daily_reply_limit", mid, username, content, "评论回复达到管理员硬上限")
+            await self.event_runtime.transition(event_key, EventState.IGNORED, "daily_reply_limit")
+            return "ignored", "daily_reply_limit"
+        if force_reply:
+            logger.info(f"[BiliBot] ✅ 必回（主人/@/高好感/白名单）：{username}")
+        else:
+            filter_reason = self._interaction_filter_reason(content, "comment")
+            if filter_reason:
+                self._log_security_event("interaction_filtered", mid, username, content, filter_reason)
+                logger.info(f"[BiliBot] 🧹 评论过滤：{username} ({filter_reason})")
+                await self.event_runtime.transition(event_key, EventState.IGNORED, filter_reason)
+                return "ignored", filter_reason
+            interested, interest_reason = await self._should_reply_by_interest(content, username, "comment")
+            if not interested:
+                self._log_security_event("interest_skip", mid, username, content, interest_reason)
+                logger.info(f"[BiliBot] 兴趣筛选跳过：{username} ({interest_reason})")
+                await self.event_runtime.transition(event_key, EventState.IGNORED, "interest_skip")
+                return "ignored", "interest_skip"
+            prob = max(0, min(100, int(self.config.get("REPLY_PROBABILITY_PERCENT", 100))))
+            roll = random.randint(1, 100)
+            if roll > prob:
+                logger.info(f"[BiliBot] 🎲 概率跳过（掷{roll} > {prob}%）：{username}")
+                await self.event_runtime.transition(event_key, EventState.IGNORED, "probability_skip")
+                return "ignored", "probability_skip"
+            if self.config.get("ENABLE_SIMILAR_SKIP", False):
+                repeated, content_emb = await self._is_semantically_repeated(content)
+                if repeated:
+                    self._log_security_event("similar_skip", mid, username, content, "语义相似去重")
+                    await self.event_runtime.transition(event_key, EventState.IGNORED, "semantic_duplicate")
+                    return "ignored", "semantic_duplicate"
+
+        image_desc = ""
+        image_urls = await self._get_comment_images(oid, rpid, comment_type)
+        if image_urls:
+            logger.info(f"[BiliBot] 🖼️ 发现 {len(image_urls)} 张图片，识别中...")
+            image_desc = await self._recognize_images(image_urls)
+            if image_desc:
+                logger.info(f"[BiliBot] 🖼️ 图片内容：{image_desc[:50]}...")
+
+        comment = {
+            "event_key": event_key, "mid": mid, "username": username, "content": content,
+            "oid": oid, "rpid": rpid, "comment_type": comment_type, "thread_id": thread_id,
+            "image_desc": image_desc, "content_emb": content_emb,
+        }
+
+        async def resume_after_inspection(resume):
+            await self._resume_comment_reply(comment, resume)
+
+        try:
             result = await self._generate_reply(
                 content, mid, username, thread_id, oid, comment_type, image_desc=image_desc,
                 comment_defer=resume_after_inspection,
             )
-            if (result or {}).get("decision") == "deferred":
-                logger.info(f"[BiliBot] 📹 视频检查转后台，看完再回复：{username}")
-                return
-            await self._finish_comment_reply(comment, result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            reason = f"generate_error: {type(exc).__name__}: {exc}"
+            logger.warning(f"[BiliBot] 评论回复生成异常，按明确失败重试：{exc}")
+            try:
+                await self.event_runtime.transition(event_key, EventState.FAILED, reason[:200])
+            except Exception as transition_exc:
+                logger.debug(f"[BiliBot] 评论事件标失败异常：{transition_exc}")
+            return "definite_failure", reason
+
+        decision = str((result or {}).get("decision") or "error")
+        if decision == "deferred":
+            logger.info(f"[BiliBot] 📹 视频检查转后台，看完再回复：{username}")
+            return "deferred", "deferred_inspection"
+
+        delivery = {}
+        try:
+            await self._finish_comment_reply(comment, result, delivery)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state = delivery.get("state")
+            detail = f"finish_error: {type(exc).__name__}: {exc}"
+            if state == "ok":
+                logger.warning(f"[BiliBot] 评论回复已确认发送，但收尾异常（不重发）：{exc}")
+                return "ok", detail
+            if state == "failed_definitely":
+                logger.warning(f"[BiliBot] 评论回复收尾异常且发送明确失败，可重试：{exc}")
+                return "definite_failure", detail
+            logger.warning(f"[BiliBot] 评论回复收尾异常，发送结果不明（不重发）：{exc}")
+            return "unknown", detail
+
+        if decision in {"ignore", "observe"}:
+            return "ignored", f"model_{decision}"
+        if decision != "reply" or not result.get("reply"):
+            reason = str((result or {}).get("error") or "reply_generation_failed")
+            return "definite_failure", reason
+        state = delivery.get("state")
+        if state == "ok":
+            return "ok", ""
+        if state == "unknown":
+            return "unknown", delivery.get("reason") or "send_state_unknown"
+        if state == "skipped":
+            return "ignored", delivery.get("reason") or "skipped"
+        if state == "failed_definitely":
+            return "definite_failure", delivery.get("reason") or "send_failed_definitely"
+        return "unknown", delivery.get("reason") or "unclassified_delivery"
+
+    async def _consume_notify_record(self, queue, record, replied):
+        """独立消费者：领取一条到期记录 → 持久化 processing → 处理 → 落定。"""
+        now = int(time.time())
+        record["state"] = "processing"
+        record["attempts"] = int(record.get("attempts") or 0) + 1
+        record["updated_at"] = now
+        record["last_attempt_at"] = now
+        self._save_notify_queue(queue)
+        attempt = int(record.get("attempts") or 0)
+        runtime_event = self._comment_runtime_event(record)
+        try:
+            claim = await self.event_runtime.claim(
+                runtime_event, allow_retry_failed=attempt > 1
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            reason = f"claim_error: {type(exc).__name__}: {exc}"
+            self._retry_notify_record(queue, record, reason, replied)
+            return
+        if not claim.accepted:
+            self._settle_notify_record(
+                queue, record, "ignored", f"runtime_{claim.reason}", replied
+            )
+            return
+        outcome, reason = await self._process_notify_record(record, claim)
+        if outcome == "ok":
+            self._settle_notify_record(queue, record, "succeeded", reason, replied)
+        elif outcome == "ignored":
+            self._settle_notify_record(queue, record, "ignored", reason, replied)
+        elif outcome == "deferred":
+            self._settle_notify_record(queue, record, "deferred", reason, replied)
+        elif outcome == "unknown":
+            self._settle_notify_record(queue, record, "unknown", reason, replied)
+        else:
+            self._retry_notify_record(queue, record, reason, replied)
+
+    async def _poll_unified(self):
+        queue = self._load_notify_queue()
+        replied = set(self._load_json(REPLIED_FILE, []))
+        replied_at = getattr(self, "_replied_at", None)
+        if not isinstance(replied_at, set):
+            replied_at = set(replied_at or [])
+            self._replied_at = replied_at
+        was_initialized = bool(queue.get("initialized"))
+        recovered = self._recover_notify_queue(queue, replied)
+        fetched = []
+        at_changed = False
+
+        # 1. 回复通知
+        try:
+            d, _ = await self._http_get(BILI_NOTIFY_URL, params={"ps": 10, "pn": 1})
+            if isinstance(d, dict) and d.get("code") == 0:
+                for item in (d.get("data") or {}).get("items", []) or []:
+                    r = item.get("item") or {}
+                    rpid = str(r.get("source_id", ""))
+                    if not rpid or rpid in replied:
+                        continue
+                    fetched.append({
+                        "rpid": rpid,
+                        "mid": str((item.get("user") or {}).get("mid", "")),
+                        "username": (item.get("user") or {}).get("nickname", ""),
+                        "content": r.get("source_content", ""),
+                        "oid": r.get("subject_id", 0),
+                        "comment_type": r.get("business_id", 1),
+                        "thread_id": str(r.get("root_id") or rpid),
+                        "source": "reply",
+                    })
         except Exception as e:
+            logger.warning(f"[BiliBot] 回复通知拉取失败: {e}")
+
+        # 2. @通知
+        try:
+            d, _ = await self._http_get(BILI_AT_NOTIFY_URL, params={"ps": 10, "pn": 1})
+            if isinstance(d, dict) and d.get("code") == 0:
+                for item in (d.get("data") or {}).get("items", []) or []:
+                    at_id = str(item.get("id", ""))
+                    if not at_id or at_id in replied_at:
+                        continue
+                    source = item.get("item") or {}
+                    rpid = str(source.get("source_id", ""))
+                    if rpid and rpid in replied:
+                        replied_at.add(at_id)
+                        at_changed = True
+                        continue
+                    content = self._strip_at_prefix(source.get("source_content", ""))
+                    user = item.get("user") or {}
+                    fetched.append({
+                        "rpid": rpid,
+                        "mid": str(user.get("mid", "")),
+                        "username": user.get("nickname", "") or str(user.get("mid", "")),
+                        "content": content,
+                        "oid": source.get("subject_id", 0),
+                        "comment_type": source.get("business_id", 1),
+                        "thread_id": str(source.get("root_id") or rpid or at_id),
+                        "source": "at",
+                        "at_id": at_id,
+                    })
+        except Exception as e:
+            logger.warning(f"[BiliBot] @通知拉取失败: {e}")
+
+        # 首次接入：只标记历史已读，不把历史通知写进待办；正常重启（队列已初始化
+        # 或已有已读记录）不跳过，继续恢复上一轮持久化待办。
+        first_poll = bool(getattr(self, "_first_poll", False))
+        fresh = not was_initialized and not replied and not replied_at
+        if first_poll and fresh:
+            for p in fetched:
+                rpid = str(p.get("rpid") or "")
+                if rpid:
+                    replied.add(rpid)
+                at_id = str(p.get("at_id") or "")
+                if at_id:
+                    replied_at.add(at_id)
+            self._save_json(REPLIED_FILE, list(replied))
+            self._save_json(REPLIED_AT_FILE, list(replied_at))
+            queue["initialized"] = True
+            self._save_notify_queue(queue)
+            self._first_poll = False
+            if fetched:
+                logger.info(f"[BiliBot] 首次运行，标记 {len(fetched)} 条已读")
+            return
+        if first_poll:
+            self._first_poll = False
+
+        # 3. 先持久化当轮全部新通知（冷却期也照常拉取落盘，只是不消费）
+        queue["initialized"] = True
+        added, at_added = self._enqueue_unified_notifications(queue, fetched, replied)
+        at_changed = at_changed or at_added
+        if added or recovered or not was_initialized:
+            self._save_notify_queue(queue)
+        # at_changed 单独发生（如 @ 已读标记）时队列不重写，只单独存 replied_at
+        if at_changed:
+            self._save_json(REPLIED_AT_FILE, list(replied_at))
+
+        # 4. 独立消费者按优先级一次消费一条可执行记录；冷却只拦消费不拦接收
+        if time.time() < getattr(self, "_reply_cooldown_until", 0.0):
+            return
+        record = self._pick_notify_record(queue)
+        if record is None:
+            return
+        try:
+            await self._consume_notify_record(queue, record, replied)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # 记录已以 processing 落盘：本轮不重发，下轮恢复按未知收口
             logger.error(f"[BiliBot] 轮询出错: {e}\n{traceback.format_exc()}")
 
     def _in_sleep_hours(self):
@@ -998,7 +1287,7 @@ class ReplyMixin(CommentContextMixin):
             logger.error(f"[BiliBot] 评论后续回复出错: {e}\n{traceback.format_exc()}")
             await self.event_runtime.transition(comment["event_key"], EventState.FAILED, "deferred_reply_failed")
 
-    async def _finish_comment_reply(self, comment, result):
+    async def _finish_comment_reply(self, comment, result, delivery=None):
         """把一次评论回复收尾（成功/不回复/失败都走这里）。"""
         username = comment["username"]
         content = comment["content"]
@@ -1006,12 +1295,18 @@ class ReplyMixin(CommentContextMixin):
         if decision == "deferred":
             return
         if decision in {"ignore", "observe"}:
+            if isinstance(delivery, dict):
+                delivery["state"] = "skipped"
+                delivery["reason"] = f"model_{decision}"
             await self.event_runtime.transition(
                 comment["event_key"], EventState.IGNORED, f"model_{decision}"
             )
             return
         if decision != "reply" or not result.get("reply"):
             reason = str((result or {}).get("error") or "reply_generation_failed")
+            if isinstance(delivery, dict):
+                delivery["state"] = "failed_definitely"
+                delivery["reason"] = reason
             logger.warning(f"[BiliBot] {username} 回复未生成：{reason}")
             await self.event_runtime.transition(
                 comment["event_key"], EventState.FAILED, reason
@@ -1021,7 +1316,7 @@ class ReplyMixin(CommentContextMixin):
         sent = await self._apply_reply_result(
             mid=comment["mid"], username=username, content=content,
             oid=comment["oid"], rpid=comment["rpid"], comment_type=comment["comment_type"],
-            thread_id=comment["thread_id"], result=result,
+            thread_id=comment["thread_id"], result=result, delivery=delivery,
         )
 
         if sent and self.config.get("ENABLE_SIMILAR_SKIP", False):
