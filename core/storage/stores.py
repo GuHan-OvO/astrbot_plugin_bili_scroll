@@ -151,20 +151,34 @@ class SeenVideoStore:
                 ),
             )
             return True
+        merged = (
+            min(float(row["first_seen_at"]), first_seen_at),
+            max(float(row["last_related_at"]), last_related_at),
+            int(row["watch_count"]) + increment,
+            str(record.get("title") or row["title"] or ""),
+            str(record.get("owner_mid") or row["owner_mid"] or ""),
+            str(record.get("owner_name") or row["owner_name"] or ""),
+            str(record.get("tname") or row["tname"] or ""),
+            str(record.get("source") or row["last_source"] or ""),
+        )
+        existing = (
+            float(row["first_seen_at"]),
+            float(row["last_related_at"]),
+            int(row["watch_count"]),
+            str(row["title"] or ""),
+            str(row["owner_mid"] or ""),
+            str(row["owner_name"] or ""),
+            str(row["tname"] or ""),
+            str(row["last_source"] or ""),
+        )
+        # 已有行且非增量：八个合并值与现有行完全相等就不执行 UPDATE；
+        # 返回值语义不变（是否新建），跳过时与执行 UPDATE 一样返回 False。
+        if increment == 0 and merged == existing:
+            return False
         conn.execute(
             "UPDATE seen_videos SET first_seen_at=?,last_related_at=?,watch_count=?,"
             "title=?,owner_mid=?,owner_name=?,tname=?,last_source=? WHERE bvid=?",
-            (
-                min(float(row["first_seen_at"]), first_seen_at),
-                max(float(row["last_related_at"]), last_related_at),
-                int(row["watch_count"]) + increment,
-                str(record.get("title") or row["title"] or ""),
-                str(record.get("owner_mid") or row["owner_mid"] or ""),
-                str(record.get("owner_name") or row["owner_name"] or ""),
-                str(record.get("tname") or row["tname"] or ""),
-                str(record.get("source") or row["last_source"] or ""),
-                bvid,
-            ),
+            (*merged, bvid),
         )
         return False
 

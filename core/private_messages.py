@@ -965,6 +965,11 @@ query 只保留用于B站搜索的关键词或UP主名字，不要包含“帮�
                 merged_ids = dict(state.get("conversation_ids") or {})
                 merged_ids.update(disk_state["conversation_ids"])  # 磁盘上是 reset 刚写入的新值，优先
                 state["conversation_ids"] = merged_ids
+        # 合并后与磁盘最新状态完全一致（普通轮询没有新消息、游标未变、待办与
+        # 处理记录也无变化）：跳过整文件写回。相等说明磁盘已是最新值，reset
+        # 写入的新会话号在上面已合入，不会回滚。
+        if isinstance(disk_state, dict) and state == disk_state:
+            return new_messages
         self._save_json(PRIVATE_MESSAGE_STATE_FILE, state)
         return new_messages
 
