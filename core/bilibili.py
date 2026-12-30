@@ -17,6 +17,7 @@ from .subtitle_guard import (
 )
 from .network import plugin_http_session
 from .verify import schedule_verify
+from .write_result import WriteResult, classify_write_exception
 from functools import reduce
 from .safe_logger import logger
 from .config import (
@@ -81,6 +82,19 @@ def _note_write_call(owner, kind, code, error_sink=None):
     recorder = getattr(owner, "_note_write_result", None)
     if callable(recorder):
         recorder(kind, code, error_sink)
+
+
+def _receipt_code(value):
+    """把平台回执里的 code 规整成 int；拿不到给 None（不伪造 0）。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _receipt_dict(payload):
+    """回执必须是 dict 且带 code 才算可判定的平台答复，否则结果不明。"""
+    return isinstance(payload, dict) and "code" in payload
 
 
 class BilibiliAPIMixin:
@@ -364,39 +378,48 @@ class BilibiliAPIMixin:
 
     # ── 评论 ──
     async def _send_reply(self, oid, rpid, reply_type, content):
+        """回复评论。返回三态 ``WriteResult``（ok / failed_definitely / unknown）。"""
         msg = (content or "").strip()
         # B站不接受空内容 / 纯标点 / 纯符号（会报「不可发送单个标点符号」），
         # 至少要含一个文字或数字，否则提前拦掉，省一次必然失败的请求
         if not msg or not re.search(r'[0-9A-Za-z一-鿿]', msg):
             logger.warning(f"[BiliBot] 回复内容无效（空/纯标点），跳过发送：{content!r}")
-            return False
+            return WriteResult.failed("invalid_content", message="回复内容为空或只有标点")
         try:
             d, _ = await self._http_post(
                 BILI_REPLY_URL,
                 data={"oid": oid, "type": reply_type, "root": rpid, "parent": rpid, "message": msg, "csrf": self.config.get("BILI_JCT", "")},
             )
-            if d["code"] == 0:
-                try:
-                    reply_rpid = int((d.get("data") or {}).get("rpid") or 0)
-                except (TypeError, ValueError, AttributeError):
-                    reply_rpid = 0
-                # 回复也是一条公开评论：成功后就按它自己的 rpid 排一次可见性复核。
-                if reply_rpid:
-                    schedule_verify(
-                        self, oid, reply_rpid, kind="reply",
-                        type_id=reply_type, root_rpid=rpid,
-                    )
-                return reply_rpid or True
-            elif d["code"] == -101:
-                logger.error("[BiliBot] SESSDATA 失效！")
-            elif d["code"] == -111:
-                logger.error("[BiliBot] bili_jct 错误！")
-            else:
-                logger.warning(f"[BiliBot] 回复失败: {d.get('message', d['code'])}")
-            return False
         except Exception as e:
-            logger.error(f"[BiliBot] 回复出错: {e}")
-            return False
+            result = classify_write_exception(e)
+            logger.error(f"[BiliBot] 回复出错（{result.state.value}）: {e}")
+            return result
+        if not _receipt_dict(d):
+            logger.error("[BiliBot] 回复回执无法解析，结果未知")
+            return WriteResult.unknown_state("bad_receipt", "回复接口返回了无法识别的回执")
+        code = _receipt_code(d.get("code"))
+        if code is None:
+            logger.error("[BiliBot] 回复回执缺少可识别的 code，结果未知")
+            return WriteResult.unknown_state("bad_receipt", "回复接口回执缺少可识别的 code")
+        if code == 0:
+            try:
+                reply_rpid = int((d.get("data") or {}).get("rpid") or 0)
+            except (TypeError, ValueError, AttributeError):
+                reply_rpid = 0
+            # 回复也是一条公开评论：成功后就按它自己的 rpid 排一次可见性复核。
+            if reply_rpid:
+                schedule_verify(
+                    self, oid, reply_rpid, kind="reply",
+                    type_id=reply_type, root_rpid=rpid,
+                )
+            return WriteResult.success(rpid=reply_rpid, code=0)
+        if code == -101:
+            logger.error("[BiliBot] SESSDATA 失效！")
+        elif code == -111:
+            logger.error("[BiliBot] bili_jct 错误！")
+        else:
+            logger.warning(f"[BiliBot] 回复失败: {d.get('message', code)}")
+        return WriteResult.failed("rejected", code=code, message=str(d.get("message") or ""))
 
     def _strip_at_prefix(self, content):
         content = (content or "").strip()
@@ -410,10 +433,11 @@ class BilibiliAPIMixin:
         B站 只有收到它才会把正文里的 ``@昵称`` 解析成真实提及（读回评论时
         ``content.members`` 会有值），否则只是纯文本。映射由 ``core/mention.py`` 构造。
         ``error_sink`` 传一个空字典时，失败原因（B站 code / 可读提示）会写进去，
-        供工具层回给 LLM——返回值仍只表达成功与否，调用方无需改动。
+        供工具层回给 LLM。返回三态 ``WriteResult``：ok 带 rpid；
+        failed_definitely 只用于平台明确拒绝/闸门拦截；超时、断连、回执损坏一律 unknown。
         """
         if not _screen_write_call(self, "comment", error_sink):
-            return False
+            return WriteResult.failed("blocked_by_gate", message=str((error_sink or {}).get("hint") or ""))
         data = {
             "oid": oid,
             "type": oid_type,
@@ -426,47 +450,57 @@ class BilibiliAPIMixin:
             data["plat"] = 1
         try:
             d, _ = await self._http_post(BILI_REPLY_URL, data=data)
-            code = d.get("code", -1)
-            if code == 0:
-                try:
-                    rpid = int((d.get("data") or {}).get("rpid") or 0)
-                except (TypeError, ValueError, AttributeError):
-                    rpid = 0
-                # 所有成功发出的评论都复核，不只看带 @ 的：普通评论也会被折叠或吞掉。
-                # 带 @ 的 30 秒更早确认一次，普通评论 90 秒。
-                if rpid:
-                    schedule_verify(
-                        self, oid, rpid, kind="comment",
-                        has_at=bool(at_name_to_mid), type_id=oid_type,
-                    )
-                _note_write_call(self, "comment", 0, error_sink)
-                # 返回 rpid（真值）或 True：调用方原本就只判真假，行为不变
-                return rpid or True
-            if code == -101:
-                logger.warning("[BiliBot] 发评论失败：Cookie 已失效")
-            elif code == -403 or code == 12015:
-                logger.warning("[BiliBot] 发评论失败：访问被限制（可能触发风控）")
-            elif code == 12002:
-                logger.warning("[BiliBot] 发评论失败：评论区已关闭")
-            elif code == 12025:
-                logger.warning("[BiliBot] 发评论失败：评论内容包含敏感词")
-            elif at_name_to_mid:
-                # 带 @ 的请求失败时不做纯文本重试：重发会多出一条公开评论，
-                # 比少一条 @ 更糟。调用方按失败处理即可。
-                logger.warning(
-                    f"[BiliBot] 带 @ 的评论失败({oid}): code={code} {d.get('message', '')}"
-                    f"（未降级重发，避免重复评论）"
-                )
-            else:
-                logger.warning(f"[BiliBot] 发评论失败({oid}): code={code} {d.get('message', '')}")
-            _note_write_call(self, "comment", code, error_sink)
-            if code not in self._RISK_CODES:
-                _record_write_error(error_sink, code, d.get("message", ""))
-            return False
         except Exception as e:
-            logger.error(f"[BiliBot] 发送评论异常: {e}")
-            _record_write_error(error_sink, None, f"请求异常：{e}")
-            return False
+            result = classify_write_exception(e)
+            logger.error(f"[BiliBot] 发送评论异常（{result.state.value}）: {e}")
+            _record_write_error(error_sink, None, result.message or f"请求异常：{e}")
+            return result
+        if not _receipt_dict(d):
+            logger.error("[BiliBot] 评论回执无法解析，结果未知")
+            _record_write_error(error_sink, None, "评论接口返回了无法识别的回执")
+            return WriteResult.unknown_state("bad_receipt", "评论接口返回了无法识别的回执")
+        code = _receipt_code(d.get("code"))
+        if code is None:
+            _record_write_error(error_sink, None, "评论接口回执缺少可识别的 code")
+            return WriteResult.unknown_state("bad_receipt", "评论接口回执缺少可识别的 code")
+        if code == 0:
+            data_part = d.get("data")
+            rpid = 0
+            if isinstance(data_part, dict):
+                try:
+                    rpid = int(data_part.get("rpid") or 0)
+                except (TypeError, ValueError):
+                    rpid = 0
+            # 所有成功发出的评论都复核，不只看带 @ 的：普通评论也会被折叠或吞掉。
+            # 带 @ 的 30 秒更早确认一次，普通评论 90 秒。
+            if rpid:
+                schedule_verify(
+                    self, oid, rpid, kind="comment",
+                    has_at=bool(at_name_to_mid), type_id=oid_type,
+                )
+            _note_write_call(self, "comment", 0, error_sink)
+            return WriteResult.success(rpid=rpid, code=0)
+        if code == -101:
+            logger.warning("[BiliBot] 发评论失败：Cookie 已失效")
+        elif code == -403 or code == 12015:
+            logger.warning("[BiliBot] 发评论失败：访问被限制（可能触发风控）")
+        elif code == 12002:
+            logger.warning("[BiliBot] 发评论失败：评论区已关闭")
+        elif code == 12025:
+            logger.warning("[BiliBot] 发评论失败：评论内容包含敏感词")
+        elif at_name_to_mid:
+            # 带 @ 的请求失败时不做纯文本重试：重发会多出一条公开评论，
+            # 比少一条 @ 更糟。调用方按失败处理即可。
+            logger.warning(
+                f"[BiliBot] 带 @ 的评论失败({oid}): code={code} {d.get('message', '')}"
+                f"（未降级重发，避免重复评论）"
+            )
+        else:
+            logger.warning(f"[BiliBot] 发评论失败({oid}): code={code} {d.get('message', '')}")
+        _note_write_call(self, "comment", code, error_sink)
+        if code not in BilibiliAPIMixin._RISK_CODES:
+            _record_write_error(error_sink, code, d.get("message", ""))
+        return WriteResult.failed("rejected", code=code, message=str(d.get("message") or ""))
 
     async def _resolve_self_mid(self):
         """Bot 自己的 B站 UID。``DEDE_USER_ID`` 没填时从 nav 接口取一次。
@@ -490,7 +524,11 @@ class BilibiliAPIMixin:
         return ""
 
     async def _send_bili_private_payload(self, receiver_mid, msg_type, content, label="私信"):
-        """发送 B站网页私信载荷；写操作不自动重试，避免重复发送。"""
+        """发送 B站网页私信载荷；写操作不自动重试，避免重复发送。
+
+        返回三态 ``WriteResult``：本地校验失败/平台明确拒绝是 failed_definitely，
+        已发出后超时/断连/回执异常是 unknown。
+        """
         sender_mid = str(self.config.get("DEDE_USER_ID", "") or "").strip()
         if not sender_mid.isdigit():
             # DEDE_USER_ID 没填时从 nav 接口取一次自己的 UID（只缓存，不回写配置）
@@ -499,16 +537,16 @@ class BilibiliAPIMixin:
         csrf = str(self.config.get("BILI_JCT", "") or "").strip()
         if not self._has_cookie() or not csrf or not sender_mid.isdigit():
             logger.warning(f"[BiliBot] 发送B站{label}失败：登录 Cookie、CSRF 或 Bot UID 不完整")
-            return False
+            return WriteResult.failed("not_configured", message="登录 Cookie、CSRF 或 Bot UID 不完整")
         if not receiver_mid.isdigit():
             logger.warning(f"[BiliBot] 发送B站{label}失败：接收 UID 未填写或格式错误")
-            return False
+            return WriteResult.failed("invalid_receiver", message="接收 UID 未填写或格式错误")
         if sender_mid == receiver_mid:
             logger.warning(f"[BiliBot] 发送B站{label}失败：接收 UID 与 Bot UID 相同")
-            return False
+            return WriteResult.failed("invalid_receiver", message="接收 UID 与 Bot UID 相同")
         if not isinstance(content, dict) or not content:
             logger.warning(f"[BiliBot] 发送B站{label}失败：消息内容为空")
-            return False
+            return WriteResult.failed("empty_content", message="消息内容为空")
         payload = {
             "msg[sender_uid]": sender_mid,
             "msg[receiver_id]": receiver_mid,
@@ -541,17 +579,23 @@ class BilibiliAPIMixin:
                 data=payload,
                 retries=0,
             )
-            code = result.get("code", -1)
-            if code == 0:
-                return True
-            logger.warning(
-                f"[BiliBot] 发送B站{label}失败({receiver_mid}): "
-                f"code={code} {result.get('message', '')}"
-            )
-            return False
         except Exception as e:
-            logger.warning(f"[BiliBot] 发送B站{label}异常({receiver_mid}): {e}")
-            return False
+            write_result = classify_write_exception(e)
+            logger.warning(f"[BiliBot] 发送B站{label}异常({receiver_mid})（{write_result.state.value}）: {e}")
+            return write_result
+        if not _receipt_dict(result):
+            logger.warning(f"[BiliBot] 发送B站{label}回执无法解析({receiver_mid})，结果未知")
+            return WriteResult.unknown_state("bad_receipt", f"{label}接口返回了无法识别的回执")
+        code = _receipt_code(result.get("code"))
+        if code == 0:
+            return WriteResult.success(code=0)
+        if code is None:
+            return WriteResult.unknown_state("bad_receipt", f"{label}接口回执缺少可识别的 code")
+        logger.warning(
+            f"[BiliBot] 发送B站{label}失败({receiver_mid}): "
+            f"code={code} {result.get('message', '')}"
+        )
+        return WriteResult.failed("rejected", code=code, message=str(result.get("message") or ""))
 
     async def _send_bili_private_message(self, receiver_mid, text):
         """通过 B站网页私信发送纯文本；写操作不自动重试，避免重复发送。"""
@@ -1053,90 +1097,129 @@ class BilibiliAPIMixin:
 
     # ── 互动 ──
     async def _like_video(self, aid, error_sink=None):
+        """点赞。返回三态 WriteResult：超时/断连/回执损坏一律 unknown，不当失败处理。"""
         if not _screen_write_call(self, "like", error_sink):
-            return False
+            return WriteResult.failed("blocked_by_gate", message=str((error_sink or {}).get("hint") or ""))
         try:
             d, _ = await self._http_post("https://api.bilibili.com/x/web-interface/archive/like", data={"aid": aid, "like": 1, "csrf": self.config.get("BILI_JCT", "")})
-            code = d.get("code", -1)
-            if code == 0:
-                _note_write_call(self, "like", 0, error_sink)
-                return True
-            if code == -101:
-                logger.warning("[BiliBot] 点赞失败：Cookie 已失效")
-            elif code == -403:
-                logger.warning("[BiliBot] 点赞失败：访问被限制（可能触发风控）")
-            else:
-                logger.warning(f"[BiliBot] 点赞失败({aid}): code={code} {d.get('message', '')}")
-            _note_write_call(self, "like", code, error_sink)
-            if code not in self._RISK_CODES:
-                _record_write_error(error_sink, code, d.get("message", ""))
-            return False
         except Exception as e:
-            logger.warning(f"[BiliBot] 点赞异常({aid}): {e}")
-            _record_write_error(error_sink, None, f"请求异常：{e}")
-            return False
+            result = classify_write_exception(e)
+            logger.warning(f"[BiliBot] 点赞异常({aid})（{result.state.value}）: {e}")
+            _record_write_error(error_sink, None, result.message or f"请求异常：{e}")
+            return result
+        if not _receipt_dict(d):
+            _record_write_error(error_sink, None, "点赞回执无法识别")
+            return WriteResult.unknown_state("bad_receipt", "点赞接口返回了无法识别的回执")
+        code = _receipt_code(d.get("code"))
+        if code is None:
+            _record_write_error(error_sink, None, "点赞回执缺少可识别的 code")
+            return WriteResult.unknown_state("bad_receipt", "点赞接口回执缺少可识别的 code")
+        if code == 0:
+            _note_write_call(self, "like", 0, error_sink)
+            return WriteResult.success(code=0)
+        if code == -101:
+            logger.warning("[BiliBot] 点赞失败：Cookie 已失效")
+        elif code == -403:
+            logger.warning("[BiliBot] 点赞失败：访问被限制（可能触发风控）")
+        else:
+            logger.warning(f"[BiliBot] 点赞失败({aid}): code={code} {d.get('message', '')}")
+        _note_write_call(self, "like", code, error_sink)
+        if code not in BilibiliAPIMixin._RISK_CODES:
+            _record_write_error(error_sink, code, d.get("message", ""))
+        return WriteResult.failed("rejected", code=code, message=str(d.get("message") or ""))
 
     async def _coin_video(self, aid, num=1, error_sink=None):
+        """投币。写请求只发一次；返回三态 WriteResult。"""
         try:
             d, _ = await self._http_post("https://api.bilibili.com/x/web-interface/coin/add", data={"aid": aid, "multiply": num, "select_like": 0, "csrf": self.config.get("BILI_JCT", "")})
-            code = d.get("code", -1)
-            if code == 0:
-                return True
-            if code == -101:
-                logger.warning("[BiliBot] 投币失败：Cookie 已失效")
-            elif code == -403:
-                logger.warning("[BiliBot] 投币失败：访问被限制（可能触发风控）")
-            else:
-                logger.warning(f"[BiliBot] 投币失败({aid}): code={code} {d.get('message', '')}")
-            _record_write_error(error_sink, code, d.get("message", ""))
-            return False
         except Exception as e:
-            logger.warning(f"[BiliBot] 投币异常({aid}): {e}")
-            _record_write_error(error_sink, None, f"请求异常：{e}")
-            return False
+            result = classify_write_exception(e)
+            logger.warning(f"[BiliBot] 投币异常({aid})（{result.state.value}）: {e}")
+            _record_write_error(error_sink, None, result.message or f"请求异常：{e}")
+            return result
+        if not _receipt_dict(d):
+            _record_write_error(error_sink, None, "投币回执无法识别")
+            return WriteResult.unknown_state("bad_receipt", "投币接口返回了无法识别的回执")
+        code = _receipt_code(d.get("code"))
+        if code is None:
+            _record_write_error(error_sink, None, "投币回执缺少可识别的 code")
+            return WriteResult.unknown_state("bad_receipt", "投币接口回执缺少可识别的 code")
+        if code == 0:
+            return WriteResult.success(code=0)
+        if code == -101:
+            logger.warning("[BiliBot] 投币失败：Cookie 已失效")
+        elif code == -403:
+            logger.warning("[BiliBot] 投币失败：访问被限制（可能触发风控）")
+        else:
+            logger.warning(f"[BiliBot] 投币失败({aid}): code={code} {d.get('message', '')}")
+        _record_write_error(error_sink, code, d.get("message", ""))
+        return WriteResult.failed("rejected", code=code, message=str(d.get("message") or ""))
 
     async def _fav_video(self, aid, error_sink=None):
+        """收藏。读收藏夹列表可重试（读请求）；收藏写入只发一次，返回三态 WriteResult。"""
         try:
             d, _ = await self._http_get("https://api.bilibili.com/x/v3/fav/folder/created/list-all", params={"up_mid": self.config.get("DEDE_USER_ID", ""), "type": 2})
-            if d["code"] != 0:
-                if d["code"] == -101:
-                    logger.warning("[BiliBot] 获取收藏夹失败：Cookie 已失效")
-                _record_write_error(error_sink, d.get("code"), d.get("message", ""))
-                return False
-            fav_list = d.get("data", {}).get("list") or []
-            if not fav_list:
-                logger.warning("[BiliBot] 收藏夹列表为空，无法收藏")
-                _record_write_error(error_sink, None, "收藏夹列表为空，需要先在B站建一个收藏夹")
-                return False
-            fav_id = fav_list[0]["id"]
-            d2, _ = await self._http_post("https://api.bilibili.com/x/v3/fav/resource/deal", data={"rid": aid, "type": 2, "add_media_ids": fav_id, "csrf": self.config.get("BILI_JCT", "")})
-            code = d2.get("code", -1)
-            if code == 0:
-                return True
-            logger.warning(f"[BiliBot] 收藏失败({aid}): code={code} {d2.get('message', '')}")
-            _record_write_error(error_sink, code, d2.get("message", ""))
-            return False
         except Exception as e:
-            logger.warning(f"[BiliBot] 收藏异常({aid}): {e}")
-            _record_write_error(error_sink, None, f"请求异常：{e}")
-            return False
+            # 还没发收藏写入：读取收藏夹失败是可证明的未派发。
+            logger.warning(f"[BiliBot] 获取收藏夹异常（收藏未发出）({aid}): {e}")
+            _record_write_error(error_sink, None, f"读取收藏夹失败，收藏未发出：{e}")
+            return WriteResult.failed("folder_lookup_failed", message=f"读取收藏夹失败：{e}")
+        if not isinstance(d, dict) or _receipt_code(d.get("code")) is None:
+            _record_write_error(error_sink, None, "读取收藏夹回执无法识别，收藏未发出")
+            return WriteResult.failed("folder_lookup_failed", message="读取收藏夹回执无法识别")
+        if d.get("code") != 0:
+            if d.get("code") == -101:
+                logger.warning("[BiliBot] 获取收藏夹失败：Cookie 已失效")
+            _record_write_error(error_sink, d.get("code"), d.get("message", ""))
+            return WriteResult.failed("folder_lookup_failed", code=_receipt_code(d.get("code")), message=str(d.get("message") or ""))
+        fav_list = (d.get("data") or {}).get("list") or [] if isinstance(d.get("data"), dict) else []
+        if not fav_list:
+            logger.warning("[BiliBot] 收藏夹列表为空，无法收藏")
+            _record_write_error(error_sink, None, "收藏夹列表为空，需要先在B站建一个收藏夹")
+            return WriteResult.failed("no_favorite_folder", message="收藏夹列表为空，需要先在B站建一个收藏夹")
+        fav_id = fav_list[0]["id"]
+        try:
+            d2, _ = await self._http_post("https://api.bilibili.com/x/v3/fav/resource/deal", data={"rid": aid, "type": 2, "add_media_ids": fav_id, "csrf": self.config.get("BILI_JCT", "")})
+        except Exception as e:
+            result = classify_write_exception(e)
+            logger.warning(f"[BiliBot] 收藏异常({aid})（{result.state.value}）: {e}")
+            _record_write_error(error_sink, None, result.message or f"请求异常：{e}")
+            return result
+        if not _receipt_dict(d2):
+            _record_write_error(error_sink, None, "收藏回执无法识别")
+            return WriteResult.unknown_state("bad_receipt", "收藏接口返回了无法识别的回执")
+        code = _receipt_code(d2.get("code"))
+        if code is None:
+            _record_write_error(error_sink, None, "收藏回执缺少可识别的 code")
+            return WriteResult.unknown_state("bad_receipt", "收藏接口回执缺少可识别的 code")
+        if code == 0:
+            return WriteResult.success(code=0)
+        logger.warning(f"[BiliBot] 收藏失败({aid}): code={code} {d2.get('message', '')}")
+        _record_write_error(error_sink, code, d2.get("message", ""))
+        return WriteResult.failed("rejected", code=code, message=str(d2.get("message") or ""))
 
     async def _follow_user(self, mid):
+        """关注 UP 主。写请求只发一次；返回三态 WriteResult。"""
         try:
             d, _ = await self._http_post("https://api.bilibili.com/x/relation/modify", data={"fid": mid, "act": 1, "re_src": 11, "csrf": self.config.get("BILI_JCT", "")})
-            code = d.get("code", -1)
-            if code == 0:
-                return True
-            if code == -101:
-                logger.warning("[BiliBot] 关注失败：Cookie 已失效")
-            elif code == -403:
-                logger.warning("[BiliBot] 关注失败：访问被限制（可能触发风控）")
-            else:
-                logger.warning(f"[BiliBot] 关注失败({mid}): code={code} {d.get('message', '')}")
-            return False
         except Exception as e:
-            logger.warning(f"[BiliBot] 关注异常({mid}): {e}")
-            return False
+            result = classify_write_exception(e)
+            logger.warning(f"[BiliBot] 关注异常({mid})（{result.state.value}）: {e}")
+            return result
+        if not _receipt_dict(d):
+            return WriteResult.unknown_state("bad_receipt", "关注接口返回了无法识别的回执")
+        code = _receipt_code(d.get("code"))
+        if code is None:
+            return WriteResult.unknown_state("bad_receipt", "关注接口回执缺少可识别的 code")
+        if code == 0:
+            return WriteResult.success(code=0)
+        if code == -101:
+            logger.warning("[BiliBot] 关注失败：Cookie 已失效")
+        elif code == -403:
+            logger.warning("[BiliBot] 关注失败：访问被限制（可能触发风控）")
+        else:
+            logger.warning(f"[BiliBot] 关注失败({mid}): code={code} {d.get('message', '')}")
+        return WriteResult.failed("rejected", code=code, message=str(d.get("message") or ""))
 
     # ── 图片上传 ──
     async def _upload_image_to_bilibili(self, image_path):
@@ -1164,6 +1247,9 @@ class BilibiliAPIMixin:
 
     # ── 动态发送 ──
     async def _post_dynamic_text(self, text):
+        """发纯文字动态。单次尝试；返回三态 WriteResult。"""
+        if not isinstance(text, str) or not text.strip():
+            return WriteResult.failed("invalid_content", message="动态正文为空")
         data = {
             "dynamic_id": 0, "type": 4, "rid": 0, "content": text,
             "up_choose_comment": 0, "up_close_comment": 0,
@@ -1173,35 +1259,70 @@ class BilibiliAPIMixin:
         }
         try:
             result, _ = await self._http_post(BILI_DYNAMIC_TEXT_URL, data=data)
-            if result.get("code") == 0:
-                logger.info("[BiliBot] ✅ 纯文字动态发送成功")
-                return True
-            else:
-                logger.warning(f"[BiliBot] 动态发送失败: {result}")
-                return False
         except Exception as e:
-            logger.error(f"[BiliBot] 动态发送异常: {e}")
-            return False
+            write_result = classify_write_exception(e)
+            logger.error(f"[BiliBot] 动态发送异常（{write_result.state.value}）: {e}")
+            return write_result
+        if not _receipt_dict(result):
+            logger.error("[BiliBot] 纯文字动态回执无法识别，结果未知")
+            return WriteResult.unknown_state("bad_receipt", "动态接口返回了无法识别的回执")
+        code = _receipt_code(result.get("code"))
+        if code is None:
+            return WriteResult.unknown_state("bad_receipt", "动态接口回执缺少可识别的 code")
+        if code == 0:
+            logger.info("[BiliBot] ✅ 纯文字动态发送成功")
+            return WriteResult.success(code=0)
+        logger.warning(f"[BiliBot] 动态发送失败: {result}")
+        return WriteResult.failed("rejected", code=code, message=str(result.get("message") or ""))
 
     async def _post_dynamic_with_image(self, text, img_info, image_state=None):
+        """发带图动态：独立单次 POST，绝不降级改发纯文字（A2）。
+
+        - 本地校验失败：不派发，返回 failed_definitely；
+        - 请求一旦发出：超时/断连/响应体损坏/非 dict 回执 → unknown（可能已发出）；
+        - 平台明确拒绝（非 0 code / 412 / 4xx）：failed_definitely，但不在这里换纯文字；
+          是否允许降级由调用方根据产品策略决定，且只对 failed_definitely 生效。
+        """
+        if not isinstance(text, str) or not text.strip():
+            return WriteResult.failed("invalid_content", message="动态正文为空")
+        if not isinstance(img_info, dict) or not str(img_info.get("img_src") or "").strip():
+            return WriteResult.failed("invalid_image", message="图片信息不完整")
         params = {"csrf": self.config.get("BILI_JCT", "")}
         payload = {"dyn_req": {"content": {"contents": [{"raw_text": text, "type": 1, "biz_id": ""}]}, "pics": [img_info], "scene": 2}}
+        result = None
         try:
             headers = {**self._headers(), "Content-Type": "application/json"}
             async with plugin_http_session(self.config) as s:
                 async with s.post(BILI_DYNAMIC_IMAGE_URL, params=params, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=30)) as r:
-                    result = await r.json()
-            if result.get("code") == 0:
-                if isinstance(image_state, dict):
-                    image_state["sent"] = True
-                logger.info("[BiliBot] ✅ 带图动态发送成功")
-                return True
-            else:
-                logger.warning(f"[BiliBot] 带图动态失败: {result}，尝试纯文字...")
-                return await self._post_dynamic_text(text)
+                    status = int(getattr(r, "status", 0) or 0)
+                    if status == 412:
+                        self._wbi_keys_cache = None
+                        logger.warning("[BiliBot] 带图动态被风控（HTTP 412），未重试、未改发纯文字")
+                        return WriteResult.failed("http_412", code=-412, message="HTTP 412 风控")
+                    if 400 <= status < 500:
+                        logger.warning(f"[BiliBot] 带图动态被平台拒绝（HTTP {status}），未改发纯文字")
+                        return WriteResult.failed("http_rejected", code=status, message=f"HTTP {status}")
+                    if status and not (200 <= status < 300):
+                        logger.warning(f"[BiliBot] 带图动态回执异常（HTTP {status}），结果未知")
+                        return WriteResult.unknown_state("http_error", f"HTTP {status}")
+                    result = await r.json(content_type=None)
         except Exception as e:
-            logger.error(f"[BiliBot] 带图动态异常: {e}，尝试纯文字...")
-            return await self._post_dynamic_text(text)
+            write_result = classify_write_exception(e)
+            logger.error(f"[BiliBot] 带图动态异常（{write_result.state.value}）: {e}；不降级重发")
+            return write_result
+        if not _receipt_dict(result):
+            logger.error("[BiliBot] 带图动态回执无法识别，结果未知；不降级重发")
+            return WriteResult.unknown_state("bad_receipt", "带图动态接口返回了无法识别的回执")
+        code = _receipt_code(result.get("code"))
+        if code is None:
+            return WriteResult.unknown_state("bad_receipt", "带图动态回执缺少可识别的 code")
+        if code == 0:
+            if isinstance(image_state, dict):
+                image_state["sent"] = True
+            logger.info("[BiliBot] ✅ 带图动态发送成功")
+            return WriteResult.success(code=0)
+        logger.warning(f"[BiliBot] 带图动态失败: {result}（平台明确拒绝，不降级重发）")
+        return WriteResult.failed("rejected", code=code, message=str(result.get("message") or ""))
 
     # ── UP主最新视频 ──
     async def _get_up_latest_video(self, mid):

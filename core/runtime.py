@@ -16,6 +16,19 @@ from enum import Enum, IntEnum
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 
 
+def _write_result_state(value: Any) -> str:
+    """三态写回执（core.write_result.WriteResult）的状态；旧布尔返回值给空串。
+
+    runtime 可以被独立加载（测试用 importlib 直接加载本文件），所以这里按形状识别
+    而不在模块顶部相对导入 core.write_result。
+    """
+    if type(value).__name__ != "WriteResult":
+        return ""
+    state = getattr(value, "state", None)
+    raw = getattr(state, "value", state)
+    return raw if raw in {"ok", "failed_definitely", "unknown"} else ""
+
+
 class EventPriority(IntEnum):
     """跨入口统一的事件优先级；数值越小越先处理。"""
 
@@ -599,6 +612,19 @@ class EventRuntime:
             value = handler()
             if inspect.isawaitable(value):
                 value = await asyncio.wait_for(value, timeout=self.action_timeout)
+            if _write_result_state(value) == "unknown":
+                # A2：写请求可能已到达平台但回执丢失。状态必须记为 unknown：
+                # 不退额、不自动重试、离开可重试入口；只有明确失败才走 FAILED 退额。
+                detail = str(getattr(value, "message", "") or getattr(value, "reason", "") or "").strip()
+                reason = f"send_state_unknown:{detail}" if detail else "send_state_unknown"
+                await self._finish_action(request, ActionState.UNKNOWN, value, reason)
+                return ActionOutcome(
+                    False,
+                    request.key,
+                    value=value,
+                    reason=reason,
+                    state=ActionState.UNKNOWN.value,
+                )
             succeeded = success(value) if success is not None else bool(value)
             state = ActionState.SUCCEEDED if succeeded else ActionState.FAILED
             reason = "" if succeeded else "handler_returned_unsuccessful"

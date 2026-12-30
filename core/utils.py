@@ -302,7 +302,13 @@ class UtilsMixin:
                 raise
         raise last_err
 
-    async def _http_post(self, url, headers=None, data=None, timeout=10, retries=2):
+    async def _http_post(self, url, headers=None, data=None, timeout=10, retries=0):
+        """写请求：默认只尝试一次（A2）。
+
+        写操作可能已经产生副作用，超时/断连后自动重发会把一次动作变成多次。
+        读请求仍走 ``_http_get``/``_http_get_text`` 的退避；412 风控页永不重试。
+        需要退避的调用方必须显式传 ``retries``。
+        """
         last_err = None
         for i in range(retries + 1):
             try:

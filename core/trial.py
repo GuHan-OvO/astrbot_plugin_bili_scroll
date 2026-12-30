@@ -22,6 +22,7 @@ from .evidence import has_watchable_evidence
 from .identity import (
     is_watch_id, new_attempt_id, new_request_id, watch_account_from_plugin,
 )
+from .write_result import WriteResult, is_ok, receipt_rpid
 
 MAX_CANDIDATES = 5
 """只回前几条，够看口味就行。"""
@@ -666,8 +667,18 @@ async def send_test_private(plugin) -> dict:
         ok = await plugin._send_bili_private_message(int(mid), text)
     except Exception as exc:
         return {"ok": False, "kind": "private", "error": f"发送异常：{exc}"}
+    if isinstance(ok, WriteResult) and ok.unknown:
+        return {
+            "ok": False,
+            "kind": "private",
+            "state": "unknown",
+            "target_mid": mid,
+            "target_name": name,
+            "text": text,
+            "detail": "发送结果未知：请求可能已到达对方，不会自动重试，请先到B站私信核对是否已收到",
+        }
     return {
-        "ok": bool(ok),
+        "ok": is_ok(ok),
         "kind": "private",
         "target_mid": mid,
         "target_name": name,
@@ -715,16 +726,28 @@ async def send_test_mention(plugin) -> dict:
         result = await plugin._send_comment(oid, text, at_name_to_mid=at_map)
     except Exception as exc:
         return {"ok": False, "kind": "mention", "error": f"发送异常：{exc}"}
+    if isinstance(result, WriteResult) and result.unknown:
+        return {
+            "ok": False,
+            "kind": "mention",
+            "state": "unknown",
+            "bvid": bvid,
+            "oid": oid,
+            "text": text,
+            "at_map": at_map,
+            "rpid": 0,
+            "detail": "发送结果未知：请求可能已到达B站，不会自动重试，请先到视频评论区确认是否已发出",
+        }
     return {
-        "ok": bool(result),
+        "ok": is_ok(result),
         "kind": "mention",
         "bvid": bvid,
         "oid": oid,
         "text": text,
         "at_map": at_map,
-        "rpid": result if isinstance(result, int) else 0,
+        "rpid": receipt_rpid(result),
         "detail": ""
-        if result
+        if is_ok(result)
         else "发送失败：Cookie 失效、评论区关闭、含敏感词，或被风控拦截（未降级重发，避免多一条评论）",
     }
 

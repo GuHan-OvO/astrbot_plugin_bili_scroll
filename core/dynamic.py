@@ -458,40 +458,48 @@ B站动态的感觉：
         logger.info(f"[BiliBot] 🖼️ 需要图片：{need_image}")
         success = False
         image_sent = False
+        result_unknown = False
         if need_image and image_prompt:
             logger.info(f"[BiliBot] 🎨 生图提示：{image_prompt[:50]}...")
             local_path = await self._generate_image(image_prompt, human_initiated=human_initiated)
             if local_path:
                 img_info = await self._upload_image_to_bilibili(local_path)
                 if img_info:
-                    # 带图接口失败时会在内部降级为纯文字，这里记录真实结果。
+                    # 带图请求一旦发出，结果未知时不会在内部降级重发纯文字（A2）。
                     image_state = {"sent": False}
                     outcome = await self._queue_dynamic_post(
                         text,
                         lambda: self._post_dynamic_with_image(text, img_info, image_state),
                         with_outcome=True, budget_exempt=ignore_limits,
                     )
-                    success = outcome.success
-                    image_sent = bool(outcome.success and image_state.get("sent"))
+                    success = bool(getattr(outcome, "success", outcome))
+                    image_sent = bool(success and image_state.get("sent"))
+                    result_unknown = str(getattr(outcome, "state", "")) == "unknown"
                 else:
-                    success = await self._queue_dynamic_post(
+                    outcome = await self._queue_dynamic_post(
                         text, lambda: self._post_dynamic_text(text),
-                        budget_exempt=ignore_limits
+                        with_outcome=True, budget_exempt=ignore_limits
                     )
+                    success = bool(getattr(outcome, "success", outcome))
+                    result_unknown = str(getattr(outcome, "state", "")) == "unknown"
                 try:
                     os.remove(local_path)
                 except Exception:
                     pass
             else:
-                success = await self._queue_dynamic_post(
+                outcome = await self._queue_dynamic_post(
                     text, lambda: self._post_dynamic_text(text),
-                    budget_exempt=ignore_limits
+                    with_outcome=True, budget_exempt=ignore_limits
                 )
+                success = bool(getattr(outcome, "success", outcome))
+                result_unknown = str(getattr(outcome, "state", "")) == "unknown"
         else:
-            success = await self._queue_dynamic_post(
+            outcome = await self._queue_dynamic_post(
                 text, lambda: self._post_dynamic_text(text),
-                budget_exempt=ignore_limits
+                with_outcome=True, budget_exempt=ignore_limits
             )
+            success = bool(getattr(outcome, "success", outcome))
+            result_unknown = str(getattr(outcome, "state", "")) == "unknown"
         if success:
             log.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "text": text,
                         "has_image": image_sent, "image_prompt": image_prompt if image_sent else ""})
@@ -501,5 +509,8 @@ B站动态的感觉：
             await self._save_self_memory_record("dynamic", f"[{now_str}] Bot发了一条动态：{short_text}", source="bilibili", memory_type="dynamic")
             logger.info("[BiliBot] 🎉 动态发布完成！")
             return "posted", text
+        if result_unknown:
+            logger.warning("[BiliBot] ⚠️ 动态发布结果未知，不自动重试、不退额")
+            return "unknown", "发布结果未知"
         logger.error("[BiliBot] ❌ 动态发布失败")
         return "failed", "发布接口返回失败"

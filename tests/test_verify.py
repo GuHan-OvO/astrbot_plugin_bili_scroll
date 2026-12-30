@@ -441,7 +441,8 @@ class SendIntegrationTests(unittest.IsolatedAsyncioTestCase):
         bot = Bot()
         with patch("core.bilibili.schedule_verify") as scheduled:
             result = await bot._send_comment(42, "普通评论")
-        self.assertEqual(result, 555)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.rpid, 555)
         scheduled.assert_called_once()
         self.assertEqual(scheduled.call_args.kwargs.get("kind"), "comment")
         self.assertFalse(scheduled.call_args.kwargs.get("has_at"))
@@ -476,7 +477,8 @@ class SendIntegrationTests(unittest.IsolatedAsyncioTestCase):
         bot = Bot()
         with patch("core.bilibili.schedule_verify") as scheduled:
             result = await bot._send_reply(42, 100, 1, "回复")
-        self.assertEqual(result, 777)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.rpid, 777)
         scheduled.assert_called_once()
         self.assertEqual(scheduled.call_args.kwargs.get("kind"), "reply")
 

@@ -24,6 +24,7 @@ from .video_evaluation import (
 from .video_discovery import EXPLORATION_QUERIES, prepare_discovery_queries
 from .mention import build_mention_map, compose_comment
 from .pc_bridge import share_via_pc
+from .write_result import WriteResult, receipt_rpid, result_state
 from .dedup import dedupe_by_bvid, dedupe_similar_titles
 from .watch_log import append_watch_entry, update_watch_entry
 from .request_context import inject_temp_context
@@ -100,6 +101,21 @@ class ProactiveMixin:
                 _write_error_sink.reset(token)
 
         def _success(value):
+            # A2 三态：unknown 由 runtime 在调用本判定之前就已记为 unknown 状态；
+            # 这里再兜底一次，绝不把 unknown 当成功。failed_definitely 才可退额。
+            state = result_state(value)
+            if state == "ok":
+                return True
+            if state == "unknown":
+                return False
+            if state == "failed_definitely":
+                hint = str(sink.get("hint") or "").strip()
+                if hint:
+                    raise RuntimeError(hint)
+                detail = str(getattr(value, "message", "") or getattr(value, "reason", "") or "").strip()
+                if detail:
+                    raise RuntimeError(detail)
+                return False
             if value:
                 return True
             hint = str(sink.get("hint") or "").strip()
@@ -1707,35 +1723,54 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             return False
 
     async def _send_owner_recommend_qq(self, text, bvid):
+        """给主人发 QQ 推荐。返回三态 WriteResult。
+
+        旧桥（陪伴扩展）回执不明时保持 unknown：不退回 QQ 直发、不自动重试、不重复占渠道。
+        只有找不到扩展或宿主明确「未领取/未发送」才退回本插件 QQ 直发。
+        """
         umo = str(self.config.get("OWNER_QQ_UMO", "") or "").strip()
         if not umo:
             logger.warning("[BiliBot] 跳过 QQ 推荐：未配置 OWNER_QQ_UMO")
-            return False
-        # 开启联动时优先用「她」的人格与通道；失败再回退到本插件直发
+            return WriteResult.failed("not_configured", message="未配置 OWNER_QQ_UMO")
+        # 开启联动时优先用「她」的人格与通道；只有明确未领取/未发送才回退本插件直发
         # 强联动总开关（LINK_COMPANION_ENABLE）或旧的单项开关任一打开即启用；
         # 总开关的说明见 README「强联动陪伴插件」。
         if self.config.get("LINK_COMPANION_ENABLE", False) or self.config.get("PC_BRIDGE_ENABLE", False):
             try:
-                ok, _sent = await share_via_pc(
+                delivery, _sent = await share_via_pc(
                     self.context,
                     umo,
                     self._build_pc_share_prompt(text, bvid),
                     f"{text} https://www.bilibili.com/video/{bvid}",
                 )
-                if ok:
-                    logger.info(f"[BiliBot] ✉️ 已通过陪伴插件分享：{bvid}")
-                    return True
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
-                logger.warning(f"[BiliBot] 陪伴联动异常，回退直发：{exc}")
+                logger.warning(f"[BiliBot] 陪伴联动异常，结果未知，不回退直发：{exc}")
+                return WriteResult.unknown_state("pc_bridge_error", str(exc))
+            if delivery.ok:
+                logger.info(f"[BiliBot] ✉️ 已通过陪伴插件分享：{bvid}")
+                return delivery
+            if not delivery.failed_definitely:
+                logger.warning(
+                    f"[BiliBot] 陪伴通道结果未知（{delivery.reason or delivery.message}），"
+                    f"保持未知、不回退 QQ 直发：{bvid}"
+                )
+                return delivery
+            logger.info(
+                f"[BiliBot] 陪伴通道明确未发送（{delivery.reason}），退回插件 QQ 直发：{bvid}"
+            )
         try:
             from astrbot.api.event import MessageChain
             message = f"{text}\nhttps://www.bilibili.com/video/{bvid}"
             await self.context.send_message(umo, MessageChain().message(message))
             logger.info(f"[BiliBot] ✉️ 已通过 QQ 私信给主人分享：{bvid}")
-            return True
+            return WriteResult.success(code=0)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            logger.warning(f"[BiliBot] QQ 推荐发送失败: {exc}")
-            return False
+            logger.warning(f"[BiliBot] QQ 推荐发送异常，结果未知: {exc}")
+            return WriteResult.unknown_state("qq_send_error", str(exc))
 
     @staticmethod
     def _is_owner_recommend_action(action):
@@ -2407,11 +2442,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             posted_comment = str(proactive_comment)
                             comment_status = "accepted"
                             value = comment_outcome.value
-                            comment_rpid = (
-                                int(value)
-                                if isinstance(value, int) and not isinstance(value, bool)
-                                else 0
-                            )
+                            comment_rpid = receipt_rpid(value)
                             logger.info(f"[BiliBot] 💬 评论成功：{proactive_comment}")
                             commented_videos.add(bvid)
                             commented_videos |= set(self._load_json(COMMENTED_FILE, []))
@@ -2930,11 +2961,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                             posted_comment = str(proactive_comment)
                             comment_status = "accepted"
                             value = comment_outcome.value
-                            comment_rpid = (
-                                int(value)
-                                if isinstance(value, int) and not isinstance(value, bool)
-                                else 0
-                            )
+                            comment_rpid = receipt_rpid(value)
                             commented_videos.add(bvid)
                             commented_videos |= set(self._load_json(COMMENTED_FILE, []))
                             self._save_json(COMMENTED_FILE, list(commented_videos))

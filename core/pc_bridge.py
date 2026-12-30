@@ -10,8 +10,14 @@
 取实例的方式与 PC 自己一致：``context.get_all_stars()`` → ``star.star_cls.extension_api``。
 **每次都重新取**：7.0.0 热重载后旧引用会失效。
 
-降级原则：任何一步失败都返回 None/False，由调用方回退到「本插件自己的 QQ 直发」，
-绝不让联动把一轮推荐整个搞挂。
+回执口径（A2）：``deliver_via_pc`` 返回三态 ``WriteResult``。
+
+- 发送前的本地校验失败（没有门面/参数不合法）→ ``failed_definitely``；
+- 宿主明确回执「未领取/未发送」→ ``failed_definitely``，调用方才可以退回主通道；
+- 已调用宿主之后抛任何异常（含 TypeError）、返回 ``None``/``False`` 或无法识别的
+  回执 → ``unknown``：调用方不得再走 QQ 直发或其他渠道，保持未知并保留占额。
+
+签名按能力探测（``inspect.signature``）选定，不再用 TypeError 试第二次。
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import time
 from typing import Any
 
 from .safe_logger import logger
+from .write_result import WriteResult
 
 PC_PLUGIN_NAME = "astrbot_plugin_private_companion"
 """PC 的插件名（StarMetadata.name），与它的 metadata.yaml 一致。"""
@@ -107,50 +114,106 @@ async def compose_with_persona(api, prompt: str, umo: str = "") -> str | None:
     return text or None
 
 
-async def deliver_via_pc(api, umo: str, text: str) -> bool:
-    """走她的通道发出去，并让她记住自己说过。失败返回 False。
+_OK_STATUSES = frozenset({"ok", "sent", "delivered", "success", "succeeded", "claimed", "accepted"})
+_NOT_SENT_STATUSES = frozenset({
+    "not_claimed", "not_sent", "not_delivered", "not_handled", "not_taken",
+    "unclaimed", "unsent", "unavailable", "skipped", "rejected",
+})
 
-    7.3.6 的门面签名是 ``send_reality_touch_chat(umo, text, **kwargs)``，但它
-    转发到的 ``RealityHostDelivery.send(umo, text, *, user_id, operation_key)``
-    把这两个声明成必填 keyword-only——只传两个位置参数必然 TypeError，再被
-    这里吞成一条 warning，表现就是「陪伴通道永远发不出去」。7.0.0 的门面没有
-    这两个参数，所以先带关键字调，遇到 unexpected keyword 再退回老写法。
+
+def _delivery_kwargs(send, umo: str, text: str) -> dict:
+    """按宿主门面的签名能力决定是否带关键字参数（不靠 TypeError 试探）。"""
+    try:
+        signature = inspect.signature(send)
+    except (TypeError, ValueError):
+        return {}
+    parameters = signature.parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return {
+            "user_id": user_id_from_umo(umo),
+            "operation_key": delivery_operation_key(umo, text),
+        }
+    kwargs = {}
+    if "user_id" in parameters:
+        kwargs["user_id"] = user_id_from_umo(umo)
+    if "operation_key" in parameters:
+        kwargs["operation_key"] = delivery_operation_key(umo, text)
+    return kwargs
+
+
+def _interpret_delivery_receipt(receipt) -> WriteResult:
+    """把宿主回执折成三态。含糊/假值（None、False、空串）一律 unknown。"""
+    if receipt is True:
+        return WriteResult.success(code=0)
+    if isinstance(receipt, dict):
+        status = str(
+            receipt.get("status") or receipt.get("result") or receipt.get("state") or ""
+        ).strip().lower()
+        if status in _OK_STATUSES:
+            return WriteResult.success(code=0)
+        if status in _NOT_SENT_STATUSES:
+            return WriteResult.failed(f"host_{status}", message=str(receipt.get("reason") or status))
+        for key in ("delivered", "sent", "claimed"):
+            if key in receipt and receipt.get(key) is True:
+                return WriteResult.success(code=0)
+        return WriteResult.unknown_state("host_receipt_ambiguous", f"宿主回执含糊：{str(receipt)[:120]}")
+    if isinstance(receipt, str) and receipt.strip().lower() in _OK_STATUSES:
+        return WriteResult.success(code=0)
+    return WriteResult.unknown_state("host_receipt_ambiguous", f"宿主回执含糊：{receipt!r}"[:160])
+
+
+async def deliver_via_pc(api, umo: str, text: str) -> WriteResult:
+    """走她的通道发出去，并让她记住自己说过。返回三态 ``WriteResult``。
+
+    7.3.6 的门面签名是 ``send_reality_touch_chat(umo, text, **kwargs)``，它转发到的
+    ``RealityHostDelivery.send`` 要求 ``user_id``/``operation_key``；7.0.0 只收两个
+    位置参数。先按签名能力选定一种调用方式，只调用一次；调用之后出现的任何异常
+    都不能证明没发出去 → unknown，绝不换签名重调或让调用方回退 QQ 直发。
     """
     send = getattr(api, "send_reality_touch_chat", None)
     if not callable(send) or not umo or not text:
-        return False
+        return WriteResult.failed("not_attempted", message="陪伴通道不可用或参数为空")
     user_id = user_id_from_umo(umo)
     if not user_id:
         logger.debug(f"[BiliBot] 无法从 umo 解析 user_id（{umo!r}），跳过陪伴通道发送")
-        return False
+        return WriteResult.failed("invalid_umo", message="无法从 umo 解析 user_id")
+    kwargs = _delivery_kwargs(send, umo, text)
+    is_coroutine = inspect.iscoroutinefunction(send)
     try:
-        ok = await send(
-            umo, text, user_id=user_id, operation_key=delivery_operation_key(umo, text)
-        )
+        pending = send(umo, text, **kwargs) if kwargs else send(umo, text)
     except TypeError as exc:
-        if "unexpected keyword" not in str(exc):
-            logger.warning(f"[BiliBot] 陪伴通道发送失败：{exc}")
-            return False
-        try:
-            ok = await send(umo, text)
-        except Exception as fallback_exc:
-            logger.warning(f"[BiliBot] 陪伴通道发送失败：{fallback_exc}")
-            return False
+        if is_coroutine:
+            # async 门面在绑定参数阶段就拒绝了：函数体没有执行，可以证明未派发。
+            logger.warning(f"[BiliBot] 陪伴通道签名不匹配（未调用）：{exc}")
+            return WriteResult.failed("signature_rejected", message=str(exc))
+        logger.warning(f"[BiliBot] 陪伴通道调用异常，结果未知：{exc}")
+        return WriteResult.unknown_state("send_raised_unknown", str(exc))
     except Exception as exc:
-        logger.warning(f"[BiliBot] 陪伴通道发送失败：{exc}")
-        return False
-    if not ok:
-        return False
+        logger.warning(f"[BiliBot] 陪伴通道调用异常，结果未知：{exc}")
+        return WriteResult.unknown_state("send_raised_unknown", str(exc))
+    try:
+        receipt = await pending if inspect.isawaitable(pending) else pending
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # 发送之后的 TypeError/任意异常：可能已经发出，保持 unknown。
+        logger.warning(f"[BiliBot] 陪伴通道发送异常，结果未知：{exc}")
+        return WriteResult.unknown_state("send_raised_unknown", str(exc))
+    outcome = _interpret_delivery_receipt(receipt)
+    if not outcome.ok:
+        logger.warning(
+            f"[BiliBot] 陪伴通道未确认送达（{outcome.state.value}）：{outcome.message or outcome.reason}"
+        )
+        return outcome
 
     # 记录失败不影响已发出的消息，所以单独兜住
     record = getattr(api, "record_reality_touch_output", None)
-    user_id = user_id_from_umo(umo)
     if callable(record) and user_id:
         try:
             await record(user_id, text)
         except Exception as exc:
             logger.debug(f"[BiliBot] 陪伴记录输出失败（不影响已发出的消息）：{exc}")
-    return True
+    return outcome
 
 
 async def read_companion_context(context, umo: str = "", *, limit: int = 600) -> str:
@@ -225,18 +288,18 @@ async def remember_watch_context(context, umo: str = "", prompt: str = "") -> bo
     return True
 
 
-async def share_via_pc(context, umo: str, prompt: str, fallback_text: str) -> tuple[bool, str]:
+async def share_via_pc(context, umo: str, prompt: str, fallback_text: str) -> tuple[WriteResult, str]:
     """完整桥接：取实例 → 生成 → 发送。
 
-    返回 ``(是否已通过陪伴发出, 实际发出的文本)``。
-    第一项为 False 时调用方应回退到自己的直发。
+    返回 ``(投递三态结果, 实际文本)``。只有 ``failed_definitely``（找不到陪伴扩展、
+    宿主明确未领取/未发送）才允许调用方退回 QQ 直发；``unknown`` 不得换渠道。
     """
     api = find_pc_api(context)
     if api is None:
-        return False, fallback_text
+        return WriteResult.failed("no_pc_extension", message="未找到可用的陪伴扩展"), fallback_text
 
     text = await compose_with_persona(api, prompt, umo) or fallback_text
-    if await deliver_via_pc(api, umo, text):
+    outcome = await deliver_via_pc(api, umo, text)
+    if outcome.ok:
         logger.info("[BiliBot] ✉️ 已通过陪伴插件的人格与通道发出")
-        return True, text
-    return False, text
+    return outcome, text

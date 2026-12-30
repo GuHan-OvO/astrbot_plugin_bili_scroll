@@ -225,12 +225,19 @@ def create_tools(plugin):
 
         优先级：B站 返回的 code 提示 > 运行期异常原因 > 通用兜底。原实现只回
         「失败」两个字，用户无法判断是 Cookie 过期、风控还是评论区关闭。
+        结果未知（请求可能已到达平台）时明确说未知：不自动重试、不当作失败重发。
         """
         hint = str((sink or {}).get("hint") or "").strip()
         if not hint:
             reason = str(getattr(outcome, "reason", "") or "").strip()
             if reason and reason != "handler_returned_unsuccessful":
                 hint = reason
+        if str(getattr(outcome, "state", "") or "") == "unknown":
+            detail = f"（{hint}）" if hint else ""
+            return (
+                f"{action_label}结果未知{detail}：请求可能已到达B站，不会自动重试，"
+                "请先到B站确认是否已生效，不要当成失败重复操作。"
+            )
         return f"{action_label}失败：{hint}" if hint else f"{action_label}失败（详情见日志）。"
 
     def _write_permission_denied(context, tool_name: str = "") -> str | None:
@@ -733,6 +740,12 @@ def create_tools(plugin):
                         ),
                     )
                     if not share_outcome.success:
+                        if str(getattr(share_outcome, "state", "") or "") == "unknown":
+                            return (
+                                f"{result['message']}\n\n"
+                                "⚠️ 视频已看完并写入记忆，但 B站原生视频卡片的发送结果未知；"
+                                "不会自动重试，请先到B站私信里确认是否已收到，避免重复发送。"
+                            )
                         return (
                             f"{result['message']}\n\n"
                             "⚠️ 视频已看完并写入记忆，但 B站原生视频卡片发送失败；请检查 Cookie、CSRF、接收 UID 和风控日志。"
@@ -802,6 +815,8 @@ def create_tools(plugin):
                 return "已经有一条动态在发布，这次先不重复发。"
             if status == "skipped_no_motivation":
                 return "她这次没有想发的，跳过了。"
+            if status == "unknown":
+                return "动态发送结果未知：请求可能已到达B站，不会自动重试，请先到B站主页确认是否已发出。"
             return "发动态失败（详情见日志）。"
 
     @dataclass

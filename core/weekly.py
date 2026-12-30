@@ -979,6 +979,7 @@ class WeeklySummaryMixin:
                 success = False
                 has_image = False
                 dynamic_text = summary
+                allow_text_fallback = True
                 if image_path:
                     img_info = await self._upload_image_to_bilibili(image_path)
                     if img_info:
@@ -991,7 +992,11 @@ class WeeklySummaryMixin:
                         )
                         success = outcome.success
                         has_image = bool(outcome.success and image_state.get("sent"))
-                if not success:
+                        # 带图请求结果未知时可能已经发出：不得再补发纯文字动态。
+                        allow_text_fallback = str(getattr(outcome, "state", "")) == "failed"
+                        if not success and not allow_text_fallback:
+                            logger.warning("[BiliBot] 周总结带图动态结果未知，不降级补发纯文字")
+                if not success and allow_text_fallback:
                     success = await self._queue_dynamic_post(
                         summary, lambda: self._post_dynamic_text(summary)
                     )
@@ -1155,6 +1160,7 @@ class WeeklySummaryMixin:
                 success = False
                 has_image = False
                 dynamic_text = summary
+                allow_text_fallback = True
                 if image_path:
                     image_info = await self._upload_image_to_bilibili(image_path)
                     if image_info:
@@ -1169,7 +1175,11 @@ class WeeklySummaryMixin:
                         )
                         success = outcome.success
                         has_image = bool(outcome.success and image_state.get("sent"))
-                if not success:
+                        # 带图请求结果未知时可能已经发出：不得再补发纯文字动态。
+                        allow_text_fallback = str(getattr(outcome, "state", "")) == "failed"
+                        if not success and not allow_text_fallback:
+                            logger.warning("[BiliBot] 日总结带图动态结果未知，不降级补发纯文字")
+                if not success and allow_text_fallback:
                     success = await self._queue_dynamic_post(
                         summary, lambda: self._post_dynamic_text(summary)
                     )

@@ -5,11 +5,11 @@
 
 用法::
 
-    server = FakeHttp(HttpOutcome.json({"code": 0}), HttpOutcome.timeout())
+    server = FakeHttp(HttpOutcome.timeout())
     with install_fake_http(server):
-        payload, response = await plugin._http_post(url, headers={}, data={})
-    assert len(server.attempts) == 3       # 当前实现默认重试 2 次 → 3 次尝试
-    assert len(server.dispatched) == 3     # 三次都真的进入了传输层
+        await plugin._http_post(url, headers={}, data={})   # A2 后：写请求默认只尝试 1 次
+    assert len(server.attempts) == 1       # 写请求不自动重试（retries=0）
+    assert len(server.dispatched) == 1     # 已派发但回执丢失 → 调用方判 unknown
 
 语义（后续 A2 三态判定的基础）::
 

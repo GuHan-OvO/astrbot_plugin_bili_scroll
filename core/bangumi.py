@@ -10,6 +10,7 @@ from .config import (
     WATCH_LOG_FILE,
 )
 from .content_protocol import ContentProtocolError, parse_bangumi_evaluation
+from .write_result import WriteResult, classify_write_exception
 
 
 class BangumiMixin:
@@ -837,20 +838,23 @@ want_continue：是否值得继续追，烂番可以果断弃。
     # ══════════════════════════════════════
 
     async def _follow_bangumi(self, season_id):
-        """追番（点追番按钮）。"""
+        """追番（点追番按钮）。写请求只发一次；返回三态 WriteResult。"""
         try:
             d, _ = await self._http_post(
                 "https://api.bilibili.com/pgc/web/follow/add",
                 data={"season_id": season_id, "csrf": self.config.get("BILI_JCT", "")},
             )
-            if isinstance(d, dict) and d.get("code") == 0:
-                logger.info(f"[BiliBot] 📌 追番成功: sid={season_id}")
-                return True
-            logger.debug(f"[BiliBot] 追番失败: {d}")
-            return False
         except Exception as e:
-            logger.warning(f"[BiliBot] 追番异常: {e}")
-            return False
+            result = classify_write_exception(e)
+            logger.warning(f"[BiliBot] 追番异常（{result.state.value}）: {e}")
+            return result
+        if not isinstance(d, dict) or d.get("code") is None:
+            return WriteResult.unknown_state("bad_receipt", "追番接口返回了无法识别的回执")
+        if d.get("code") == 0:
+            logger.info(f"[BiliBot] 📌 追番成功: sid={season_id}")
+            return WriteResult.success(code=0)
+        logger.debug(f"[BiliBot] 追番失败: {d}")
+        return WriteResult.failed("rejected", code=d.get("code"), message=str(d.get("message") or ""))
 
     async def _get_followed_bangumi(self, follow_status=0, page=1, page_size=30):
         """获取已追番列表。follow_status: 0=全部 1=想看 2=在看 3=看过。"""
