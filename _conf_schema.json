@@ -181,6 +181,24 @@
     "default": false,
     "hint": "开启后 QQ 推荐优先用 astrbot_plugin_private_companion 的口吻生成并投递，失败自动回退为本插件直发。需陪伴插件为 7.0.0 且已按 patches/README.md 接入。"
   },
+  "CEP_LINK_ENABLE": {
+    "description": "【联动】接入陪伴 CEP v2（仅入队候选）",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。打开后，插件自主/工具看完并评为高分、有推荐理由的视频会向陪伴插件（私有伴侣 CEP v2 新版）提交一条「主动分享候选」，是否开口、何时开口由陪伴宿主统一门控决定；accepted 只代表入队，不代表已送达。需在陪伴小屋的当前私聊窗口显式授予「主动信号」能力。开启期间给主人的自动推荐只走 CEP，旧推荐渠道不再重复发送；失败不回退直发。"
+  },
+  "CEP_ROLE_ACTIVITY_WRITE_ENABLE": {
+    "description": "【联动】把看完的视频记为陪伴角色的长期经历（F1）",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。需同时打开 CEP 总开关、陪伴宿主声明并实现「角色活动写入」，且管理员在陪伴小屋当前私聊窗口显式勾选授权后才会上报已完成的观看事实（标题/简短看点/感受/观看时间）。未实现或未授权时不会调用，也不会用旧记忆桥冒充；启用并获授权后旧陪伴记忆写入对同一经历让位，避免双写。"
+  },
+  "CEP_ROUTINE_ENABLE": {
+    "description": "【联动】向陪伴日程登记「刷会儿视频」routine（F2）",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。需同时打开 CEP 总开关，且陪伴宿主声明并实现 routine.register 时才登记。登记只把「刷会儿视频」（1–15 分钟）放进宿主日程的候选词表；真正在某个私聊窗口执行还需管理员另行授予「routine.execute」，插件不伪造授权。执行时由本插件按自己的主动看视频流程最多看完一条并回报结果。"
+  },
   "PROXY_URL": {
     "description": "【网络代理】插件自定义代理地址（可选）",
     "type": "string",

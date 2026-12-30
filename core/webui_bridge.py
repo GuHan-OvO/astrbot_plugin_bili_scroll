@@ -45,6 +45,7 @@ from . import taste_profile
 from .history import find_entry, query_history
 from .model_options import collect_model_options
 from .watch_log import load_watch_entries
+from .companion_cep import TokenBucketLimiter, build_companion_status
 
 PLUGIN_NAME = "astrbot_plugin_bili_scroll"
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "_conf_schema.json"
@@ -88,10 +89,12 @@ Handler = Callable[[Any], Awaitable[Any]]
 WEB_INTEREST_CACHE_TTL_SECONDS = 30.0
 WEB_INTEREST_BREAKER_THRESHOLD = 3
 WEB_INTEREST_BREAKER_COOLDOWN_SECONDS = 60.0
+#: P-03 限流：每个 Dashboard 用户名一个令牌桶（burst 10，30 次/分钟）。
+COMPANION_STATUS_RATE_LIMITER = TokenBucketLimiter(capacity=10, refill_per_second=0.5)
 WEB_INTEREST_DB_TIMEOUT_SECONDS = 1.5
 
 
-def _response(data: Any = None, message: str | None = None):
+def _response(data: Any = None, message: str | None = None, *, headers: dict[str, str] | None = None):
     payload: dict[str, Any] = {"status": "ok"}
     if data is not None:
         # 守卫：页面侧的 unwrap() 会执行 `result?.data ?? result`。如果业务载荷里也有一个
@@ -106,10 +109,14 @@ def _response(data: Any = None, message: str | None = None):
         payload["data"] = data
     if message:
         payload["message"] = message
+    if headers:
+        return json_response(payload, headers=headers)
     return json_response(payload)
 
 
-def _failure(message: str, status_code: int = 400, data: Any = None):
+def _failure(message: str, status_code: int = 400, data: Any = None, *, headers: dict[str, str] | None = None):
+    if headers:
+        return error_response(message, status_code=status_code, data=data, headers=headers)
     return error_response(message, status_code=status_code, data=data)
 
 
@@ -256,6 +263,7 @@ def register_webui(plugin_instance: Any, context: Context):
         ("trial/live", "POST", handle_start_live_trial, "BiliBot really watch one video"),
         ("trial/live", "GET", handle_live_trial_status, "BiliBot live trial status"),
         ("trial/test", "POST", handle_trial_test, "BiliBot private / mention test"),
+        ("companion/status", "GET", handle_companion_status, "BiliBot companion CEP read-only status"),
     ]
     for endpoint, method, handler, description in routes:
         route = f"/{PLUGIN_NAME}/{endpoint}"
@@ -530,6 +538,30 @@ def _next_event(events: list[dict[str, Any]]) -> dict[str, Any] | None:
     now = datetime.now().strftime("%H:%M")
     return next((item for item in events if not item.get("triggered") and item.get("time", "") >= now), None)
 
+
+async def handle_companion_status(plugin: Any):
+    """只读联动状态（P-03）：只读内存快照，不调用宿主方法、不触发外发。"""
+    try:
+        subject = getattr(request, "username", None)
+    except Exception:
+        subject = None
+    allowed, retry_after = COMPANION_STATUS_RATE_LIMITER.consume(subject)
+    if not allowed:
+        return _failure(
+            "companion_status_rate_limited", 429,
+            {"ok": False, "error": "companion_status_rate_limited", "retry_after": retry_after},
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+    try:
+        dto = build_companion_status(plugin)
+    except Exception:
+        logger.warning("[BiliBot] companion/status 快照不可读：companion_status_unavailable")
+        return _failure(
+            "companion_status_unavailable", 503,
+            {"ok": False, "error": "companion_status_unavailable"},
+            headers={"Cache-Control": "no-store"},
+        )
+    return _response(dto, headers={"Cache-Control": "no-store"})
 
 async def handle_get_stats(plugin: Any):
     try:

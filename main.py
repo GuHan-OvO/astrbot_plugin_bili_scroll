@@ -121,9 +121,17 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
         # 对外只读门面：private_companion 7.0.0 的 provider 机制靠它发现本插件
         from .core.extension_api import BiliBotExtensionApi
         self.extension_api = BiliBotExtensionApi(self)
+        # 陪伴 CEP v2 客户端（默认关；凭证只驻内存，不进配置/日志/状态）
+        from .core.companion_cep import CepClient
+        self._cep_client = CepClient(self)
 
     async def initialize(self):
         """Start background work only after AstrBot has formally activated the plugin."""
+        # CEP 联动后台核对：默认关闸时不调用宿主；开闸后发现→协商→注册→取回执。
+        try:
+            self._cep_client.start()
+        except Exception as exc:
+            logger.warning(f"[BiliBot] CEP 客户端启动失败（不影响其它功能）：{exc}")
         # 外部命令自愈：缺 yt-dlp 时后台补装一次，不阻塞启动也不影响字幕回退。
         try:
             self._tool_provision_task = asyncio.create_task(self._ensure_external_tools())
@@ -478,6 +486,12 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
             task.cancel()
         for task in list(getattr(self, "_tool_watch_followup_tasks", set()) or []):
             task.cancel()
+        cep_client = getattr(self, "_cep_client", None)
+        if cep_client is not None:
+            try:
+                await cep_client.stop()
+            except Exception as exc:
+                logger.warning(f"[BiliBot] CEP 客户端停止异常: {exc}")
         await self._stop_bot()
         extension_registry = getattr(self, "_bilibot_extension_registry", None)
         if extension_registry is not None:

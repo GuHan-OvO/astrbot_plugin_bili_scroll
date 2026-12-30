@@ -1786,6 +1786,28 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
             "用一句话（不超过 50 字）写下你现在的感受，第一人称口语，不要罗列要点。"
         )
 
+    async def _cep_after_watch(self, watch_item, *, evaluation, score, review, content_summary,
+                               title, bvid, basis, partial=False):
+        """CEP 统一出口：高分候选入队（C-3）与长期观看经历（F1）；任何失败都静默。"""
+        try:
+            from .companion_cep.glue import after_watch
+            await after_watch(
+                self, watch_item=watch_item, evaluation=evaluation, score=score, review=review,
+                content_summary=content_summary, title=title, bvid=bvid, basis=basis, partial=partial,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug(f"[BiliBot] CEP 观看后处理异常（已忽略）：{exc}")
+
+    def _cep_owner_recommend_claimed(self, evaluation, score, bvid=""):
+        """CEP 总闸开且本轮是高分可推荐候选时，旧自动推荐路由让位，避免重复触达。"""
+        try:
+            from .companion_cep.glue import cep_owns_owner_recommend
+            return bool(cep_owns_owner_recommend(self, evaluation, score, bvid))
+        except Exception:
+            return False
+
     async def _inject_watch_into_companion(self, entry):
         """把这次观看写进「她」的记忆；开关关或失败都不影响本轮。
 
@@ -1822,6 +1844,13 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
         except Exception as exc:
             logger.debug(f"[BiliBot] 记忆插件写入失败，继续尝试陪伴通道：{exc}")
 
+        # CEP F1 已拿到窗口授权并会记录这次观看时，旧陪伴记忆让位，不双写同一经历。
+        try:
+            from .companion_cep.glue import cep_f1_claims_legacy_memory
+            if cep_f1_claims_legacy_memory(self):
+                return False
+        except Exception:
+            pass
         if not self.config.get("LINK_COMPANION_ENABLE", False):
             return False
         umo = str(self.config.get("OWNER_QQ_UMO", "") or "").strip()
@@ -2563,6 +2592,18 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                 watch_log = append_watch_entry(self, log_entry)
                 # 观看已经落账，此时注入陪伴记忆；不影响后续互动
                 await self._inject_watch_into_companion(log_entry)
+                # CEP：高分候选入队（C-3）与长期观看经历（F1）。失败不影响观看主流程。
+                try:
+                    await self._cep_after_watch(
+                        log_entry, evaluation=evaluation, score=score, review=review,
+                        content_summary=log_entry.get("content_summary", ""),
+                        title=video.get("title", ""), bvid=bvid,
+                        basis=evidence_basis, partial=False,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug(f"[BiliBot] CEP 观看后处理失败（不影响观看）：{exc}")
                 if oid:
                     # 交互前快速校验 Cookie
                     cookie_ok, _ = await self.check_cookie()
@@ -2589,6 +2630,7 @@ recommend_owner判断：你真的喜欢、惊讶、被逗笑或发现有意思�
                     owner_recommend_ready = (
                         bvid not in getattr(self, "_owner_recommended_bvids", set())
                         and self._can_recommend_owner(evaluation, score, owner_recommend_count)
+                        and not self._cep_owner_recommend_claimed(evaluation, score, bvid)
                     )
                     if not interaction_failed or owner_recommend_ready:
                         if not interaction_failed and self._action_decision("coin", score=score, evaluation=evaluation, video=video).allowed:

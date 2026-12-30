@@ -263,6 +263,7 @@ class VideoMixin(VideoInspectionMixin):
         lease_settled = False
         content_ready = False
         evaluated_ok = False
+        cep_watch_hook = None
 
         async def _settle_lease(state, reason=""):
             nonlocal lease_settled
@@ -591,6 +592,14 @@ class VideoMixin(VideoInspectionMixin):
                         append_watch_entry(self, watch_item)
                     except Exception as exc:
                         logger.debug(f"[BiliBot] 写入观看记录失败: {exc}")
+                    if evaluated:
+                        cep_watch_hook = {
+                            "watch_item": dict(watch_item), "evaluation": evaluation,
+                            "score": score, "review": review,
+                            "content_summary": watch_item.get("content_summary", ""),
+                            "title": vi.get("title", ""), "bvid": actual_bvid,
+                            "basis": basis, "partial": bool(partial),
+                        }
                 logger.info(f"[BiliBot] ✅ 私信分享视频已看完并写入短期缓存：{actual_bvid}")
 
             # A3 失败/完成语义落定观看租约：
@@ -609,6 +618,16 @@ class VideoMixin(VideoInspectionMixin):
                     await _settle_lease(LEASE_PENDING_EVALUATION, "evaluation_failed")
                 else:
                     await _settle_lease(LEASE_DONE, "watch_completed")
+            if cep_watch_hook is not None:
+                # CEP 统一出口：高分候选入队（C-3）与长期观看经历（F1）。失败不影响返回。
+                hook = getattr(self, "_cep_after_watch", None)
+                if callable(hook):
+                    try:
+                        await hook(**cep_watch_hook)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.debug(f"[BiliBot] CEP 观看后处理失败（不影响观看）：{exc}")
             link = f"https://www.bilibili.com/video/{actual_bvid}"
             memory_note = "记忆已老化，仅保留摘要与当时感受，未重新观看。\n" if from_cache and faded else ""
             if from_cache:
