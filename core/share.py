@@ -17,7 +17,7 @@ from .safe_logger import logger
 
 from .config import TEMP_VIDEO_DIR, VIDEO_MEMORY_FILE
 from .request_context import inject_temp_context
-from .intent import decide_share_intent, extract_local_targets
+from .intent import decide_share_intent, extract_local_targets, is_bot_exactly_mentioned
 
 
 DEFAULT_SHARE_CARD_TEMPLATE = (
@@ -1008,6 +1008,76 @@ class ShareMixin:
                 self._share_cleanup_tasks.add(task)
                 task.add_done_callback(self._share_cleanup_tasks.discard)
 
+    async def deliver_bili_video_attachment(self, event, info, bvid):
+        """只下载并发送原视频文件（不发解析卡、不写预览记忆），供 LLM 工具调用。
+
+        返回 ``(ok, message)``；成功时视频已经发送到当前聊天，``message`` 给模型
+        回话用。具体失败原因只进日志/返回给模型，不直接刷到群里。
+        """
+        if not self.config.get("BILI_SHARE_PARSE_SEND_VIDEO", True):
+            return False, "发送原视频已关闭（BILI_SHARE_PARSE_SEND_VIDEO），没有下载或发送视频。"
+        if not self._find_command("yt-dlp"):
+            return False, "⚠️ 没找到 yt-dlp，无法下载原视频。"
+        video_path = None
+        raw_send_paths = []
+        send_paths = []
+        skipped = False
+        try:
+            max_height = max(144, int(self.config.get("BILI_SHARE_PARSE_VIDEO_MAX_HEIGHT", 720)))
+            video_path = await self._download_video(
+                bvid, max_height=max_height, duration=info.get("duration")
+            )
+            if not video_path:
+                return False, "⚠️ 原视频下载失败（具体原因见插件日志/诊断），未发送。"
+            raw_send_paths, skipped = await self._split_share_video_for_chat(video_path)
+            send_paths = self._prepare_share_send_files(raw_send_paths, bvid)
+            if not send_paths:
+                return False, "⚠️ 原视频切片准备失败，未发送。"
+            components = []
+            for path in send_paths:
+                comp = self._share_video_component(path)
+                if not comp:
+                    return False, (
+                        "当前 AstrBot 适配器没有可用的视频/文件组件，无法发送原视频。"
+                        f"链接：https://www.bilibili.com/video/{bvid}"
+                    )
+                components.append(comp)
+            if len(components) == 1:
+                await event.send(event.chain_result(components))
+            else:
+                forward = self._share_forward_component(event, components)
+                if forward is not None:
+                    await event.send(event.chain_result([forward]))
+                else:
+                    for comp in components:
+                        await event.send(event.chain_result([comp]))
+            tail = "（按配置只发送了前几段）" if skipped else ""
+            return True, (
+                f"已下载并把原视频发送到当前聊天（{len(send_paths)} 段{tail}）。"
+                "不要重复发送视频或链接，回复用户一句简短说明即可。"
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"[BiliBot] 下载并发送原视频失败 {bvid}: {type(exc).__name__}")
+            return False, f"发送原视频失败（{type(exc).__name__}），未发送。"
+        finally:
+            cleanup = list(dict.fromkeys(list(raw_send_paths) + list(send_paths)))
+            if video_path and video_path not in cleanup:
+                cleanup.append(video_path)
+            if cleanup:
+                task = asyncio.create_task(self._cleanup_share_video_files_later(cleanup, delay=1200))
+                self._share_cleanup_tasks = getattr(self, "_share_cleanup_tasks", set())
+                self._share_cleanup_tasks.add(task)
+                task.add_done_callback(self._share_cleanup_tasks.discard)
+
+    async def _handle_group_auto_share(self, event):
+        """群聊自动入口：只有消息准确 @ 机器人本人时才处理，其余群聊一律静默。"""
+        if not is_bot_exactly_mentioned(event):
+            return
+        async for chunk in self._handle_bili_share(event, trigger_mode="auto"):
+            yield chunk
+
     async def _handle_bili_share(
         self,
         event,
@@ -1046,6 +1116,7 @@ class ShareMixin:
             "llm": ("BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", "LLM解析"),
         }
         trigger_key, trigger_label = trigger_keys.get(trigger_mode, trigger_keys["auto"])
+        trigger_enabled = bool(self.config.get(trigger_key, True))
         msg = (event.message_str or "").strip()
         if text_override is None and (
             msg.startswith("/") or re.match(r"^bili解析(?:\s|$)", msg, re.IGNORECASE)
@@ -1072,7 +1143,7 @@ class ShareMixin:
             logger.info(
                 f"[BiliBot] 解析目标需要确认：原因={decision.get('reason')} 模式={trigger_mode}"
             )
-            if show_errors or (trigger_mode == "auto" and parse_mode != "silent"):
+            if show_errors or (trigger_mode == "auto" and trigger_enabled and parse_mode != "silent"):
                 yield event.plain_result(decision.get("user_message") or "没识别到你要看的视频。")
             return
         if action != "parse":
@@ -1101,7 +1172,7 @@ class ShareMixin:
                 f"[BiliBot] 自动解析命中 {target.get('bvid') or target.get('aid') or target.get('url')}，"
                 f"取文本来源: {text[:200]!r}"
             )
-        if not self.config.get(trigger_key, True):
+        if not trigger_enabled:
             if show_errors:
                 yield event.plain_result(
                     f"⚠️ {trigger_label}触发已关闭，请先用 /bili开关 {trigger_label} 开启。"

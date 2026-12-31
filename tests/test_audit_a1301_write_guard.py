@@ -15,7 +15,7 @@ _install_astrbot_stub()
 from core.layered_runtime import _WRITE_TOOLS  # noqa: E402
 
 # 豁免集只活在测试里（R10-2：生产侧曾有一个从未被引用的同名常量）
-GUARDLESS_WRITE_TOOLS = {"bili_parse_video"}
+GUARDLESS_WRITE_TOOLS = {"bili_parse_video", "bili_download_video"}
 
 TREE = ast.parse((ROOT / "core" / "tools.py").read_text(encoding="utf-8"))
 
@@ -61,8 +61,8 @@ class WriteToolGuardTests(unittest.TestCase):
                 bad.append(f"{name}(首句不是守卫)")
         self.assertEqual(bad, [], f"这些写工具首句不是守卫：{bad}")
 
-    def test_豁免集只剩parse(self):
-        self.assertEqual(GUARDLESS_WRITE_TOOLS, {"bili_parse_video"})
+    def test_只豁免把视频送进当前会话的两个工具(self):
+        self.assertEqual(GUARDLESS_WRITE_TOOLS, {"bili_parse_video", "bili_download_video"})
         self.assertTrue(GUARDLESS_WRITE_TOOLS <= _WRITE_TOOLS)
 
     def test_会真写B站的工具首句必须是守卫(self):

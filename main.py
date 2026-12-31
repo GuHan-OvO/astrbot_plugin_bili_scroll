@@ -529,7 +529,8 @@ class BiliBiliBot(Star, UtilsMixin, LLMMixin, VisionMixin, MemoryMixin, Affectio
     # ===== QQ命令 =====
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=850)
     async def on_group_bili_share(self, event: AstrMessageEvent):
-        async for result in self._handle_bili_share(event, trigger_mode="auto"):
+        # 群聊自动解析只在消息准确 @ 机器人本人时才会触发；未 @、@全体、@别人、纯文本 @昵称、引用旧消息一律静默。
+        async for result in self._handle_group_auto_share(event):
             yield result
 
     @filter.event_message_type(filter.EventMessageType.PRIVATE_MESSAGE, priority=850)

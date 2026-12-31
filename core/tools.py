@@ -508,6 +508,95 @@ def create_tools(plugin):
             return "解析结果已直接发送到当前聊天；不要重复输出解析卡或视频链接。"
 
     @dataclass
+    class DownloadBiliVideoTool(FunctionTool[AstrAgentContext]):
+        name: str = "bili_download_video"
+        description: str = (
+            "Download the original Bilibili video from a link / short link / BV / av ID "
+            "and send the actual video file into the current chat. Use when the user "
+            "clearly asks to download, send or show the video itself, e.g. "
+            "'下载这个视频' / '把视频发出来' / '发一下这个视频', including when they quote "
+            "a Bilibili video and ask for it. Pass the Bilibili link/BV/av from the "
+            "user's own message as target; when they mean the quoted or recent video, "
+            "leave target empty. Do NOT call just because a message contains a Bilibili "
+            "link without a request; do NOT call for summarizing, remembering or "
+            "scoring a video (use watch_video instead); this tool sends the real video "
+            "file, not just a text card."
+        )
+        parameters: dict = Field(default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Bilibili URL/BV/av from the user's own message; leave empty when the message/quoted card already carries it",
+                },
+            },
+            "required": [],
+        })
+
+        async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+            if not plugin.config.get("ENABLE_BILI_SHARE_PARSE", False):
+                return "B站视频解析/下载总开关已关闭，管理员可用 /bili开关 解析 开启。"
+            if not plugin.config.get("BILI_SHARE_PARSE_LLM_TRIGGER_ENABLED", True):
+                return "LLM 触发已关闭，管理员可用 /bili开关 LLM解析 开启。"
+            if not plugin.config.get("BILI_SHARE_PARSE_SEND_VIDEO", True):
+                return "发送原视频已关闭（BILI_SHARE_PARSE_SEND_VIDEO），没有下载或发送视频。"
+            event = getattr(getattr(context, "context", None), "event", None)
+            if event is None:
+                return "当前工具调用没有关联聊天事件，无法发送视频。"
+            gate = getattr(plugin, "_parse_gate_allows", None)
+            if callable(gate):
+                try:
+                    if not gate(event):
+                        return "当前会话或发送者不允许解析/下载B站视频，未下载。"
+                except Exception:
+                    return "当前会话的解析门禁检查失败，未下载视频。"
+            mode_getter = getattr(plugin, "_share_parse_mode", None)
+            if callable(mode_getter):
+                try:
+                    if mode_getter(event) == "off":
+                        return "当前会话的B站解析模式已关闭，未下载视频。"
+                except Exception:
+                    pass
+            model_target = str(kwargs.get("target", "") or "").strip()
+            from .intent import decide_share_intent
+
+            decision = await decide_share_intent(
+                plugin, event, trigger_mode="llm", model_target=model_target,
+            )
+            action = decision.get("action")
+            if action == "refuse":
+                logger.info(f"[BiliBot] 下载视频请求被拦截：原因={decision.get('reason')}")
+                return decision.get("user_message") or "好的，那就不下载了。"
+            if action == "clarify":
+                logger.info(f"[BiliBot] 下载视频目标需要确认：原因={decision.get('reason')}")
+                return decision.get("user_message") or "没识别到要下载的视频，请让用户发链接或 BV 号。"
+            if action != "parse":
+                logger.info(
+                    "[BiliBot] LLM 想下载视频，但用户自己的话里没有链接/下载请求，已跳过"
+                )
+                return (
+                    "用户这条消息没有明确要求下载或发送视频；不要自行下载。"
+                    "若用户确实想要原视频，请让他直接发B站链接或 BV 号，"
+                    "或引用视频后说「下载这个视频」「把视频发出来」。"
+                )
+            text = str(decision.get("text") or "")
+            target = await plugin._extract_bili_share_target(text)
+            if not target:
+                return "没有识别到有效的B站视频链接、短链或BV号，未下载视频。"
+            dedup_key = plugin._share_dedup_key(event, target)
+            if plugin._share_dedup_hit(dedup_key):
+                return "这个视频刚刚已经处理过，本次没有重复下载或发送。"
+            info = await plugin._get_video_info_by_share_target(target)
+            if not info or not info.get("bvid"):
+                return "获取B站视频信息失败，未下载视频；请稍后再试、检查链接或稍后重发。"
+            bvid = str(info.get("bvid") or "")
+            if plugin._share_recent_hit(event, bvid):
+                return "这个视频刚刚下载/解析过，冷却结束后可以再试。"
+            ok, message = await plugin.deliver_bili_video_attachment(event, info, bvid)
+            logger.info(f"[BiliBot] LLM 下载并发送原视频 {bvid}: ok={ok}")
+            return message
+
+    @dataclass
     class SearchBilibiliTool(FunctionTool[AstrAgentContext]):
         name: str = "search_bilibili"
         description: str = (
@@ -1407,6 +1496,7 @@ def create_tools(plugin):
     tool_specs = (
         (RecallBiliTool, (), None),
         (ParseBiliShareTool, (), None),
+        (DownloadBiliVideoTool, (), None),
         (SearchBilibiliTool, (), None),
         (WatchVideoTool, (), None),
         (BiliBangumiTool, (), None),

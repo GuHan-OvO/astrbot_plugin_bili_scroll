@@ -53,6 +53,7 @@ _WRITE_TOOLS = {
     "bili_post_dynamic",
     "bili_watch_videos",
     "bili_parse_video",
+    "bili_download_video",
     "watch_and_share_video_private",
 }
 _PRIVATE_READ_TOOLS = {

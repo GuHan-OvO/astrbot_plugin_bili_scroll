@@ -70,7 +70,8 @@ BILI_READONLY_ADAPTERS = {
     "web_search": ("联网搜索", "通过插件当前配置的只读搜索接口检索公开网页"),
 }
 BILI_WRITE_TOOLS = {
-    "bili_action", "bili_block_user", "bili_parse_video", "watch_and_share_video_private",
+    "bili_action", "bili_block_user", "bili_parse_video", "bili_download_video",
+    "watch_and_share_video_private",
 }
 BILI_PRIVATE_TOOLS = {
     "bili_recall", "recall_user", "recall_conversation", "recall_today", "recall_video",

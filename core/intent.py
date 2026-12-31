@@ -24,6 +24,7 @@ VIEW_WORDS = (
     "看看这个", "看下这个", "看这个视频", "看这个", "看一下这个", "看看那个",
     "发我", "发出来", "发一下", "发过来", "放出来", "发这个", "发这条",
     "解析这个", "解析这条", "解析上面那个", "解析一下这个", "帮我解析", "给我解析",
+    "下载", "发视频", "把视频发出来", "把视频发我", "把视频发一下",
 )
 REFERENCE_MARKERS = frozenset({
     "recent", "last", "previous", "上一个", "上一条", "上面那个", "刚才那个",
@@ -133,6 +134,75 @@ def _correction_tail(text) -> str:
 def has_deictic(text) -> bool:
     content = str(text or "")
     return any(word in content for word in (*RECENT_WORDS, *VIEW_WORDS))
+
+
+def _at_target_of(comp) -> str:
+    """从一个消息组件取 At 目标；不是 At 或 AtAll 时返回空串。"""
+    if isinstance(comp, dict):
+        kind = str(comp.get("type") or "").strip().lower()
+        if kind in ("atall", "at_all"):
+            return ""
+        if kind != "at":
+            return ""
+        data = comp.get("data") if isinstance(comp.get("data"), dict) else comp
+        target = data.get("qq", data.get("user_id", data.get("target", "")))
+        if target is None or str(target).strip().lower() == "all":
+            return ""
+        return str(target).strip()
+    cls_name = type(comp).__name__.lower()
+    if cls_name in ("atall", "at_all"):
+        return ""
+    kind = getattr(comp, "type", None)
+    kind_name = str(getattr(kind, "name", None) or kind or type(comp).__name__).rsplit(".", 1)[-1].lower()
+    if kind_name in ("atall", "at_all"):
+        return ""
+    if cls_name != "at" and kind_name != "at":
+        return ""
+    target = getattr(comp, "qq", None)
+    if target is None:
+        target = getattr(comp, "target", None)
+    if target is None:
+        target = getattr(comp, "user_id", None)
+    if isinstance(target, dict):
+        target = target.get("qq", target.get("user_id", ""))
+    if target is None or str(target).strip().lower() in ("", "all", "*"):
+        return ""
+    return str(target).strip()
+
+
+def is_bot_exactly_mentioned(event) -> bool:
+    """群聊自动入口的唯一触发条件：消息组件里必须有指向机器人本人的 At。
+
+    只认真实的 At 组件且目标严格等于 self_id：
+    - @全体（AtAll）不算；@其他成员不算；
+    - 纯文本「@昵称」、引用机器人旧消息都不算；
+    - self_id 读不到时 fail-closed（返回 False）。
+    """
+    if event is None:
+        return False
+    bot_id = ""
+    try:
+        getter = getattr(event, "get_self_id", None)
+        if callable(getter):
+            bot_id = str(getter() or "").strip()
+    except Exception:
+        bot_id = ""
+    if not bot_id:
+        try:
+            bot_id = str(getattr(getattr(event, "message_obj", None), "self_id", "") or "").strip()
+        except Exception:
+            bot_id = ""
+    if not bot_id or bot_id.lower() in ("all", "*"):
+        return False
+    try:
+        components = list(getattr(getattr(event, "message_obj", None), "message", None) or [])
+    except Exception:
+        return False
+    for comp in components:
+        target = _at_target_of(comp)
+        if target and target == bot_id:
+            return True
+    return False
 
 
 def is_reference_marker(value) -> bool:

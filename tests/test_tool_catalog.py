@@ -1,6 +1,6 @@
 """工具声明面的回归锁：默认暴露哪几个、总数上限、总开关。
 
-现状是 10 个 tool_specs 里默认注册 8 个；再往里加工具时必须从这里改起，
+现状是 11 个 tool_specs 里默认注册 9 个；再往里加工具时必须从这里改起，
 先红一次再决定要不要加，避免「工具集悄悄膨胀、调用成本跟着涨」。
 """
 
@@ -24,6 +24,7 @@ from core.tools import create_tools  # noqa: E402
 DEFAULT_TOOLS = {
     "bili_recall",
     "bili_parse_video",
+    "bili_download_video",
     "search_bilibili",
     "watch_video",
     "bili_bangumi",
@@ -43,7 +44,7 @@ def make_plugin(config):
 
 
 class ToolCatalogTests(unittest.TestCase):
-    def test_default_catalog_is_exactly_the_eight_public_tools(self):
+    def test_default_catalog_is_exactly_the_nine_public_tools(self):
         names = [tool.name for tool in create_tools(make_plugin({"ENABLE_LLM_TOOLS": True}))]
         self.assertEqual(set(names), DEFAULT_TOOLS)
         self.assertTrue(OPT_IN_TOOLS.isdisjoint(names), "会真的往B站发内容的工具不能默认开")
@@ -63,7 +64,7 @@ class ToolCatalogTests(unittest.TestCase):
             )
         ]
         self.assertLessEqual(len(names), 16, "工具数膨胀要先过这一关")
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 11)
 
     def test_master_switch_disables_every_tool(self):
         names = [

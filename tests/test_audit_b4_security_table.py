@@ -25,6 +25,7 @@ from core.layered_runtime import LayeredRuntime  # noqa: E402
 WRITE_TOOLS = {
     "bili_action",
     "bili_parse_video",
+    "bili_download_video",
     "watch_and_share_video_private",
     "bili_block_user",
     "bili_post_dynamic",
